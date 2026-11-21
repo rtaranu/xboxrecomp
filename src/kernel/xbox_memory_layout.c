@@ -4557,6 +4557,17 @@ static void contig_unlock(void)
     InterlockedExchange(&g_contig_lock, 0);
 }
 
+/* Bytes of RAM the console would be using now: the image's sections, the
+ * heap's live blocks less what is only reserved, and the contiguous pages in
+ * use. Read without a lock. */
+uint32_t xbox_ConsoleRamUsedBytes(void)
+{
+    uint32_t live = g_heap_live_bytes, reserved = g_heap_reserved_bytes;
+
+    return g_image_bytes + (live > reserved ? live - reserved : 0)
+         + g_contig_pages_in_use * CONTIG_PAGE;
+}
+
 /* Usage over time, at most a line per 2 MB of movement or per 1024 calls --
  * enough to see the arena breathe without a line per texture. Lock held. */
 static void contig_report(const char *what, uint32_t va, uint32_t pages)
