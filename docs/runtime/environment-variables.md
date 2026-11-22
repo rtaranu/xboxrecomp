@@ -74,6 +74,8 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_IRQ_SAFE_FORCE` | off | Forces delivery at a safe point. | `kernel_hal.c` |
 | `RECOMP_IRQ_SAFE_MS=N` | 250 | Milliseconds the gate waits for a safe point. | `kernel_hal.c` |
 | `RECOMP_DPC_ON_RAISE` | on with the gate | `0` stops DPCs running when IRQL is raised. | `kernel_hal.c` |
+| `RECOMP_IRQ_EXCLUSIVE=1` | off | With the gate: guest threads stop while an ISR or DPC runs, as on the console. Needs code lifted with `--back-edge-yield`. See [Interrupt Exclusivity](../technical/interrupt-exclusivity.md). | `kernel_hal.c` |
+| `RECOMP_IRQ_EXCLUSIVE_MS=N` | 20 | With the above: milliseconds a routine waits for a thread to stop before it runs beside it. | `kernel_hal.c` |
 | `RECOMP_CPUID_NO_SIMD` | off | Hides SIMD from `cpuid`. | `kernel_hal.c` |
 | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
 | `RECOMP_DSP_ACK=va[,...]` | off | Guest addresses to acknowledge as the DSP's doorbell. | `xbox_memory_layout.c` |

@@ -815,6 +815,7 @@ int      xbox_GuestCpuHeld(void);
 int      xbox_GuestCpuIsGuestThread(void);
 int      xbox_GuestCpuRelease(int kind, uint32_t where);   /* 1 if it was held */
 void     xbox_GuestCpuAcquire(void);
+int      xbox_GuestCpuLetGoForStop(uint32_t va);  /* 1 if it was held */
 void     xbox_GuestCpuBlocked(void);   /* a bridge blocks inside a non-blocking ordinal */
 void     xbox_GuestCpuPreempt(uint32_t va); /* RECOMP_BACK_EDGE with the flag set */
 int      xbox_GuestCpuEnterCallback(void);      /* 1 when it took the CPU */
@@ -824,8 +825,11 @@ int      xbox_GuestCpuWaiting(void);            /* threads queued for it */
 /* Read by RECOMP_BACK_EDGE: a waiter has waited its quantum; the holder
  * hands over at its next loop back edge. Only ever accessed atomically: a
  * relaxed load in lifted code (templates/runtime/recomp_types.h), the
- * Interlocked calls here. */
+ * Interlocked calls here. Two bits: the guest CPU's quantum, and the stop an
+ * ISR or DPC runner asks for (RECOMP_IRQ_EXCLUSIVE, kernel_hal.c). */
 extern int32_t g_xbox_guest_cpu_preempt;
+#define XBOX_BACK_EDGE_QUANTUM 1
+#define XBOX_BACK_EDGE_STOP    2
 typedef struct {
     long turns;         /* turns ended by a hand-off or by another thread taking the CPU */
     long releases;      /* kernel calls that let go (soft) */
@@ -961,9 +965,23 @@ void    xbox_GuestStateKernelLeave(void);
 void    xbox_GuestStateCallbackEnter(void);
 void    xbox_GuestStateCallbackLeave(void);
 void    xbox_GuestStateEnded(void);
+/* A loop back edge with XBOX_BACK_EDGE_STOP set: park while a runner has
+ * the guest threads stopped (RECOMP_IRQ_EXCLUSIVE). */
+void    xbox_GuestStateSafePoint(uint32_t va);
+/* A title's cli and sti: no ISR or DPC stops this thread between them, as
+ * none interrupts it on the console; the runner waits for the sti. Counted. */
+void    xbox_GuestInterruptsOff(void);
+void    xbox_GuestInterruptsOn(void);
+int     xbox_IrqExclusiveOn(void);      /* RECOMP_IRQ_EXCLUSIVE, with the gate */
 /* Once per [IRQ] summary: routines run, those with a guest thread running
- * beside them, DISPATCH crossings per second. */
+ * beside them, DISPATCH crossings per second; with exclusivity on, the
+ * stops and what they waited for. */
 void    xbox_IrqRoutineReport(void);
+/* Tests: routines run and those that saw a thread beside, since boot. */
+void    xbox_IrqRoutineTotals(long *routines, long *beside);
+/* Tests: stops that waited for a thread with interrupts off since boot,
+ * the longest wait, and those that gave up on one. */
+void    xbox_IrqCliWaits(long *waits, long *max_us, long *gave_up);
 int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
 
 typedef struct {

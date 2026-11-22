@@ -1407,6 +1407,20 @@ void xbox_GuestCpuPreempt(uint32_t va);
     do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt)) \
              xbox_GuestCpuPreempt(va); } while (0)
 
+/* Host code that guest code calls directly, not through a kernel call (a
+ * renderer's hooks, a title's blocking override): bracketed, it counts as
+ * outside guest code, so an ISR or DPC does not wait for it to reach a back
+ * edge (RECOMP_IRQ_EXCLUSIVE). The leave waits out a stop in force. Pairs
+ * nest. Code that may run on toolkits without them tests the macro. */
+#define XBOX_HAVE_GUEST_HOST_CALL 1
+void xbox_GuestHostCallEnter(void);
+void xbox_GuestHostCallLeave(void);
+/* A title's own cli and sti (an override of its interrupt-off sections):
+ * no ISR or DPC stops the thread between them, as none interrupts it on
+ * the console. */
+void xbox_GuestInterruptsOff(void);
+void xbox_GuestInterruptsOn(void);
+
 /**
  * RECOMP_ICALL - Indirect call through the dispatch table.
  *

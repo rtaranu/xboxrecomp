@@ -345,6 +345,20 @@ static void (*s_irq_release_hook)(void);   /* tests: the lower's window */
 static int s_irq_mode;          /* RECOMP_IRQ_SAFE_POINTS, under the gate */
 static int s_irq_force;
 static int s_dpc_on;            /* RECOMP_DPC_ON_RAISE, under the gate */
+/* RECOMP_IRQ_EXCLUSIVE, with the gate: the runner of an ISR or DPC, holding
+ * the gate, stops the other guest threads for its length (the section
+ * "Routines beside running guest threads" below). s_stop_req counts the
+ * runners in force; XBOX_BACK_EDGE_STOP in the back-edge word mirrors it for
+ * the lifted code's one-load check. */
+static int s_excl_on;
+static uint64_t s_excl_wait_ns;         /* RECOMP_IRQ_EXCLUSIVE_MS */
+static volatile LONG s_stop_req, s_park_sleepers;
+static CRITICAL_SECTION s_park_cs;
+static CONDITION_VARIABLE s_park_cv;
+static XBOX_THREAD_LOCAL int t_ints_off, t_stopping;
+static volatile LONG s_ex_stops, s_ex_waited, s_ex_wait_us, s_ex_max_wait_us;
+static volatile LONG s_ex_gave_up, s_ex_gave_up_logs;
+static volatile LONG s_ex_park_edge, s_ex_park_return, s_ex_slept;
 /* A thread that runs guest code (guest-main, a spawned worker): the only
  * kind that drains queued DPCs at its raise and release (dpc_run_here). */
 static XBOX_THREAD_LOCAL int t_guest_thread;
@@ -386,6 +400,26 @@ static void irq_config(void)
                     * 1000000ull;
     v = getenv("RECOMP_DPC_ON_RAISE");
     s_dpc_on = s_gate_on && ((v && *v) ? atoi(v) != 0 : 1);
+    v = getenv("RECOMP_IRQ_EXCLUSIVE");
+    s_excl_on = s_gate_on && v && *v && atoi(v) != 0;
+    v = getenv("RECOMP_IRQ_EXCLUSIVE_MS");
+    s_excl_wait_ns = (uint64_t)((v && *v) ? strtoul(v, NULL, 0) : 20u)
+                     * 1000000ull;
+    {
+        static int park_init;
+        if (!park_init) {
+            park_init = 1;
+            InitializeCriticalSection(&s_park_cs);
+            InitializeConditionVariable(&s_park_cv);
+        }
+    }
+    if (s_excl_on) {
+        fprintf(stderr, "  [IRQ] exclusive routines on (RECOMP_IRQ_EXCLUSIVE):"
+                " guest threads stop at back edges and kernel returns while"
+                " an ISR or DPC runs, %lu ms wait at most\n",
+                (unsigned long)(s_excl_wait_ns / 1000000ull));
+        fflush(stderr);
+    }
     if (s_gate_on) {
         fprintf(stderr, "  [IRQ] one-CPU DISPATCH gate on (RECOMP_DISPATCH_GATE),"
                 " DPCs on raise %s\n", s_dpc_on ? "on" : "off");
@@ -630,7 +664,10 @@ void xbox_IrqSafePoint(void)
         return;
     if (!t_gate_depth)
         return;
-    if (t_in_isr || g_current_irql > DISPATCH_LEVEL) {
+    /* A title's cli (xbox_GuestInterruptsOff) holds interrupts off too,
+     * with exclusive routines on. */
+    if (t_in_isr || g_current_irql > DISPATCH_LEVEL
+            || (s_excl_on && t_ints_off)) {
         InterlockedIncrement(&s_irq_points_refused);
         return;
     }
@@ -851,7 +888,7 @@ void xbox_IrqReport(void)
  * ============================================================================ */
 #define GUEST_SLOTS 64
 #define GUEST_CB_NEST 16
-static struct { volatile LONG tid, outside, beside; } s_guest[GUEST_SLOTS];
+static struct { volatile LONG tid, outside, beside, cli; } s_guest[GUEST_SLOTS];
 static volatile LONG s_guest_slots;
 static XBOX_THREAD_LOCAL int t_guest_slot = -1;
 static XBOX_THREAD_LOCAL LONG t_cb_saved[GUEST_CB_NEST];
@@ -859,8 +896,17 @@ static XBOX_THREAD_LOCAL int t_cb_depth;
 static XBOX_THREAD_LOCAL int t_routine_depth, t_routine_isr, t_routine_beside;
 static volatile LONG s_rt_isr, s_rt_dpc, s_rt_isr_beside, s_rt_dpc_beside;
 static volatile LONG s_rt_max_beside, s_rt_untracked;
+static volatile LONG s_rt_total, s_rt_total_beside;     /* never reset: tests */
+/* Stops that waited for a thread with interrupts off: per summary, and
+ * since boot for tests. */
+static volatile LONG s_ex_cli_waits, s_ex_cli_wait_us, s_ex_cli_max_us;
+static volatile LONG s_ex_cli_gave_up;
+static volatile LONG s_cli_total_waits, s_cli_total_max_us, s_cli_total_gave_up;
 static uint64_t s_rt_window_ns;
 static LONG s_rt_transitions_last;
+#define GUEST_ENDED 0x40000000
+#define GUEST_ENTERING 0x20000000       /* on the way in, the stop not yet looked at */
+#define PARK_SPINS 4000                 /* about 20-40 us before sleeping */
 
 static void raise_max_long(volatile LONG *slot, LONG v)
 {
@@ -876,11 +922,12 @@ static void guest_slot_take(void)
 
     if (t_guest_slot != -1)
         return;
-    /* An ended thread's slot first (xbox_GuestStateEnded), claimed with
-     * a CAS; then a new one. */
+    irq_config_once();
+    /* An ended thread's slot first, claimed from GUEST_ENDED straight to
+     * outside; then a new one. */
     for (i = 0; i < s_guest_slots && i < GUEST_SLOTS; i++)
-        if (InterlockedCompareExchange(&s_guest[i].outside, 1, 0x40000000)
-                == 0x40000000) {
+        if (InterlockedCompareExchange(&s_guest[i].outside, 1, GUEST_ENDED)
+                == GUEST_ENDED) {
             InterlockedExchange(&s_guest[i].beside, 0);
             break;
         }
@@ -889,11 +936,84 @@ static void guest_slot_take(void)
     if (i >= GUEST_SLOTS) {
         t_guest_slot = -2;              /* untracked: the table is full */
         InterlockedIncrement(&s_rt_untracked);
+        if (s_excl_on) {
+            fprintf(stderr, "  [IRQ] more than %d running guest threads: tid %lu is"
+                    " never stopped for an ISR or DPC\n", GUEST_SLOTS,
+                    (unsigned long)GetCurrentThreadId());
+            fflush(stderr);
+        }
         return;
     }
-    s_guest[i].outside = 0;
+    /* Published outside, then entered: a thread that starts while a stop is
+     * in force waits it out before its first guest instruction. */
+    s_guest[i].outside = 1;
+    s_guest[i].cli = t_ints_off != 0;
     InterlockedExchange(&s_guest[i].tid, (LONG)GetCurrentThreadId());
     t_guest_slot = (int)i;
+    xbox_GuestStateKernelLeave();
+}
+
+/* The thread may not park: its interrupts are off, it runs a routine
+ * itself, or it holds the gate (no routine can stop it; a raised thread is
+ * not preempted on the console either). */
+static int park_refused(void)
+{
+    return t_ints_off || t_routine_depth || t_gate_depth;
+}
+
+/* Wait while a stop is in force. The caller's word is non-zero, so the
+ * runner counts it out. A short spin covers most routines; then a sleep. */
+static void guest_wait_stop(void)
+{
+    int i;
+
+    for (i = 0; i < PARK_SPINS && s_stop_req; i++)
+        YieldProcessor();
+    if (!s_stop_req)
+        return;
+    InterlockedIncrement(&s_ex_slept);
+    EnterCriticalSection(&s_park_cs);
+    InterlockedIncrement(&s_park_sleepers);
+    while (InterlockedCompareExchange(&s_stop_req, 0, 0))
+        SleepConditionVariableCS(&s_park_cv, &s_park_cs, 1);
+    InterlockedDecrement(&s_park_sleepers);
+    LeaveCriticalSection(&s_park_cs);
+}
+
+/* Every park: the word says outside, then wait the stop out. A thread
+ * holding the guest CPU (RECOMP_GUEST_LOCK) lets it go first, wherever it
+ * parks: the routine may take it (a DPC's KeSynchronizeExecution) and would
+ * otherwise wait for this thread. Taken back while still counted outside,
+ * so no routine waits for a thread that is only waiting for the CPU. */
+static void guest_park(volatile LONG *word, LONG parked, uint32_t va)
+{
+    int held;
+
+    InterlockedExchange(word, parked);
+    held = xbox_GuestCpuLetGoForStop(va);
+    guest_wait_stop();
+    if (held)
+        xbox_GuestCpuAcquire();
+}
+
+/* This thread's word goes from non-zero to 0: it is about to run guest
+ * code. It says GUEST_ENTERING first; that store and the look at s_stop_req
+ * are both full barriers, as the runner's raise of s_stop_req and its look
+ * at the words are: either the runner sees this thread entering or running
+ * and waits for it, or this thread sees the stop and steps back out until
+ * it is over. Only 0 counts as running beside a routine: a thread that
+ * steps back out never ran guest code. */
+static void guest_go_running(volatile LONG *word, LONG parked)
+{
+    for (;;) {
+        InterlockedExchange(word, GUEST_ENTERING);
+        if (!InterlockedCompareExchange(&s_stop_req, 0, 0) || park_refused()) {
+            InterlockedExchange(word, 0);
+            return;
+        }
+        InterlockedIncrement(&s_ex_park_return);
+        guest_park(word, parked, 0);
+    }
 }
 
 void xbox_GuestStateKernelEnter(void)
@@ -904,18 +1024,68 @@ void xbox_GuestStateKernelEnter(void)
 
 void xbox_GuestStateKernelLeave(void)
 {
-    if (t_guest_slot >= 0)
-        s_guest[t_guest_slot].outside--;
+    volatile LONG *w;
+
+    if (t_guest_slot < 0)
+        return;
+    w = &s_guest[t_guest_slot].outside;
+    if (*w == 1 && s_excl_on)
+        guest_go_running(w, 1);
+    else
+        (*w)--;
+}
+
+/* With interrupts off, a host call (a title's cli that waits on its own
+ * lock) leaves the thread running: on the console no routine starts inside
+ * a cli, so one delivered meanwhile waits for the sti, bounded by
+ * RECOMP_IRQ_EXCLUSIVE_MS. Counted outside, the routine started and the
+ * thread came back from the call to run beside it. One bit per depth says
+ * which leave has nothing to undo. */
+static XBOX_THREAD_LOCAL unsigned t_hc_depth, t_hc_cli;
+
+void xbox_GuestHostCallEnter(void)
+{
+    unsigned bit = t_hc_depth < 32 ? 1u << t_hc_depth : 0;
+
+    t_hc_depth++;
+    if (t_ints_off && bit) {
+        t_hc_cli |= bit;
+        return;
+    }
+    t_hc_cli &= ~bit;
+    xbox_GuestStateKernelEnter();
+}
+
+void xbox_GuestHostCallLeave(void)
+{
+    unsigned bit;
+
+    if (t_hc_depth)
+        t_hc_depth--;
+    bit = t_hc_depth < 32 ? 1u << t_hc_depth : 0;
+    if (t_hc_cli & bit) {
+        t_hc_cli &= ~bit;
+        return;
+    }
+    xbox_GuestStateKernelLeave();
 }
 
 void xbox_GuestStateCallbackEnter(void)
 {
+    volatile LONG *w;
+    LONG was;
+
     if (t_guest_slot < 0)
         return;
+    w = &s_guest[t_guest_slot].outside;
+    was = *w;
     if (t_cb_depth < GUEST_CB_NEST)
-        t_cb_saved[t_cb_depth] = s_guest[t_guest_slot].outside;
+        t_cb_saved[t_cb_depth] = was;
     t_cb_depth++;
-    s_guest[t_guest_slot].outside = 0;
+    if (was && s_excl_on)
+        guest_go_running(w, was);
+    else
+        *w = 0;
 }
 
 void xbox_GuestStateCallbackLeave(void)
@@ -931,9 +1101,48 @@ void xbox_GuestStateCallbackLeave(void)
 void xbox_GuestStateEnded(void)
 {
     if (t_guest_slot >= 0)
-        InterlockedExchange(&s_guest[t_guest_slot].outside, 0x40000000);
+        InterlockedExchange(&s_guest[t_guest_slot].outside, GUEST_ENDED);
     t_guest_slot = -1;
     t_cb_depth = 0;
+    t_hc_depth = t_hc_cli = 0;
+}
+
+/* A loop back edge saw XBOX_BACK_EDGE_STOP: park until the stop is over. */
+void xbox_GuestStateSafePoint(uint32_t va)
+{
+    volatile LONG *w;
+
+    if (t_guest_slot < 0 || park_refused())
+        return;
+    w = &s_guest[t_guest_slot].outside;
+    if (*w || !InterlockedCompareExchange(&s_stop_req, 0, 0))
+        return;
+    InterlockedIncrement(&s_ex_park_edge);
+    guest_park(w, 1, va);
+    guest_go_running(w, 1);
+}
+
+void xbox_GuestInterruptsOff(void)
+{
+    if (t_ints_off++ == 0 && t_guest_slot >= 0)
+        InterlockedExchange(&s_guest[t_guest_slot].cli, 1);
+}
+
+/* The sti is a safe point: a runner may be waiting for it. */
+void xbox_GuestInterruptsOn(void)
+{
+    if (t_ints_off > 0 && --t_ints_off == 0) {
+        if (t_guest_slot >= 0)
+            InterlockedExchange(&s_guest[t_guest_slot].cli, 0);
+        if (g_xbox_guest_cpu_preempt & XBOX_BACK_EDGE_STOP)
+            xbox_GuestStateSafePoint(0);
+    }
+}
+
+int xbox_IrqExclusiveOn(void)
+{
+    irq_config_once();
+    return s_excl_on;
 }
 
 /* Other guest threads running guest code now; count: charge each one. */
@@ -962,12 +1171,137 @@ static void routine_look(int start)
         t_routine_beside = c;
 }
 
+void xbox_IrqRoutineTotals(long *routines, long *beside)
+{
+    *routines = (long)s_rt_total;
+    *beside = (long)s_rt_total_beside;
+}
+
+/* The slot of the first guest thread running guest code beside this one,
+ * or on its way in; -1 for none. */
+static LONG guest_first_running(void)
+{
+    LONG n = s_guest_slots, i, w;
+
+    if (n > GUEST_SLOTS)
+        n = GUEST_SLOTS;
+    for (i = 0; i < n; i++) {
+        if ((int)i == t_guest_slot || !s_guest[i].tid)
+            continue;
+        w = InterlockedCompareExchange(&s_guest[i].outside, 0, 0);
+        if (w == 0 || w == GUEST_ENTERING)
+            return i;
+    }
+    return -1;
+}
+
+/* The routine's runner, holding the gate: stop the other guest threads.
+ * A thread that reaches no safe point in RECOMP_IRQ_EXCLUSIVE_MS (a host
+ * loop on guest memory, code lifted without --back-edge-yield) is named,
+ * and the routine runs beside it, as it did before the stop. */
+static void guest_stop_others(void)
+{
+    uint64_t t0 = 0, now;
+    LONG tid, slot;
+    unsigned spins = 0;
+    int cli = 0;
+
+    t_stopping = 1;
+    InterlockedIncrement(&s_ex_stops);
+    InterlockedIncrement(&s_stop_req);
+    InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_preempt, XBOX_BACK_EDGE_STOP);
+    while ((slot = guest_first_running()) >= 0) {
+        tid = s_guest[slot].tid;
+        if (s_guest[slot].cli)
+            cli = 1;                    /* waited for a thread with interrupts off */
+        now = xbox_HostNowNs();
+        if (!t0) {
+            t0 = now;
+            InterlockedIncrement(&s_ex_waited);
+        } else if (now - t0 >= s_excl_wait_ns) {
+            InterlockedIncrement(&s_ex_gave_up);
+            if (InterlockedIncrement(&s_ex_gave_up_logs) <= 20) {
+                fprintf(stderr, "  [IRQ] exclusive: tid %ld reached no safe"
+                        " point in %.0f ms; the routine runs beside it\n",
+                        (long)tid, (double)(now - t0) / 1e6);
+                fflush(stderr);
+            }
+            if (s_guest[slot].cli) {
+                InterlockedIncrement(&s_ex_cli_gave_up);
+                InterlockedIncrement(&s_cli_total_gave_up);
+            }
+            break;
+        }
+        /* A runner that ended between this one's raise and its own clear
+         * may have taken the bit down. */
+        if (!(g_xbox_guest_cpu_preempt & XBOX_BACK_EDGE_STOP))
+            InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_preempt,
+                          XBOX_BACK_EDGE_STOP);
+        if (++spins & 1023)
+            YieldProcessor();
+        else
+            SwitchToThread();
+    }
+    if (t0) {
+        LONG us = (LONG)((xbox_HostNowNs() - t0) / 1000u);
+        InterlockedExchangeAdd(&s_ex_wait_us, us);
+        raise_max_long(&s_ex_max_wait_us, us);
+        if (cli) {
+            InterlockedIncrement(&s_ex_cli_waits);
+            InterlockedExchangeAdd(&s_ex_cli_wait_us, us);
+            raise_max_long(&s_ex_cli_max_us, us);
+            InterlockedIncrement(&s_cli_total_waits);
+            raise_max_long(&s_cli_total_max_us, us);
+        }
+    }
+}
+
+void xbox_IrqCliWaits(long *waits, long *max_us, long *gave_up)
+{
+    *waits = (long)s_cli_total_waits;
+    *max_us = (long)s_cli_total_max_us;
+    *gave_up = (long)s_cli_total_gave_up;
+}
+
+static void guest_resume_others(void)
+{
+    t_stopping = 0;
+    if (InterlockedDecrement(&s_stop_req) == 0) {
+        InterlockedAnd((volatile LONG *)&g_xbox_guest_cpu_preempt,
+                       ~(LONG)XBOX_BACK_EDGE_STOP);
+        if (InterlockedCompareExchange(&s_stop_req, 0, 0))
+            InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_preempt,
+                          XBOX_BACK_EDGE_STOP);
+        /* A sleeper counted itself before its look at s_stop_req; taking
+         * the lock orders this wake after a sleeper's look. */
+        if (InterlockedCompareExchange(&s_park_sleepers, 0, 0)) {
+            EnterCriticalSection(&s_park_cs);
+            LeaveCriticalSection(&s_park_cs);
+            WakeAllConditionVariable(&s_park_cv);
+        }
+    }
+}
+
+/* A guest thread running a routine itself (at a kernel call, a gate
+ * release) is out of guest code for its length. */
 static void routine_begin(int level)
 {
     if (t_routine_depth++)
         return;
     t_routine_isr = level > DISPATCH_LEVEL;
     t_routine_beside = 0;
+    if (t_guest_slot >= 0)
+        s_guest[t_guest_slot].outside++;
+}
+
+/* The outermost routine, once its gate is held: a holder stops the others
+ * (RECOMP_IRQ_EXCLUSIVE), then the start's look counts who still runs. */
+static void routine_gated(void)
+{
+    if (t_routine_depth != 1)
+        return;
+    if (!t_stopping && s_excl_on && t_gate_depth)
+        guest_stop_others();
     routine_look(1);
 }
 
@@ -976,11 +1310,17 @@ static void routine_end(void)
     if (--t_routine_depth)
         return;
     routine_look(0);
+    if (t_stopping)
+        guest_resume_others();
     InterlockedIncrement(t_routine_isr ? &s_rt_isr : &s_rt_dpc);
+    InterlockedIncrement(&s_rt_total);
     if (t_routine_beside) {
+        InterlockedIncrement(&s_rt_total_beside);
         InterlockedIncrement(t_routine_isr ? &s_rt_isr_beside : &s_rt_dpc_beside);
         raise_max_long(&s_rt_max_beside, t_routine_beside);
     }
+    if (t_guest_slot >= 0)
+        xbox_GuestStateKernelLeave();
 }
 
 /* Once per [IRQ] summary: the routines run since the last one, how many had
@@ -994,14 +1334,14 @@ void xbox_IrqRoutineReport(void)
     double s;
 
     for (j = 0; j < s_guest_slots && j < GUEST_SLOTS; j++)
-        if (s_guest[j].tid && s_guest[j].outside != 0x40000000)
+        if (s_guest[j].tid && s_guest[j].outside != GUEST_ENDED)
             live++;
     if (!s_rt_window_ns) {
         s_rt_window_ns = now;
         s_rt_transitions_last = tr;
         return;
     }
-    s =(double)(now - s_rt_window_ns) / 1e9;
+    s = (double)(now - s_rt_window_ns) / 1e9;
     fprintf(stderr, "  [IRQ] routines in %.1f s: ISRs %ld (%ld beside a running"
             " guest thread), DPCs %ld (%ld beside), at most %ld beside one;"
             " DISPATCH crossings %.0f/s; guest threads %ld%s\n", s,
@@ -1025,6 +1365,29 @@ void xbox_IrqRoutineReport(void)
             }
         if (any)
             fprintf(stderr, "\n");
+    }
+    if (s_excl_on) {
+        LONG stops = InterlockedExchange(&s_ex_stops, 0);
+        LONG waited = InterlockedExchange(&s_ex_waited, 0);
+        LONG us = InterlockedExchange(&s_ex_wait_us, 0);
+        fprintf(stderr, "  [IRQ] exclusive: %ld stops, %ld waited for a thread"
+                " (%.1f us each, longest %ld us), %ld gave up; parked %ld at"
+                " back edges, %ld on the way into guest code, %ld slept\n",
+                (long)stops, (long)waited, waited ? (double)us / waited : 0.0,
+                (long)InterlockedExchange(&s_ex_max_wait_us, 0),
+                (long)InterlockedExchange(&s_ex_gave_up, 0),
+                (long)InterlockedExchange(&s_ex_park_edge, 0),
+                (long)InterlockedExchange(&s_ex_park_return, 0),
+                (long)InterlockedExchange(&s_ex_slept, 0));
+        {
+            LONG cw = InterlockedExchange(&s_ex_cli_waits, 0);
+            LONG cus = InterlockedExchange(&s_ex_cli_wait_us, 0);
+            fprintf(stderr, "  [IRQ] exclusive, waits for a thread with interrupts"
+                    " off: %ld (%.1f us each, longest %ld us), %ld gave up\n",
+                    (long)cw, cw ? (double)cus / cw : 0.0,
+                    (long)InterlockedExchange(&s_ex_cli_max_us, 0),
+                    (long)InterlockedExchange(&s_ex_cli_gave_up, 0));
+        }
     }
     fflush(stderr);
     s_rt_window_ns = now;
@@ -1117,6 +1480,7 @@ int xbox_IrqlEnterInterrupt(int level)
         g_current_irql = (KIRQL)level;
         irql_publish();
     }
+    routine_gated();
     return saved;
 }
 
