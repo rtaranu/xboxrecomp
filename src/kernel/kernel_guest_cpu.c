@@ -55,18 +55,26 @@
 /* Read by RECOMP_BACK_EDGE at every loop back edge of lifted code: a waiter
  * has waited its quantum, so the holder hands over at the edge. Set by the
  * waiter at its poll, cleared by the hand-off; the one relaxed load the
- * check costs is the price of a turn bounded without a kernel call. */
+ * check costs is the price of a turn bounded without a kernel call. The
+ * guest CPU owns XBOX_BACK_EDGE_QUANTUM; XBOX_BACK_EDGE_STOP is the
+ * interrupt stop's (kernel_hal.c), so each side sets and clears its bit. */
 int32_t g_xbox_guest_cpu_preempt;
 
 static int32_t preempt_get(void)
 {
     return (int32_t)InterlockedCompareExchange(
-        (volatile LONG *)&g_xbox_guest_cpu_preempt, 0, 0);
+        (volatile LONG *)&g_xbox_guest_cpu_preempt, 0, 0)
+           & XBOX_BACK_EDGE_QUANTUM;
 }
 
 static void preempt_set(int32_t v)
 {
-    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_preempt, (LONG)v);
+    if (v)
+        InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_preempt,
+                      XBOX_BACK_EDGE_QUANTUM);
+    else
+        InterlockedAnd((volatile LONG *)&g_xbox_guest_cpu_preempt,
+                       ~(LONG)XBOX_BACK_EDGE_QUANTUM);
 }
 
 #define GUEST_CPU_POLL_MS 2             /* a waiter's own look at a free CPU */
@@ -382,6 +390,17 @@ void xbox_GuestCpuAcquire(void)
         guest_cpu_acquire(1);
 }
 
+/* A holder parking at a back edge for an ISR or DPC (kernel_hal.c) lets the
+ * CPU go, waking the waiters: the routine may take it (a DPC's
+ * KeSynchronizeExecution) and would otherwise wait for the parked thread. */
+int xbox_GuestCpuLetGoForStop(uint32_t va)
+{
+    if (!t_held)
+        return 0;
+    guest_cpu_soft_release(XBOX_GUEST_CPU_PREEMPT, va, 1);
+    return 1;
+}
+
 /* A bridge about to block on the host inside a kernel call that usually
  * does not (a contended critical section: the thread that holds it needs
  * the CPU to leave it): the CPU let go of at the call stays free for a
@@ -404,7 +423,9 @@ void xbox_GuestCpuBlocked(void)
  * it still waits. */
 void xbox_GuestCpuPreempt(uint32_t va)
 {
-    if (!t_held)
+    if (g_xbox_guest_cpu_preempt & XBOX_BACK_EDGE_STOP)
+        xbox_GuestStateSafePoint(va);
+    if (!t_held || !preempt_get())
         return;
     if (!s_waiting || xbox_IrqlThisThreadBlocksDpcs()) {
         preempt_set(0);
