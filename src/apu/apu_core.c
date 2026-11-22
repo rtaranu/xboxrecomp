@@ -23,6 +23,7 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
+#include "apu_stats.h"
 #include "fpconv.h"
 #include "../kernel/xbox_memory_layout.h"   /* XBOX_WORKER_STACK_TOP */
 #include <stdarg.h>
@@ -280,7 +281,7 @@ static void apu_trace_start(void)
     if (s_tr.running)
         return;
     if (!apu_env_on("RECOMP_APU_TRACE") && !apu_trace_regs_on()
-            && !apu_env_on("RECOMP_AUDIO_HOST"))
+            && !apu_env_on("RECOMP_AUDIO_HOST") && !apu_stats_log_on())
         return;
     qemu_mutex_init(&s_tr.lock);
     qemu_mutex_init(&s_tr.io);
@@ -1044,15 +1045,19 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
 
     /* A period dropped while pacing is stalled never reaches the device,
      * so it stays out of the dump too. */
-    if (!(xa2_is_active() && d->pace_stalled))
+    if (!(xa2_is_active() && d->pace_stalled)) {
         apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
+        apu_stats_period((const int16_t *)period, MIXER_FRAME_SAMPLES);
+    }
 
     if (xa2_is_active()) {
         if (!d->pace_stalled) {
             int q = hs_poll();
-            hs_submit(MIXER_FRAME_SAMPLES,
-                      xa2_submit_samples((const int16_t *)period,
-                                         MIXER_FRAME_SAMPLES), q);
+            int ok = xa2_submit_samples((const int16_t *)period,
+                                        MIXER_FRAME_SAMPLES);
+            if (!ok)
+                apu_stats_event(APU_ST_REFUSED, 0, 0);
+            hs_submit(MIXER_FRAME_SAMPLES, ok, q);
         }
         return;
     }
@@ -1074,6 +1079,7 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
  * clock paces and periods are dropped), cleared when it falls again. */
 static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
 {
+    apu_stats_queue(q, high, now_us);
     if (q < high || q < d->pace_q_seen || d->pace_drain_us == 0) {
         d->pace_drain_us = now_us;
         if (d->pace_stalled) {
@@ -1087,6 +1093,7 @@ static void pace_watch_stall(MCPXAPUState *d, int q, int high, int64_t now_us)
         now_us - d->pace_drain_us >= PACE_STALL_US) {
         static int shown;
         d->pace_stalled = true;
+        apu_stats_event(APU_ST_STALL, 0, 0);
         if (!shown++)
             fprintf(stderr, "[APU] audio device stopped consuming (%d"
                             " samples queued for %d ms): the host clock"
@@ -1373,6 +1380,7 @@ int mcpx_apu_frame_kind(MCPXAPUState *d, int64_t now_us)
             return APU_FRAME_HELD;
         d->seq_ran = false;
         s_seq.expired++;
+        apu_stats_event(APU_ST_SEQ, 0, 0);
         s_seq.silent_frames++;
         return APU_FRAME_LIGHT;
     }
@@ -1440,6 +1448,8 @@ static void apu_frame_gap_check(MCPXAPUState *d, ApuFrameGap *g, int64_t now_us)
 {
     static int shown;
 
+    if (g->from_us && now_us - g->from_us > APU_GAP_WARN_US)
+        apu_stats_event(APU_ST_GAP, (int32_t)(now_us - g->from_us), 0);
     if (g->from_us && now_us - g->from_us > APU_GAP_WARN_US
             && shown < APU_GAP_WARN_MAX) {
         fprintf(stderr, "[APU] no frame for %.1f ms from %.3f ms: %u passes,"
@@ -1483,11 +1493,13 @@ static void *mcpx_apu_frame_thread(void *arg)
 {
     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
     ApuFrameGap gap = { 0 };
+    int64_t trap_from_us = 0;           /* a front-end trap spell, for apu_stats */
     qemu_mutex_lock(&d->lock);
 
     while (!qatomic_read(&d->exiting)) {
         if (d->pause_requested && !g_test_tone.active && !g_mixer_active_count) {
             gap.from_us = 0;
+            trap_from_us = 0;
             d->is_idle = true;
             if (xa2_is_active())
                 xa2_expect_drain();     /* a pause, not an underrun */
@@ -1518,6 +1530,15 @@ static void *mcpx_apu_frame_thread(void *arg)
         int kind = mcpx_apu_frame_kind(d, qemu_clock_get_us(QEMU_CLOCK_REALTIME));
         bool fe_trapped = kind == APU_FRAME_TRAPPED;
         bool seq_held = kind == APU_FRAME_HELD;
+
+        if (fe_trapped) {
+            if (!trap_from_us)
+                trap_from_us = pass_us;
+        } else if (trap_from_us) {
+            if (pass_us - trap_from_us > 20000)
+                apu_stats_event(APU_ST_TRAP, (int32_t)(pass_us - trap_from_us), 0);
+            trap_from_us = 0;
+        }
 
         hs_trap(fe_trapped || seq_held);
         gap.trapped += fe_trapped;
@@ -1600,6 +1621,11 @@ static void *mcpx_apu_frame_thread(void *arg)
         apu_irq_line_check(d);
         apu_deliver_irq(d);
         apu_irq_stats_line();
+        if (apu_stats_log_on()) {
+            char line[512];
+            if (apu_stats_log_line(line, sizeof(line), pass_us))
+                apu_trace("%s", line);
+        }
 
         /* Let the guest in once per frame.
          *

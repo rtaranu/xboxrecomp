@@ -31,6 +31,7 @@
 #include "kernel_missing.h"
 #include "xbox_memory_layout.h"
 #include "platform/host_time.h"
+#include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
 #include <stdio.h>
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
@@ -5113,8 +5114,16 @@ static void bridge_NtReadFile(void)
         LARGE_INTEGER zero = {0}, pos;
         if (keep_pos && !SetFilePointerEx(handle, zero, &pos, FILE_CURRENT))
             keep_pos = 0;
+        /* A slow host read, for the audio smoke test: the read holds the
+         * title's thread, so a sound waiting on its data starts late. */
+        uint64_t t0 = xbox_HostNowNs(), ms;
         g_eax = (uint32_t)xbox_NtReadFile(handle, NULL, NULL, NULL, &ios,
                     XBOX_TO_NATIVE(buffer_va), length, poff);
+        ms = (xbox_HostNowNs() - t0) / 1000000;
+        if (ms >= 5)
+            apu_stats_event(APU_ST_SLOW_READ,
+                APU_ST_SREAD_VALUE(ms > 0xFFFF ? 0xFFFF : ms,
+                                   length / 1024 > 0x7FFF ? 0x7FFF : length / 1024), 0);
         if (keep_pos)
             SetFilePointerEx(handle, pos, NULL, FILE_BEGIN);
     }

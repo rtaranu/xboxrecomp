@@ -22,6 +22,7 @@
 #include "apu_state.h"
 #include "apu.h"
 #include "fpconv.h"
+#include "apu_stats.h"
 #include <stdarg.h>
 
 /* #define DEBUG_MCPX */
@@ -87,6 +88,56 @@ void apu_ssl_logf(const char *fmt, ...)
     va_end(ap);
     fputc('\n', stderr);
 }
+
+/* ============================================================
+ * Audio smoke test hooks (apu_stats.h)
+ * ============================================================ */
+
+/* Stream supply. The frame a persistent stream voice ran dry (+1; 0 not
+ * dry): frame thread, but VOICE_ON clears it. The lists a voice has played
+ * since the title last wrote them (bit per list), written by both threads
+ * a byte at a time: a lost update only blurs a count. */
+static volatile uint32_t s_st_dry_from[MCPX_HW_MAX_VOICES];
+static volatile uint8_t s_st_played[MCPX_HW_MAX_VOICES];
+
+/* frame thread: a persistent stream voice found its list empty or not.
+ * Dry and then refilled is a starved stream: the title's feeder was late.
+ * One that stays dry has ended. */
+static void st_stream_supply(uint16_t v, bool dry)
+{
+    if (dry) {
+        if (!s_st_dry_from[v])
+            s_st_dry_from[v] = apu_irq_stats.se_frames + 1;
+    } else if (s_st_dry_from[v]) {
+        uint32_t frames = apu_irq_stats.se_frames + 1 - s_st_dry_from[v];
+        s_st_dry_from[v] = 0;
+        apu_stats_event(APU_ST_STARVED, APU_ST_VOICE_VALUE(v, frames), 0);
+    }
+}
+
+/* frame thread: voice v finished `list` and goes on to `next`, which holds
+ * n segments: a replay if it played those and the title has not rewritten
+ * them (xemu's rule, RECOMP_APU_SSL_ADVANCE=0) */
+static void st_stream_done(uint16_t v, int list, int next, unsigned n)
+{
+    if ((s_st_played[v] & (1u << next)) && n)
+        apu_stats_event(APU_ST_REPLAY, APU_ST_VOICE_VALUE(v, next), 0);
+    s_st_played[v] |= (uint8_t)(1u << list);
+}
+
+/* title thread: lists written (bit 0 A, bit 1 B); VOICE_ON starts afresh */
+static void st_stream_written(unsigned v, unsigned lists, bool on)
+{
+    if (v >= MCPX_HW_MAX_VOICES)
+        return;
+    s_st_played[v] &= (uint8_t)~lists;
+    if (on)
+        s_st_dry_from[v] = 0;
+}
+
+/* The voice snapshot a mark saves: when each voice was last mixed (frame
+ * thread) and its peak then; st_voice_dump reads the rest from the voice. */
+static struct { uint32_t frame; int16_t peak; } s_st_voice[MCPX_HW_MAX_VOICES];
 
 /* ============================================================
  * Race counters (apu_state.h)
@@ -441,6 +492,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
         if (apu_ssl_log_voice(selected_handle))
             apu_ssl_logf("v%u on", selected_handle);
+        st_stream_written(selected_handle, 3, true);
         voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
         d->vp.ssl[selected_handle].ssl_seg = 0;
@@ -678,6 +730,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
+        st_stream_written(current_voice, 1, false);
         if (apu_ssl_log_voice(current_voice))
             apu_ssl_logf("v%d set A base %u count %u (playing %c%d)",
                          current_voice, d->vp.ssl[current_voice].base[0],
@@ -694,6 +747,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_BASE);
         d->vp.ssl[current_voice].count[ssl] =
             (uint8_t)GET_MASK(argument, NV1BA0_PIO_SET_VOICE_SSL_A_COUNT);
+        st_stream_written(current_voice, 2, false);
         if (apu_ssl_log_voice(current_voice))
             apu_ssl_logf("v%d set B base %u count %u (playing %c%d)",
                          current_voice, d->vp.ssl[current_voice].base[1],
@@ -1429,6 +1483,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
             count = d->vp.ssl[v].count[ssl_index];
         }
 
+        if (persist)
+            st_stream_supply((uint16_t)v, count == 0);
         if (apu_ssl_log_voice(v)) {
             static uint32_t dry_since[MCPX_HW_MAX_VOICES];
             static uint8_t dry[MCPX_HW_MAX_VOICES];
@@ -1601,6 +1657,8 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                     apu_ssl_logf("v%d done %c, next %c count %u", v,
                                  'A' + ssl_index, 'A' + next_index,
                                  d->vp.ssl[v].count[next_index]);
+                st_stream_done((uint16_t)v, ssl_index, next_index,
+                               d->vp.ssl[v].count[next_index]);
                 if (apu_ssl_advance())
                     d->vp.ssl[v].count[ssl_index] = 0;
                 d->vp.ssl[v].ssl_index = next_index;
@@ -1740,6 +1798,7 @@ static void voice_process(MCPXAPUState *d,
     dbg->active = true;
     dbg->stereo = stereo;
     dbg->paused = paused;
+    s_st_voice[v].frame = apu_irq_stats.se_frames;
 
     if (paused) return;
 
@@ -1899,6 +1958,18 @@ static void voice_process(MCPXAPUState *d,
             hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
             output_channels = 2;
         }
+    }
+
+    if (apu_stats_on()) {
+        /* the voice's peak this frame, at its envelope's level */
+        float pk = 0.0f;
+        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+            float a = fabsf(samples[i][0]), b = fabsf(samples[i][1]);
+            if (a > pk) pk = a;
+            if (b > pk) pk = b;
+        }
+        pk *= ea_value * 32767.0f;
+        s_st_voice[v].peak = (int16_t)(pk > 32767.0f ? 32767.0f : pk);
     }
 
     /* Mix into bins */
@@ -2107,6 +2178,49 @@ static void vp_audit(MCPXAPUState *d)
                     d->vp.voice_locked[v] ? " locked" : "");
 }
 
+/* The voices mixed in the last second, for a mark (apu_stats_voice_fn).
+ * Runs on the mark thread without the voices' locks: a value torn by the
+ * frame thread only blurs a line. */
+static MCPXAPUState *s_st_d;
+
+static int st_voice_dump(char *buf, int size)
+{
+    static const char *const cs[4] = { "8-bit", "16-bit", "ADPCM", "32-bit" };
+    MCPXAPUState *d = s_st_d;
+    uint32_t now = apu_irq_stats.se_frames;
+    int n = 0;
+
+    if (!d || size < 1)
+        return 0;
+    buf[0] = 0;
+    for (unsigned v = 0; v < MCPX_HW_MAX_VOICES && n < size - 256; v++) {
+        uint32_t f = s_st_voice[v].frame, ago = now - f;
+        if (!f || ago > 1500)                  /* 1500 frames: 1 s */
+            continue;
+        uint32_t fmt = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFF);
+        bool stream = fmt & NV_PAVS_VOICE_CFG_FMT_DATA_TYPE;
+        bool paused = voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
+                                     NV_PAVS_VOICE_PAR_STATE_PAUSED) != 0;
+        n += snprintf(buf + n, size - n,
+                      "v%-3u %-6s %-6s %s%s%s peak %5d rate %.3f %s",
+                      v, stream ? "stream" : "buffer",
+                      stream ? "" : cs[(fmt & NV_PAVS_VOICE_CFG_FMT_CONTAINER_SIZE) >> 30],
+                      fmt & NV_PAVS_VOICE_CFG_FMT_STEREO ? "stereo" : "mono",
+                      fmt & NV_PAVS_VOICE_CFG_FMT_LOOP ? " loop" : "",
+                      paused ? " paused" : "", s_st_voice[v].peak,
+                      g_dbg.vp.v[v].rate, ago <= 2 ? "playing" : "stopped");
+        if (ago > 2)
+            n += snprintf(buf + n, size - n, " %.0f ms ago", ago / 1.5);
+        if (stream)
+            n += snprintf(buf + n, size - n, ", on %c seg %u, A=%u B=%u%s",
+                          'A' + d->vp.ssl[v].ssl_index, d->vp.ssl[v].ssl_seg,
+                          d->vp.ssl[v].count[0], d->vp.ssl[v].count[1],
+                          s_st_dry_from[v] ? ", dry" : "");
+        n += snprintf(buf + n, size - n, "\n");
+    }
+    return n < size ? n : size - 1;
+}
+
 void mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
@@ -2117,6 +2231,10 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     bool first_starting = false, next_starting = false;
 
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
+    if (!s_st_d) {
+        s_st_d = d;
+        apu_stats_voice_fn(st_voice_dump);
+    }
 
     for (int list = 0; list < 3; list++) {
         hwaddr top, current, next;

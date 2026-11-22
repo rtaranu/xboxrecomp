@@ -191,6 +191,11 @@ See the [APU](../../src/apu/README.md) and [DirectSound](../../src/audio/README.
 | `RECOMP_APU_SSL_TICK` | on | The sequencer's sample-limit interrupt (ISTS bit 3), raised each time the sample count reaches the title's limit. `0`: never raised. An early DirectSound (Halo, XDK 3911) answers it by setting the whole APU up again with a 10 ms stall, 23 times a second; a later one (XDK 5849) needs it to finish initialising. | `apu_core.c` |
 | `RECOMP_AUDIO_WAV=<path>` | off | Records exactly what the device is given. | `apu_core.c` |
 | `RECOMP_AUDIO_WAV_SECS=N` | unlimited | Caps the recording. | `apu_core.c` |
+| `RECOMP_AUDIO_STATS` | on | The audio smoke test (`apu_stats.h`): a counter per thing that can make the sound pop or break up, grouped by where the cause lies (host device, APU timing, the title held up, stream supply, the output signal), for the renderer's Audio panel. The frame thread only counts and copies its period; the waveform checks run on a below-normal thread. `0` turns it off, for A/B runs. | `apu_stats.c` |
+| `RECOMP_AUDIO_STATS_LOG=<s>` | off | An `[AUDIO-STATS]` line of the totals every s seconds, through the buffered trace. | `apu_stats.c` |
+| `RECOMP_AUDIO_EVENTS=<file>` | off | Every smoke-test event as it is counted, in run seconds, written by the analysis thread: the same record a mark gives, for headless runs. | `apu_stats.c` |
+| `RECOMP_AUDIO_MARK_DIR=<dir>` | `runs/audio-marks` | Where a mark (`xbox_AudioMark`, Pause in the renderer) saves the last 10 s of sound, the events of the minute before, the voices mixed in the last second and pad 0's presses as a `RECOMP_PAD_SCRIPT`. | `apu_stats.c` |
+| `RECOMP_AUDIO_MARK_AT=<s>[,<s>...]` | off | Marks at those run seconds, as if Pause were pressed: a scripted run saves the sound, events and voices where a signature was seen. | `apu_stats.c` |
 | `RECOMP_APU_HRTF` | on | `0` turns HRTF for 3D voices off. | `apu_vp.c` |
 | `RECOMP_APU_MIXDOWN_ALL` | on | `0` limits the mixdown. | `apu_dsp.c` |
 | `RECOMP_APU_DSP_ACK` | auto | DSP doorbell acknowledgement: `auto` derives it, `0`/`off` disables, or a list of addresses. | `apu_dsp.c` |
