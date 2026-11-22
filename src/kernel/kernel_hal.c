@@ -840,37 +840,56 @@ void xbox_IrqNoteUngated(int line)
     }
 }
 
+/* One value per line, "a/b/c/d", in s_irq_names order. */
+static const char *irq_per_line(char *buf, size_t n, const long *v)
+{
+    size_t used = 0;
+    int i;
+
+    buf[0] = 0;
+    for (i = 0; i < XBOX_IRQ_LINES && used < n; i++)
+        used += (size_t)snprintf(buf + used, n - used, "%s%ld", i ? "/" : "", v[i]);
+    return buf;
+}
+
 void xbox_IrqReport(void)
 {
     XboxIrqStats s;
+    char names[48], a[64], b[64], c[64], d[64], e[64], w[96];
+    size_t used = 0;
     long any = 0;
     int i;
 
     xbox_IrqStatsGet(&s, 1);
+    names[0] = w[0] = 0;
+    for (i = 0; i < XBOX_IRQ_LINES; i++) {
+        any |= s.ungated[i];
+        used += (size_t)snprintf(names + used, sizeof names - used, "%s%s",
+                                 i ? "/" : "", s_irq_names[i]);
+    }
     if (!xbox_IrqSafePointsOn()) {
-        if (s.ungated[0] | s.ungated[1] | s.ungated[2]) {
-            fprintf(stderr, "  [IRQ] ungated ISRs beside the gate holder"
-                    " vbl/apu/ohci %ld/%ld/%ld\n",
-                    s.ungated[0], s.ungated[1], s.ungated[2]);
+        if (any) {
+            fprintf(stderr, "  [IRQ] ungated ISRs beside the gate holder %s %s\n",
+                    names, irq_per_line(a, sizeof a, s.ungated));
             fflush(stderr);
         }
         return;
     }
     for (i = 0; i < XBOX_IRQ_LINES; i++)
-        any |= s.posted[i] | s.on_holder[i] | s.forced[i] | s.ungated[i];
+        any |= s.posted[i] | s.on_holder[i] | s.forced[i];
     if (!any && !s.wait_logs)
         return;
-    fprintf(stderr, "  [IRQ] posted vbl/apu/ohci %ld/%ld/%ld, run on holder"
-            " %ld/%ld/%ld, poster's retry %ld/%ld/%ld, forced %ld/%ld/%ld,"
-            " ungated %ld/%ld/%ld,"
-            " longest wait %.2f/%.2f/%.2f ms, wait logs %ld, refused %ld\n",
-            s.posted[0], s.posted[1], s.posted[2],
-            s.on_holder[0], s.on_holder[1], s.on_holder[2],
-            s.second_try[0], s.second_try[1], s.second_try[2],
-            s.forced[0], s.forced[1], s.forced[2],
-            s.ungated[0], s.ungated[1], s.ungated[2],
-            s.max_wait_us[0] / 1000.0, s.max_wait_us[1] / 1000.0,
-            s.max_wait_us[2] / 1000.0, s.wait_logs, s.refused);
+    for (i = 0, used = 0; i < XBOX_IRQ_LINES; i++)
+        used += (size_t)snprintf(w + used, sizeof w - used, "%s%.2f",
+                                 i ? "/" : "", s.max_wait_us[i] / 1000.0);
+    fprintf(stderr, "  [IRQ] %s: posted %s, run on holder %s, poster's retry %s,"
+            " forced %s, ungated %s, longest wait %s ms, wait logs %ld,"
+            " refused %ld\n", names,
+            irq_per_line(a, sizeof a, s.posted),
+            irq_per_line(b, sizeof b, s.on_holder),
+            irq_per_line(c, sizeof c, s.second_try),
+            irq_per_line(d, sizeof d, s.forced),
+            irq_per_line(e, sizeof e, s.ungated), w, s.wait_logs, s.refused);
     fflush(stderr);
 }
 
