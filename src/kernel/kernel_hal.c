@@ -440,9 +440,12 @@ int xbox_DpcOnRaise(void)
     return s_dpc_on;
 }
 
+static void guest_slot_take(void);
+
 void xbox_DpcMarkGuestThread(void)
 {
     t_guest_thread = 1;
+    guest_slot_take();
 }
 
 void xbox_IrqSetHandler(int line, void (*run)(void))
@@ -834,6 +837,200 @@ void xbox_IrqReport(void)
     fflush(stderr);
 }
 
+/* ============================================================================
+ * Routines beside running guest threads
+ *
+ * On the console every thread is frozen while an ISR or a DPC runs. Here a
+ * guest thread outside a kernel call may run guest code on another core
+ * meanwhile (docs/technical/interrupt-exclusivity.md). Each guest thread
+ * keeps a word, how deep it is in kernel calls: 0 is running guest code. A
+ * routine's start and end look at the others, and the summary counts the
+ * routines that had one running beside them. A measurement: nothing waits
+ * on it. Guest code a bridge runs inside a kernel call (a thread's body, an
+ * APC, an unwind handler) counts as running.
+ * ============================================================================ */
+#define GUEST_SLOTS 64
+#define GUEST_CB_NEST 16
+static struct { volatile LONG tid, outside, beside; } s_guest[GUEST_SLOTS];
+static volatile LONG s_guest_slots;
+static XBOX_THREAD_LOCAL int t_guest_slot = -1;
+static XBOX_THREAD_LOCAL LONG t_cb_saved[GUEST_CB_NEST];
+static XBOX_THREAD_LOCAL int t_cb_depth;
+static XBOX_THREAD_LOCAL int t_routine_depth, t_routine_isr, t_routine_beside;
+static volatile LONG s_rt_isr, s_rt_dpc, s_rt_isr_beside, s_rt_dpc_beside;
+static volatile LONG s_rt_max_beside, s_rt_untracked;
+static uint64_t s_rt_window_ns;
+static LONG s_rt_transitions_last;
+
+static void raise_max_long(volatile LONG *slot, LONG v)
+{
+    LONG cur;
+    while (v > (cur = *slot))
+        if (InterlockedCompareExchange(slot, v, cur) == cur)
+            break;
+}
+
+static void guest_slot_take(void)
+{
+    LONG i;
+
+    if (t_guest_slot != -1)
+        return;
+    /* An ended thread's slot first (xbox_GuestStateEnded), claimed with
+     * a CAS; then a new one. */
+    for (i = 0; i < s_guest_slots && i < GUEST_SLOTS; i++)
+        if (InterlockedCompareExchange(&s_guest[i].outside, 1, 0x40000000)
+                == 0x40000000) {
+            InterlockedExchange(&s_guest[i].beside, 0);
+            break;
+        }
+    if (i >= s_guest_slots || i >= GUEST_SLOTS)
+        i = InterlockedIncrement(&s_guest_slots) - 1;
+    if (i >= GUEST_SLOTS) {
+        t_guest_slot = -2;              /* untracked: the table is full */
+        InterlockedIncrement(&s_rt_untracked);
+        return;
+    }
+    s_guest[i].outside = 0;
+    InterlockedExchange(&s_guest[i].tid, (LONG)GetCurrentThreadId());
+    t_guest_slot = (int)i;
+}
+
+void xbox_GuestStateKernelEnter(void)
+{
+    if (t_guest_slot >= 0)
+        s_guest[t_guest_slot].outside++;
+}
+
+void xbox_GuestStateKernelLeave(void)
+{
+    if (t_guest_slot >= 0)
+        s_guest[t_guest_slot].outside--;
+}
+
+void xbox_GuestStateCallbackEnter(void)
+{
+    if (t_guest_slot < 0)
+        return;
+    if (t_cb_depth < GUEST_CB_NEST)
+        t_cb_saved[t_cb_depth] = s_guest[t_guest_slot].outside;
+    t_cb_depth++;
+    s_guest[t_guest_slot].outside = 0;
+}
+
+void xbox_GuestStateCallbackLeave(void)
+{
+    if (t_guest_slot < 0 || t_cb_depth == 0)
+        return;
+    if (--t_cb_depth < GUEST_CB_NEST)
+        s_guest[t_guest_slot].outside = t_cb_saved[t_cb_depth];
+}
+
+/* A worker ended: it runs no more guest code, and its slot is free for the
+ * next thread to start. */
+void xbox_GuestStateEnded(void)
+{
+    if (t_guest_slot >= 0)
+        InterlockedExchange(&s_guest[t_guest_slot].outside, 0x40000000);
+    t_guest_slot = -1;
+    t_cb_depth = 0;
+}
+
+/* Other guest threads running guest code now; count: charge each one. */
+static int guest_running_beside(int count)
+{
+    LONG n = s_guest_slots, i;
+    int c = 0;
+
+    if (n > GUEST_SLOTS)
+        n = GUEST_SLOTS;
+    for (i = 0; i < n; i++)
+        if ((int)i != t_guest_slot && s_guest[i].tid && !s_guest[i].outside) {
+            c++;
+            if (count)
+                InterlockedIncrement(&s_guest[i].beside);
+        }
+    return c;
+}
+
+/* The start charges the threads it finds to each; the end only looks. */
+static void routine_look(int start)
+{
+    int c = guest_running_beside(start);
+
+    if (c > t_routine_beside)
+        t_routine_beside = c;
+}
+
+static void routine_begin(int level)
+{
+    if (t_routine_depth++)
+        return;
+    t_routine_isr = level > DISPATCH_LEVEL;
+    t_routine_beside = 0;
+    routine_look(1);
+}
+
+static void routine_end(void)
+{
+    if (--t_routine_depth)
+        return;
+    routine_look(0);
+    InterlockedIncrement(t_routine_isr ? &s_rt_isr : &s_rt_dpc);
+    if (t_routine_beside) {
+        InterlockedIncrement(t_routine_isr ? &s_rt_isr_beside : &s_rt_dpc_beside);
+        raise_max_long(&s_rt_max_beside, t_routine_beside);
+    }
+}
+
+/* Once per [IRQ] summary: the routines run since the last one, how many had
+ * a guest thread running beside them, and the DISPATCH crossings per second
+ * (raises and lowers, every thread). */
+void xbox_IrqRoutineReport(void)
+{
+    uint64_t now = xbox_HostNowNs();
+    LONG tr = (LONG)xbox_IrqlTransitions();
+    LONG live = 0, j;
+    double s;
+
+    for (j = 0; j < s_guest_slots && j < GUEST_SLOTS; j++)
+        if (s_guest[j].tid && s_guest[j].outside != 0x40000000)
+            live++;
+    if (!s_rt_window_ns) {
+        s_rt_window_ns = now;
+        s_rt_transitions_last = tr;
+        return;
+    }
+    s =(double)(now - s_rt_window_ns) / 1e9;
+    fprintf(stderr, "  [IRQ] routines in %.1f s: ISRs %ld (%ld beside a running"
+            " guest thread), DPCs %ld (%ld beside), at most %ld beside one;"
+            " DISPATCH crossings %.0f/s; guest threads %ld%s\n", s,
+            (long)InterlockedExchange(&s_rt_isr, 0),
+            (long)InterlockedExchange(&s_rt_isr_beside, 0),
+            (long)InterlockedExchange(&s_rt_dpc, 0),
+            (long)InterlockedExchange(&s_rt_dpc_beside, 0),
+            (long)InterlockedExchange(&s_rt_max_beside, 0),
+            s > 0 ? (double)(tr - s_rt_transitions_last) / s : 0.0,
+            (long)live,
+            s_rt_untracked ? " (table full, some untracked)" : "");
+    {
+        /* Who was running at the routines' starts. */
+        LONG n = s_guest_slots < GUEST_SLOTS ? s_guest_slots : GUEST_SLOTS, i, b;
+        int any = 0;
+        for (i = 0; i < n; i++)
+            if ((b = InterlockedExchange(&s_guest[i].beside, 0)) != 0) {
+                fprintf(stderr, "%s tid %ld %ld", any ? "," : "  [IRQ] beside, by thread:",
+                        (long)s_guest[i].tid, (long)b);
+                any = 1;
+            }
+        if (any)
+            fprintf(stderr, "\n");
+    }
+    fflush(stderr);
+    s_rt_window_ns = now;
+    s_rt_transitions_last = tr;
+}
+
 static void irql_track_gated(KIRQL old_level, KIRQL new_level, void *ra,
                              int gate)
 {
@@ -911,6 +1108,7 @@ static void irql_track(KIRQL old_level, KIRQL new_level, void *ra)
 int xbox_IrqlEnterInterrupt(int level)
 {
     int saved = (int)g_current_irql;
+    routine_begin(level);
     if (g_current_irql != (KIRQL)level) {
         /* A DPC (DISPATCH_LEVEL) goes through the gate; a device ISR does
          * not (see s_dispatch_gate). */
@@ -929,6 +1127,7 @@ void xbox_IrqlLeaveInterrupt(int saved)
         g_current_irql = (KIRQL)saved;
         irql_publish();
     }
+    routine_end();
 }
 
 /* Whether this thread is at DISPATCH_LEVEL or above, or holds the one-CPU
