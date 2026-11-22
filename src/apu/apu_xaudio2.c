@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "apu_xaudio2.h"
+#include "apu_stats.h"
 
 /* The XAudio2 backend is Windows-only. On POSIX hosts apu_sdl2.c provides
  * the same xa2_* functions over SDL2. */
@@ -244,6 +245,7 @@ int xa2_queued_samples(void)
             ULONGLONG now = GetTickCount64();
             g_xa2_dry = 1;
             g_xa2_underruns++;
+            apu_stats_event(APU_ST_UNDERRUN, 0, 0);
             if (now - g_xa2_underrun_logged >= 1000) {
                 g_xa2_underrun_logged = now;
                 fprintf(stderr, "[XA2] underrun x%u\n", g_xa2_underruns);

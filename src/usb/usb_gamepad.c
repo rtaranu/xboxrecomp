@@ -220,6 +220,7 @@ int usb_gamepad_control(int pad, const UsbSetup *setup, uint8_t *out, int max)
 /* The host's own pad, through the layer that already maps one to XInput.
  * A real controller plugged into the PC drives this emulated one. */
 #include "../input/xinput_xbox.h"
+#include "../apu/apu_stats.h"
 
 /*
  * The Xbox report is 20 bytes and fixed:
@@ -565,6 +566,30 @@ static void pad_script_apply(int pad, uint8_t *out)
     }
 }
 
+/* Pad 0's presses as the title gets them, for the audio smoke test's marks
+ * (apu_stats.c keeps only the changes): buttons, analog buttons past half,
+ * sticks past half throw. */
+static void input_note(const uint8_t *out)
+{
+    uint8_t analog = 0, stick = 0;
+    int16_t ax[4];
+    int j;
+
+    for (j = 0; j < 8; j++)
+        if (out[4 + j] >= 0x80)
+            analog |= (uint8_t)(1u << j);
+    memcpy(ax, &out[12], sizeof ax);
+    if (ax[0] < -16384) stick |= 0x01;
+    if (ax[0] > 16384)  stick |= 0x02;
+    if (ax[1] > 16384)  stick |= 0x04;
+    if (ax[1] < -16384) stick |= 0x08;
+    if (ax[2] < -16384) stick |= 0x10;
+    if (ax[2] > 16384)  stick |= 0x20;
+    if (ax[3] > 16384)  stick |= 0x40;
+    if (ax[3] < -16384) stick |= 0x80;
+    apu_stats_input(out[2], analog, stick);
+}
+
 int usb_gamepad_report(int pad, uint8_t *out, int max)
 {
     XBOX_INPUT_STATE state;
@@ -620,6 +645,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
     if (xbox_InputGetState((DWORD)pad, &state) != 0) {
         out[2] = synth;
         pad_script_apply(pad, out);
+        if (pad == 0)
+            input_note(out);
         return 20;
     }
 
@@ -637,5 +664,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
     out[18] = (uint8_t)(g->sThumbRY & 0xFF);
     out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
     pad_script_apply(pad, out);
+    if (pad == 0)
+        input_note(out);
     return 20;
 }

@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "apu_xaudio2.h"
+#include "apu_stats.h"
 
 #if !defined(_WIN32)
 
@@ -223,6 +224,7 @@ int xa2_queued_samples(void)
             int64_t now = now_ms();
             g_dry = 1;
             g_underruns++;
+            apu_stats_event(APU_ST_UNDERRUN, 0, 0);
             if (now - g_underrun_logged_ms >= 1000) {
                 g_underrun_logged_ms = now;
                 fprintf(stderr, "[SDL2] underrun x%u\n", g_underruns);

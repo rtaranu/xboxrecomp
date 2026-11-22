@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform/host_time.h"
+#include "apu/apu_stats.h"
 #if defined(_WIN32)
 #include <intrin.h>
 #endif
@@ -1158,6 +1159,10 @@ VOID __stdcall xbox_KeStallExecutionProcessor(ULONG MicroSeconds)
 
     if (MicroSeconds == 0)
         return;
+    /* A long stall holds whichever thread called it, often the timer
+     * thread's DPCs: counted for the audio panel. */
+    if (MicroSeconds >= 1000)
+        apu_stats_event(APU_ST_DPC_STALL, (int32_t)MicroSeconds, 0);
 
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
