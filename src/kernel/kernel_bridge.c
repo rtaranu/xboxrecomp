@@ -2498,6 +2498,7 @@ static void bridge_PsTerminateSystemThread(void)
         g_thread_stack_top = 0;
         thobj_exit(g_thread_obj_va, exit_status);
         g_thread_obj_va = 0;
+        xbox_GuestStateEnded();         /* its slot, for the next thread */
         ExitThread(exit_status);
     }
 }
@@ -3103,6 +3104,7 @@ static void kernel_vblank_count(long long now)
                 (long)InterlockedExchange(&g_vbl_declined, 0));
         fflush(stderr);
         xbox_IrqReport();
+        xbox_IrqRoutineReport();
         xbox_GuestCpuReport();
         gap_min = 1e9;
         gap_max = 0;
@@ -10871,6 +10873,7 @@ void guest_cpu_join(void)
 
 void guest_cpu_part(void)
 {
+    xbox_GuestStateEnded();
     xbox_GuestCpuPart();
 }
 
@@ -10885,7 +10888,9 @@ static void kernel_thunk_dispatch(void)
     int held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL,
                                     slot >= 0 && slot < XBOX_KERNEL_THUNK_TABLE_SIZE
                                     ? g_slot_ordinals[slot] : 0);
+    xbox_GuestStateKernelEnter();
     kernel_thunk_dispatch_body();
+    xbox_GuestStateKernelLeave();
     if (held)
         xbox_GuestCpuAcquire();
 }

@@ -953,6 +953,17 @@ int     xbox_DpcDrainHere(void);        /* the caller holds the gate; DPCs run *
  * waits; 1 when DPCs stayed queued on a busy gate. *ran counts what ran. */
 int     xbox_DpcDrainTimer(int *ran);
 void    xbox_DpcMarkGuestThread(void);  /* this thread runs guest code */
+/* Whether each guest thread is running guest code, for the count of ISRs
+ * and DPCs that run beside one (kernel_hal.c): the kernel thunk dispatch
+ * brackets every call, a bridge-run guest routine marks itself running. */
+void    xbox_GuestStateKernelEnter(void);
+void    xbox_GuestStateKernelLeave(void);
+void    xbox_GuestStateCallbackEnter(void);
+void    xbox_GuestStateCallbackLeave(void);
+void    xbox_GuestStateEnded(void);
+/* Once per [IRQ] summary: routines run, those with a guest thread running
+ * beside them, DISPATCH crossings per second. */
+void    xbox_IrqRoutineReport(void);
 int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
 
 typedef struct {
