@@ -21,6 +21,7 @@
 #include "kernel_missing.h"
 #include "guest_guard.h"
 #include "nv2a_flip_hold.h"
+#include "nv2a_capture.h"
 #if defined(XBOXRECOMP_NV2A_VK)
 #include "nv2a_vk.h"
 #endif
@@ -3602,6 +3603,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                     || getenv("RECOMP_PB_SCAN") != NULL
                     || getenv("RECOMP_PB_EXEC") != NULL;
+        nv2a_capture_init();
 #if defined(XBOXRECOMP_NV2A_VK)
         nv2a_vk_init_from_env();
 #endif
