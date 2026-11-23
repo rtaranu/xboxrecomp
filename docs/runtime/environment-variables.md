@@ -126,6 +126,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_ANISO=title\|2\|4\|8\|16` | title | With the above: at least this anisotropy, for textures with mip levels that the title filters. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere. | `nv2a_vk_pipeline_cache.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
+| `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames per capture. | `nv2a_capture.c` |
 | `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |
 | `RECOMP_FIND_QUAD` | off | Scans once for quad vertices. | `nv2a_pb_exec.c` |
 
