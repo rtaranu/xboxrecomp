@@ -254,6 +254,15 @@ RTTI/vtable recovery or library signatures. See `tools/ghidra_naming/README.md`.
 
 ---
 
+### 7. nv2a_replay — Captured Frame Replay
+
+Draws a frame saved with `RECOMP_FRAME_CAPTURE` again, offline, and times it:
+on the CPU rasteriser, on Vulkan (`--mode vulkan`, built with
+`-DXBOXRECOMP_NV2A_VK=ON`), or without drawing. See the header of
+`nv2a_replay/nv2a_replay.c`. Captures hold game data: never share one.
+
+---
+
 ## After Recompilation
 
 Once you have the generated C files:

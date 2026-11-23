@@ -25,3 +25,10 @@ add_test(NAME nv2a-replay-walk COMMAND nv2a-replay ${P}-0.nvcap --mode walk)
 add_test(NAME nv2a-replay-transform COMMAND nv2a-replay ${P}-0.nvcap --mode transform)
 set_tests_properties(nv2a-replay nv2a-replay-twice nv2a-replay-walk nv2a-replay-transform
     PROPERTIES FIXTURES_REQUIRED captured)
+if(XBOXRECOMP_NV2A_VK)
+    # On Vulkan: that it runs and shows the frame. Its pixels are not the CPU's
+    # (filtering, sub-texel positions); tests/nv2a_vk checks those.
+    add_test(NAME nv2a-replay-vulkan COMMAND nv2a-replay ${P}-0.nvcap --mode vulkan --repeat 2)
+    set_tests_properties(nv2a-replay-vulkan PROPERTIES FIXTURES_REQUIRED captured
+        SKIP_RETURN_CODE 77)
+endif()
