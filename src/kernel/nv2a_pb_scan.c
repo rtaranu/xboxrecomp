@@ -26,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "guest_guard.h"
+
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
 #define PB_MAX_METHODS 4096
@@ -374,6 +376,8 @@ void nv2a_pb_scan(uint32_t put_phys)
         /* Keep answering kickoffs while executing; see xbox_Nv2aAckBusyBits. */
         if (s_exec_enabled && (++s_ack_tick & 0xFFu) == 0)
             xbox_Nv2aAckBusyBits();
+        if (g_guest_guard_waiting)
+            guest_guard_poll();
 
         if (s_get >= PB_RAM_BYTES) {
             s_get = put, s_pend_left = 0;
@@ -524,6 +528,8 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
         w = *(const uint32_t *)(mem + va);
         va += 4;
         words++;
+        if (g_guest_guard_waiting)
+            guest_guard_poll();
 
         if ((w & 3u) == 1u || (w & 0xE0000003u) == 0x20000000u) {
             uint32_t target = (w & 3u) == 1u ? (w & 0xFFFFFFFCu)
@@ -570,6 +576,8 @@ static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
                 va += 4 * n;
                 words += n;
                 i += n - 1;
+                if (g_guest_guard_waiting)
+                    guest_guard_poll();
             }
             continue;
         }

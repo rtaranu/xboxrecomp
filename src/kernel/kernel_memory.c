@@ -10,6 +10,7 @@
  */
 
 #include "kernel.h"
+#include "guest_guard.h"
 #include "xbox_memory_layout.h"   /* xbox_PhysNoteRamName */
 #if defined(_WIN32)
 /* _aligned_malloc/_aligned_free; POSIX gets them from win32_compat.h */
@@ -214,6 +215,7 @@ VOID __stdcall xbox_MmPersistContiguousMemory(PVOID BaseAddress, ULONG NumberOfB
 ULONG __stdcall xbox_MmQueryAddressProtect(PVOID VirtualAddress)
 {
     MEMORY_BASIC_INFORMATION mbi;
+    guest_guard_access(VirtualAddress, 1, 1);
     if (VirtualQuery(VirtualAddress, &mbi, sizeof(mbi))) {
         /* Return the Xbox-equivalent protection */
         return mbi.Protect;
@@ -224,6 +226,7 @@ ULONG __stdcall xbox_MmQueryAddressProtect(PVOID VirtualAddress)
 VOID __stdcall xbox_MmSetAddressProtect(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect)
 {
     DWORD old_protect;
+    guest_guard_access(BaseAddress, NumberOfBytes, 1);
     VirtualProtect(BaseAddress, NumberOfBytes, xbox_protect_to_win32(NewProtect), &old_protect);
     XBOX_TRACE(XBOX_LOG_MEM, "MmSetAddressProtect(%p, %u, 0x%X)", BaseAddress, NumberOfBytes, NewProtect);
 }

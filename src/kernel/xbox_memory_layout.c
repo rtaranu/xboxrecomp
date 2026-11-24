@@ -19,6 +19,7 @@
 #include "kernel.h"
 #include "guest_vmem.h"
 #include "kernel_missing.h"
+#include "guest_guard.h"
 #include "nv2a_flip_hold.h"
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
@@ -1660,6 +1661,8 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
                 return 1;
             if (*flush & (LONG)NV2A_ACK[0].busy_mask)
                 InterlockedAnd(flush, ~(LONG)NV2A_ACK[0].busy_mask);
+            if (g_guest_guard_waiting)      /* the handler may read a picture */
+                guest_guard_poll();
             now = xbox_HostNowNs();
             if (now - start >= (uint64_t)timeout_ms * 1000000u)
                 break;
@@ -1681,6 +1684,8 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
         /* This is the walker's thread, which answers D3D's kickoffs
          * between commands; a title kicking off meanwhile waits on it. */
         nv2a_ack_busy_bits(0);
+        if (g_guest_guard_waiting)
+            guest_guard_poll();
         xbox_Nv2aRaiseGpuIrq();
         if (WaitForSingleObject(g_pgraph_acked, 2) == WAIT_OBJECT_0)
             return 1;
@@ -1712,6 +1717,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        if (g_guest_guard_waiting)
+            guest_guard_poll();
         /* A flip held for its vblank (nv2a_flip_hold.h): this pass walks
          * nothing, leaves DMA_GET where it is and acknowledges no PFB flush,
          * which is how the title feels the console's FLIP_STALL. Nothing is
@@ -4913,6 +4920,32 @@ uint32_t xbox_ContiguousBlockSize(uint32_t va)
  * memory this runtime allocated. The pushbuffer executor needs exactly that:
  * a surface offset is physical, and only the window makes it addressable.
  * Never decreases, so a freed-and-reused texture stays addressable. */
+int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
+                         void **spare, size_t *bytes)
+{
+#if defined(_WIN32)
+    if (!g_contig_mapping
+            || g_contig_memory != (void *)(uintptr_t)(XBOX_CONTIG_BASE + g_memory_offset))
+        return 0;
+    *spare = MapViewOfFile(g_contig_mapping, FILE_MAP_ALL_ACCESS, 0, 0, XBOX_CONTIG_SIZE);
+    if (!*spare)
+        return 0;
+    *window = g_contig_memory;
+    *tiled = g_tiled_view;
+    *tiled_bytes = 0;
+    if (g_tiled_view) {
+        *tiled_bytes = xbox_TiledApertureSize();
+        if (*tiled_bytes > XBOX_CONTIG_SIZE)
+            *tiled_bytes = XBOX_CONTIG_SIZE;
+    }
+    *bytes = XBOX_CONTIG_SIZE;
+    return 1;
+#else
+    (void)window; (void)tiled; (void)tiled_bytes; (void)spare; (void)bytes;
+    return 0;
+#endif
+}
+
 uint32_t xbox_ContiguousAllocatedBytes(void)
 {
     return g_contig_high;

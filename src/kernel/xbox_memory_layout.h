@@ -218,6 +218,12 @@ int xbox_ContiguousFree(uint32_t va);
 uint32_t xbox_ContiguousBlockSize(uint32_t va);
 /* High-water mark (never decreases) and current usage, in bytes. */
 uint32_t xbox_ContiguousAllocatedBytes(void);
+
+/* The contiguous window's views: at 0x80000000, the tiled aperture's (or NULL,
+ * and its size) and one at no guest address, made here. For guest_guard.c. 0:
+ * the window is not memory that can be seen twice. */
+int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
+                         void **spare, size_t *bytes);
 /* One byte per 4 KB page of the window, nonzero while the page is allocated
  * (or claimed). Read without the arena lock; a device model's view. */
 const volatile uint8_t *xbox_ContiguousPageMap(void);

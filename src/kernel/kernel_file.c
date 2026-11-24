@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include "guest_guard.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -497,6 +498,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_INVALID_PARAMETER;
 
     overwrite_settle(FileHandle);
+    guest_guard_access(Buffer, Length, 1);
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
         ov.Offset = ByteOffset->LowPart;
@@ -538,6 +540,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_INVALID_PARAMETER;
 
     overwrite_settle(FileHandle);
+    guest_guard_access(Buffer, Length, 0);
     if (ByteOffset && ByteOffset->QuadPart >= 0) {
         memset(&ov, 0, sizeof(ov));
         ov.Offset = ByteOffset->LowPart;

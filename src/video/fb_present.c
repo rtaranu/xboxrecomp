@@ -43,6 +43,7 @@
 #include <stdbool.h>
 #include "pvideo_scanout.h"
 #include "../nv2a/nv2a_mmio_hook.h"
+#include "../kernel/guest_guard.h"
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
@@ -107,6 +108,7 @@ static void fb_overlay_locked(uint32_t *rgb)
         if (!bytes || physical + bytes > 0x04000000u) continue;
         va = (uintptr_t)(0x80000000u + (uint32_t)physical) +
              (uintptr_t)xbox_GetMemoryOffset();
+        guest_guard_access((const void *)va, (size_t)bytes, 1);
         if (!VirtualQuery((const void *)va, &mapping, sizeof(mapping)) ||
             mapping.State != MEM_COMMIT ||
             (mapping.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
