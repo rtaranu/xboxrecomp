@@ -28,6 +28,8 @@ ptrdiff_t xbox_GetMemoryOffset(void)
 }
 
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
+volatile long g_guest_guard_waiting;
+void guest_guard_poll(void) {}
 
 static int s_n;
 static uint32_t s_last_method, s_last_param;

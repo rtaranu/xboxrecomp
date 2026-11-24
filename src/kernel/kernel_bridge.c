@@ -27,6 +27,7 @@
 
 #include "kernel.h"
 #include "guest_vmem.h"
+#include "guest_guard.h"
 #include "kernel_missing.h"
 #include "xbox_memory_layout.h"
 #include "platform/host_time.h"
@@ -1121,6 +1122,7 @@ static int persist_save(const char *file)
                     " allocated contiguous block; not kept\n", r[0], r[1]);
             continue;
         }
+        guest_guard_access(XBOX_TO_NATIVE(r[0]), r[1], 0);
         ok = fwrite(r, sizeof r, 1, f) == 1
           && fwrite(XBOX_TO_NATIVE(r[0]), 1, r[1], f) == r[1];
         if (ok)
