@@ -79,9 +79,13 @@ XBOX_LAUNCH_DATA_PAGE* xbox_LaunchDataPage = &g_launch_data_page;
  * RECOMP_VIDEO=<letters>: w (widescreen), l (letterbox), p (480p), h (720p),
  * i (1080i). Titles that support them read these to pick the picture's
  * shape and their display mode. */
+static int s_video_widescreen;
+
+void xbox_SetVideoWidescreen(int on) { s_video_widescreen = on != 0; }
+
 static ULONG video_flags(void)
 {
-    ULONG flags = XC_VIDEO_FLAGS_60Hz;
+    ULONG flags = XC_VIDEO_FLAGS_60Hz | (s_video_widescreen ? XC_VIDEO_FLAGS_WIDESCREEN : 0);
     const char *widescreen = getenv("RECOMP_VIDEO_WIDESCREEN");
     const char *progressive = getenv("RECOMP_VIDEO_480P");
     const char *e = getenv("RECOMP_VIDEO");
