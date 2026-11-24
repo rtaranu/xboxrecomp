@@ -602,6 +602,47 @@ presents as RTSS measures it (2026-11-23):
 back what it is given: size, bars, aspect ratios, formats, the video overlay,
 overload, resizing, minimising, the wait for the vblank, and a closed window.
 
+## Where a frame's time goes
+
+`nv2a_perf.h`, part of the executor, so it needs no Vulkan. A frame is from one
+flip to the next, as the thread that carries out the title's commands reaches
+them; a flip is then held (`RECOMP_FLIP_PACING`), so the hold is at the start of
+a frame.
+
+| In the `[PERF]` line | Is |
+|---|---|
+| work | that thread busy, split into commands, draws, vertices and textures |
+| once only | pipelines and textures made: not for every frame to do |
+| waits | for the title to send more, for the held flip, for the GPU, copying back |
+| gpu | the card busy, by its own clock, not a part of the above |
+
+Work, once only and waits add up to the frame, to the clock's precision: they
+are timed, each without what happens inside it. The split of the work is not
+timed, since it changes thousands of times a frame: the code stores where it is
+and a thread looks every half millisecond.
+
+Which one limits the frame rate: the title if the thread mostly waits for it,
+the GPU if it waits for that, the pacing if it waits for the flip, else the
+work. The title works while this thread does, so the wait for it is not the time
+it takes.
+
+With it off, a pass over the captured frame takes 0.35 ms less than before (14.3
+against 14.7, two frames), because the clock is no longer read at each draw. On,
+it costs nothing that shows (14.3). The same picture, byte for byte.
+
+A frame may be several submissions, for visibility tests. Each has its own two
+timestamps; before, a frame was timed from its first to its last command, with
+the time between two submissions.
+
+Not done: the software rasteriser's work is under "draws" whole, and a
+title that spins, waiting, is not told from one that works.
+
+### Tested
+
+`tests/nv2a_perf`: with a clock set by hand. `tests/nv2a_vk`: that the GPU's time
+reaches the right frame, all submissions of it, and what is made, copied and
+waited for; and, in its window, that each picture shown is told.
+
 ## Measured
 
 ### On the CPU
