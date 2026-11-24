@@ -1290,6 +1290,8 @@ uint32_t xbox_VblankCount(void);
 
 /* The title set a widescreen display mode: its picture is for 16:9. */
 int xbox_DisplayIsWide(void);
+/* The dashboard's widescreen setting, as RECOMP_VIDEO=w; before the title asks. */
+void xbox_SetVideoWidescreen(int on);
 
 /* cpuid for lifted code (kernel_hal.c): the Xbox's Pentium III. Also declared
  * in templates/runtime/recomp_types.h for generated code. */
