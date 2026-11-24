@@ -27,6 +27,7 @@
 #include "guest_guard.h"
 #include "xbox_memory_layout.h"
 #include "nv2a_backend_batch.h"
+#include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "../d3d/d3d8_swizzle.h"
 #include "nv2a_vk.h"
@@ -184,6 +185,7 @@ typedef struct {
     int open;                   /* and its last one is still to come */
     VkFence fence;
     VkQueryPool clock;          /* two timestamps a submission; or none */
+    uint32_t perf;              /* nv2a_perf_frame_open() when it began */
     int submitted;              /* all of it */
     Retired *retired;
     uint32_t retired_count, retired_room;
@@ -243,6 +245,7 @@ static struct {
     Nv2aVkCopyback mode;                /* as it is done */
     uint8_t *window;                    /* the window's unguarded view, or NULL */
     int busy;                           /* in a call from the executor */
+    int part;                           /* nv2a_perf_part() before it */
     uint32_t drawn_lo, drawn_hi;        /* every surface is within */
 
     uint64_t frame;             /* counts flips, from 1 */
@@ -649,7 +652,10 @@ static int answers_start(void)
 static void answers_wait(uint32_t left)
 {
     while (!g.lost && (uint32_t)(s_answer_head - s_answer_tail) > left) {
+        int phase = nv2a_perf_phase(NV2A_PERF_GPU);
+
         WaitForSingleObject(s_answer_done, 100);
+        nv2a_perf_phase(phase);
     }
 }
 
@@ -749,6 +755,8 @@ static void begin_recording(void)
     g.cmd = g.f->list[g.f->used][1];
     vkBeginCommandBuffer(g.up, &bi);
     vkBeginCommandBuffer(g.cmd, &bi);
+    if (!g.f->used)
+        g.f->perf = nv2a_perf_frame_open();
     if (g.f->clock) {
         if (!g.f->used)
             vkCmdResetQueryPool(g.up, g.f->clock, 0, 2 * FRAME_SUBMITS);
@@ -833,6 +841,7 @@ static void frame_clock(Frame *f)
     }
     ms = (double)ticks * (double)g.props.limits.timestampPeriod / 1e6;
     s_stats.gpu_ms += ms;
+    nv2a_perf_gpu(f->perf, ms);
 }
 
 /* Until the GPU is done with a frame; what it kept alive goes. */
@@ -842,8 +851,11 @@ static void frame_wait(Frame *f)
 
     if (f->submitted) {
         double from = now_ms();
+        int phase = nv2a_perf_phase(NV2A_PERF_GPU);
+
         if (vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
             say_once(1, "the device is lost", 0);
+        nv2a_perf_phase(phase);
         s_stats.wait_ms += now_ms() - from;
         vkResetFences(g.dev, 1, &f->fence);
         frame_clock(f);
@@ -1553,6 +1565,7 @@ static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except)
     VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     unsigned n = 0, i;
     double from;
+    int phase;
 
     for (i = 0; i < MAX_SURFACES; i++) {
         Surface *s = &s_surfaces[i];
@@ -1564,6 +1577,7 @@ static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except)
     }
     if (!n || !readback_room(total))
         return 0;
+    phase = nv2a_perf_phase(NV2A_PERF_BACK);
     from = now_ms();
     end_rendering();
     begin_recording();
@@ -1587,6 +1601,7 @@ static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except)
         surface_store(list[i], g.back_map + at[i]);
     s_stats.readbacks += n;
     s_stats.readback_ms += now_ms() - from;
+    nv2a_perf_phase(phase);
     return n;
 }
 
@@ -1709,6 +1724,7 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
 {
     static const VkDynamicState dynamic[] = { VK_DYNAMIC_STATE_VIEWPORT,
                                               VK_DYNAMIC_STATE_SCISSOR };
+    int phase;
     VkPipelineShaderStageCreateInfo st[2];
     VkPipelineVertexInputStateCreateInfo vi =
         { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
@@ -1761,8 +1777,10 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     ci.pColorBlendState = &cb;
     ci.pDynamicState = &dy;
     ci.layout = g.layout;
+    phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
     if (vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, made) != VK_SUCCESS)
         say_once(10, "cannot make a pipeline", format);
+    nv2a_perf_phase(phase);
     return *made;
 }
 
@@ -2998,12 +3016,16 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
         t->frame = g.frame;
         h = texture_hash(t);
         if (!t->img.image || h != t->hash) {
+            int phase = nv2a_perf_phase(t->img.image ? nv2a_perf_phase_is
+                                                     : NV2A_PERF_NEW_TEXTURES);
+
             texture_release(t);
             t->hash = h;
             if (!texture_upload(t, b->t.color, b->t.pitch)) {
                 say_once(3, "no room for a texture", key.info.host_bytes);
                 image_destroy(&t->img);
             }
+            nv2a_perf_phase(phase);
         }
         s_stats.texture_ms += draw_ms() - from;
     }
@@ -3580,8 +3602,11 @@ static VkPipeline specialized_for(uint64_t k, const GpuDraw *d, int wait)
         s->key = k;
         memcpy(s->words, w, sizeof w);
         if (wait) {
+            int phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
+
             InterlockedIncrement(&s_specialized_count);
             specialized_make(s);
+            nv2a_perf_phase(phase);
         } else {
             s_specialized_list[s_specialized_queued++] = s;
             InterlockedIncrement(&s_specialized_count);
@@ -3604,7 +3629,10 @@ static VkPipeline any_pipeline(uint64_t k)
         if (s_pipes[i].key == k)
             return s_pipes[i].pipeline;
         if (!s_pipes[i].key) {
+            int phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
+
             s_pipes[i].pipeline = pipeline_any(k);
+            nv2a_perf_phase(phase);
             if (s_pipes[i].pipeline)
                 s_pipes[i].key = k;
             else
@@ -4434,7 +4462,7 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     Sampled t = {0};
     Nv2aVkDepth depth;
     uint32_t want, filter = bt->t.filter;
-    int found;
+    int part, found;
 
     switch (mode) {
     case 1: case 6: case 7: case 9: case 15: case 16: want = 1; break;
@@ -4445,7 +4473,9 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
         say_once(0x30000u | mode, "stage program not done, reads zero: mode", mode);
         return;
     }
+    part = nv2a_perf_part(NV2A_PERF_TEXTURES);
     found = texture_for(bt, reg[1], &t);
+    nv2a_perf_part(part);
     if (!found)
         return;
     if (t.kind != want && !(want == 2 && t.kind == 1) && !(want == 3 && t.kind == 1)) {
@@ -4602,13 +4632,14 @@ static int draw(const Nv2aRawBatch *b)
     Fixed place;
     uint64_t key;
     double from;
-    int gpu, fixed = 0, clamp, replace = 0, reciprocal;
+    int gpu, fixed = 0, part, clamp, replace = 0, reciprocal;
 
     if (!bind_target(b->target))
         return refused();
     choose_many(in_depth(r), 0);
     if (!scratch(n))
         return 0;
+    part = nv2a_perf_part(NV2A_PERF_VERTICES);
     from = draw_ms();
     gpu = vertices_on_gpu(b, &plan);
     s_stats.vertex_ms += draw_ms() - from;
@@ -4640,6 +4671,7 @@ static int draw(const Nv2aRawBatch *b)
     if (gpu && !plan.gather)
         for (i = 0; i < indices; i++)
             s_index[i] = b->indices[s_index[i]] - plan.first;
+    nv2a_perf_part(part);
     clip_rect(b->target, b->regs, &scissor);
     s_stats.draws++;
     s_stats.vertices += n;
@@ -4734,9 +4766,11 @@ static int draw(const Nv2aRawBatch *b)
             key |= KEY_SMOOTH;
     }
     if (gpu) {
+        nv2a_perf_part(NV2A_PERF_VERTICES);
         from = draw_ms();
         vertex = stream_vertices(b, &plan);
         s_stats.vertex_ms += draw_ms() - from;
+        nv2a_perf_part(part);
         if (vertex == UINT32_MAX)
             return 1;
         s_stats.programs++;
@@ -5030,7 +5064,8 @@ static int present_picture(const Nv2aPresent *p)
     if (picture >= 0 && g.lost)
         nv2a_vk_present_drop(picture);
     else if (picture >= 0)
-        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale, p->has_due, p->due);
+        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale, p->has_due, p->due,
+                             nv2a_perf_frame_open());
     return g.mode != NV2A_VK_COPYBACK_ALWAYS || nv2a_vk_present_on();
 }
 
@@ -5295,12 +5330,14 @@ static void enter(void)
 {
     guest_guard_own();
     g.busy = 1;
+    g.part = nv2a_perf_part(NV2A_PERF_DRAWS);
     if (g.mode != g.copyback)
         mode_settle();
 }
 
 static void leave(void)
 {
+    nv2a_perf_part(g.part);
     g.busy = 0;
 }
 

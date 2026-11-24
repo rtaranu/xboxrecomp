@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "nv2a_backend_batch.h"
+#include "nv2a_perf.h"
 #include "guest_guard.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_pipeline_cache.h"
@@ -832,6 +833,102 @@ static void bind_texture(uint32_t at, uint32_t color, uint32_t w_log2, uint32_t 
     method(0x1B0C, 0x4003FFC0u);
     method(0x1B14, 0x01012000u);                 /* nearest */
     method(0x1E70, 1);
+}
+
+/* ---- where the time goes ---- */
+
+/* The GPU's ms for a frame in two submissions. */
+static double two_submissions(int first, int second)
+{
+    Nv2aVkStats was, st;
+
+    flip();
+    nv2a_vk_wait();
+    nv2a_vk_stats(&was);
+    count_on();
+    while (first--)
+        rect(0, 0, W, H, 0xFFFFFFFFu);
+    ask(0);
+    nv2a_pb_exec_idle();
+    while (second--)
+        rect(0, 0, W, H, 0xFFFFFFFFu);
+    flip();
+    nv2a_vk_wait();
+    nv2a_vk_stats(&st);
+    CHECK(st.early == was.early + 1);
+    return st.gpu_ms - was.gpu_ms;
+}
+
+static void test_perf(void)
+{
+    Nv2aVkStats was, st;
+    Nv2aPerfStats s;
+    double sum = 0.0, all;
+    int k;
+
+    nv2a_perf_phase(NV2A_PERF_WORK);
+    nv2a_perf_set(1);
+    rect(0, 0, 8, 8, 0xFFFFFFFFu);
+    flip();                                      /* starts it; not one of them */
+    nv2a_vk_wait();
+    nv2a_vk_stats(&was);
+    for (k = 0; k < 4; k++) {
+        clear(0xFF000000u);
+        count_on();
+        rect(0, 0, 8, 8, 0xFFFFFFFFu);
+        ask(0);
+        nv2a_pb_exec_idle();                     /* a submission of its own */
+        rect(8, 0, 16, 8, 0xFFFFFFFFu);
+        if (k == 1) {                            /* used nowhere else */
+            method(0x0304, 1);
+            method(0x0344, 0x307);
+            method(0x0348, 0x305);
+            rect(0, 0, 1, 1, 0xFFFFFFFFu);
+            method(0x0304, 0);
+            method(0x0344, 1);
+            method(0x0348, 0);
+        }
+        if (k == 2) {
+            pass(8);
+            bind_texture(TEX_AT + 0x4000, 0x06, 5, 2);
+            rect(0, 0, 1, 1, 0xFFFFFFFFu);
+            method(0x1E70, 0);
+            pass(4);
+        }
+        flip();
+    }
+    nv2a_vk_wait();
+    nv2a_vk_stats(&st);
+    nv2a_perf_stats(1e9, &s);
+    CHECK(s.frames == 4 && s.gpu_frames == 4 && st.early == was.early + 4);
+    all = st.gpu_ms - was.gpu_ms;
+    CHECK(all > 0.0 && s.gpu * 4 > all * 0.999 && s.gpu * 4 < all * 1.001);
+    for (k = 0; k < NV2A_PERF_PHASES; k++)
+        sum += s.phase[k];
+    CHECK(sum > s.avg * 0.999 && sum < s.avg * 1.001);
+    CHECK(s.phase[NV2A_PERF_WORK] > 0.0);
+    CHECK(s.phase[NV2A_PERF_HOLD] == 0.0 && s.phase[NV2A_PERF_TITLE] == 0.0);
+    CHECK(s.phase[NV2A_PERF_GPU] > 0.0);
+    if (!s_touch) {
+        CHECK(s.phase[NV2A_PERF_PIPELINES] > 0.0 && s.phase[NV2A_PERF_NEW_TEXTURES] > 0.0);
+        CHECK(s.phase[NV2A_PERF_BACK] > 0.0);
+    } else {
+        CHECK(s.phase[NV2A_PERF_PIPELINES] == 0.0);  /* the first time made it */
+        CHECK(s.phase[NV2A_PERF_BACK] == 0.0);
+    }
+    CHECK(nv2a_perf_phase_is == NV2A_PERF_WORK && nv2a_perf_part_is == NV2A_PERF_COMMANDS);
+    nv2a_perf_set(0);
+    flip();
+    nv2a_perf_phase(NV2A_PERF_TITLE);
+    (void)pixel(0, 0);
+
+    for (k = 0; k < 5; k++) {                   /* others use the GPU too */
+        all = two_submissions(2000, 1);
+        sum = two_submissions(1, 2000);
+        if (sum > all / 4 && all > sum / 4)
+            break;
+    }
+    CHECK(k < 5);
 }
 
 /* Texel for pixel: swizzled, and a linear surface drawn just before. */
@@ -4614,6 +4711,7 @@ static void test_all(void)
     test_logic();
     test_alpha();
     test_reports();
+    test_perf();
     test_formats();
     test_dither();
     test_texture();
@@ -4914,6 +5012,7 @@ static void test_overlay(void)
 static void test_present(void)
 {
     Nv2aVkPresentStats was;
+    Nv2aPerfStats perf;
     Nv2aVkStats st;
     unsigned i, readbacks;
     LONG count;
@@ -5094,6 +5193,19 @@ static void test_present(void)
     flip();
     nv2a_vk_wait();
     CHECK(at(200, 160) == 0xAA);
+
+    /* When each is shown is told. */
+    nv2a_perf_set(0);
+    flip();
+    nv2a_vk_wait();
+    nv2a_perf_set(1);
+    for (i = 0; i < 12; i++) {
+        flip();
+        nv2a_vk_wait();
+    }
+    nv2a_perf_stats(1e9, &perf);
+    CHECK(perf.frames == 11 && perf.shown.n == 10 && perf.skipped == 0);
+    nv2a_perf_set(0);
 
     /* Held for its vblank (RECOMP_FLIP_PACING), as the executor holds flips. */
     s_vblanks = 100;

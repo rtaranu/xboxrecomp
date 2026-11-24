@@ -93,6 +93,7 @@ int nv2a_vk_present_filter_is(void)
 
 #include <vulkan/vulkan_win32.h>
 #include "kernel.h"
+#include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "../video/video_player.h"
@@ -127,7 +128,7 @@ typedef struct {
     VkImage  image;
     VkDeviceMemory mem;
     VkFormat format;
-    uint32_t w, h, rows, due;
+    uint32_t w, h, rows, due, frame;
     int      has_due;
     uint64_t number, blit, order;       /* the last of each; blit 0: none */
 } Picture;
@@ -856,6 +857,8 @@ static DWORD WINAPI present_thread(LPVOID unused)
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
             ok = show(pic, overlay, s_watch && count++ % s_watch_every == 0);
+            if (ok > 0)
+                nv2a_perf_shown(pic->frame);
         }
         if (pic) {
             AcquireSRWLockExclusive(&s_lock);
@@ -1132,7 +1135,8 @@ int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image
     return (int)(pic - s_pic);
 }
 
-void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t at)
+void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t at,
+                          uint32_t frame)
 {
     Picture *pic = &s_pic[picture];
 
@@ -1142,6 +1146,7 @@ void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_d
     pic->rows = rows ? rows : 1;
     pic->has_due = has_due;
     pic->due = at;
+    pic->frame = frame;
     pic->order = ++s_order;
     pic->state = QUEUED;
     ReleaseSRWLockExclusive(&s_lock);
@@ -1203,9 +1208,10 @@ int nv2a_vk_present_take(VkFormat format, uint32_t w, uint32_t h, VkImage *image
     (void)format; (void)w; (void)h; (void)image;
     return -1;
 }
-void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t due)
+void nv2a_vk_present_show(int picture, uint64_t number, uint32_t rows, int has_due, uint32_t due,
+                          uint32_t frame)
 {
-    (void)picture; (void)number; (void)rows; (void)has_due; (void)due;
+    (void)picture; (void)number; (void)rows; (void)has_due; (void)due; (void)frame;
 }
 void nv2a_vk_present_drop(int picture) { (void)picture; }
 int nv2a_vk_present_scale(void) { return 1; }
