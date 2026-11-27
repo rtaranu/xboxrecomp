@@ -27,12 +27,16 @@ typedef struct {
     void (*clear)(const Nv2aTarget *t);
     /* A FLIP_STALL, after it was executed. */
     void (*flip)(void);
+    /* Guest memory a command other than a draw is about to read (a 2D copy's
+     * source). */
+    void (*read)(uint32_t va, uint32_t bytes);
 } Nv2aCaptureHooks;
 
 /* NULL: no hooks. Before the title submits work. */
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
 
-/* Installs the hooks if RECOMP_FRAME_CAPTURE is set. */
+/* Installs the hooks if RECOMP_FRAME_CAPTURE is set; with <path>.boot there,
+ * captures from the first command on (the frames after a self-relaunch). */
 void nv2a_capture_init(void);
 
 /* The file: these 8 bytes, then records, each a type word and its payload
@@ -42,8 +46,12 @@ enum {
     NV2A_CAPTURE_WORD = 1,      /* subchannel, method, parameter */
     NV2A_CAPTURE_MEM,           /* guest address, bytes, then the bytes */
     NV2A_CAPTURE_RESOLVE,       /* DMA offset, guest address */
-    NV2A_CAPTURE_STATE_END      /* what came before set up the state the
+    NV2A_CAPTURE_STATE_END,     /* what came before set up the state the
                                  * frame starts from */
+    NV2A_CAPTURE_REGS           /* NV2A register offset, bytes, then the bytes:
+                                 * the object table (RAMHT's register, RAMIN),
+                                 * which subchannels and DMA objects are
+                                 * looked up in */
 };
 
 #endif /* NV2A_CAPTURE_H */

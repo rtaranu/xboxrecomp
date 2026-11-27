@@ -148,6 +148,63 @@ static void save_range(uint32_t va, uint64_t bytes)
     fwrite(s_buf, 1, (size_t)bytes, s_file);
 }
 
+/* The object table: RAMHT's register and RAMIN, where the executor looks up
+ * a subchannel's class and a DMA object's memory. Written again only when it
+ * changed. */
+extern volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset);
+#define RAMHT_REG   0x002210u
+#define RAMIN_AT    0x700000u
+#define RAMIN_BYTES 0x100000u
+static uint64_t s_objects_hash;
+
+static void put_regs(uint32_t offset, const void *p, uint32_t bytes)
+{
+    put(NV2A_CAPTURE_REGS);
+    put(offset);
+    put(bytes);
+    fwrite(p, 1, bytes, s_file);
+}
+
+static void save_objects(void)
+{
+    volatile uint32_t *reg = xbox_Nv2aRegPtr(RAMHT_REG);
+    volatile uint32_t *ramin = xbox_Nv2aRegPtr(RAMIN_AT);
+    uint32_t ht;
+    uint64_t h;
+
+    if (!reg || !ramin || !xbox_Nv2aRegPtr(RAMIN_AT + RAMIN_BYTES - 4))
+        return;
+    ht = *reg;
+    h = hash_bytes((const uint8_t *)ramin, RAMIN_BYTES) ^ ht;
+    if (h == s_objects_hash)
+        return;
+    s_objects_hash = h;
+    put_regs(RAMHT_REG, &ht, 4);
+    put_regs(RAMIN_AT, (const void *)ramin, RAMIN_BYTES);
+}
+
+/* The class of the object `handle`, looked up as the executor does; 0 if none. */
+static uint32_t class_of(uint32_t handle)
+{
+    volatile uint32_t *reg = xbox_Nv2aRegPtr(RAMHT_REG), *e, *o;
+    uint32_t base, size, i;
+
+    if (!reg)
+        return 0;
+    base = RAMIN_AT + (((*reg >> 4) & 0x1Fu) << 12);
+    size = 0x1000u << ((*reg >> 16) & 3u);
+    for (i = 0; i < size; i += 8) {
+        e = xbox_Nv2aRegPtr(base + i);
+        if (!e || !xbox_Nv2aRegPtr(base + i + 4))
+            return 0;
+        if (e[0] == handle && (e[1] & 0x80000000u)) {
+            o = xbox_Nv2aRegPtr(RAMIN_AT + ((e[1] & 0xFFFFu) << 4));
+            return o ? *o & 0xFFFu : 0;
+        }
+    }
+    return 0;
+}
+
 static void note_target(const Nv2aTarget *t)
 {
     uint32_t i, va = t->color_va;
@@ -256,6 +313,12 @@ static void on_clear(const Nv2aTarget *t)
         note_target(t);
 }
 
+static void on_read(uint32_t va, uint32_t bytes)
+{
+    if (s_left && !drawn_into(va))
+        save_range(va, bytes);
+}
+
 /* A command is written once it has been carried out: the memory its batch
  * reads is saved meanwhile and has to come first in the file. */
 static uint32_t s_pending[3];
@@ -270,14 +333,26 @@ static void flush_word(void)
     s_is_pending = 0;
 }
 
+/* The other subchannels' objects and state below 0x400 (the 2D classes'). */
+#define SUB_REGS (0x400 / 4)
+static uint32_t s_sub_val[8][SUB_REGS], s_sub_class[8];
+static uint8_t  s_sub_set[8][SUB_REGS];
+
 static void on_word(uint32_t subch, uint32_t method, uint32_t param)
 {
     if (subch == 0) {
         s_val[(method & 0x1FFCu) / 4] = param;
         s_set[(method & 0x1FFCu) / 4] = 1;
+    } else if (subch < 8 && method < 0x400) {
+        s_sub_val[subch][method / 4] = param;
+        s_sub_set[subch][method / 4] = 1;
+        if (method == 0)
+            s_sub_class[subch] = class_of(param);
     }
     if (s_left) {
         flush_word();
+        if (method == 0 || (method >= 0x0180 && method < 0x0200))  /* object, DMA objects */
+            save_objects();
         s_pending[0] = subch;
         s_pending[1] = method;
         s_pending[2] = param;
@@ -361,6 +436,21 @@ static void save_state(void)
     for (i = 1; s_attr_known && i < 16; i++)
         for (k = 0; k < 4; k++)
             put_float(0x1A00 + 16 * i + 4 * k, s_attr_now[i][k]);
+    /* The 2D objects, bound long before: each subchannel's object, then its
+     * state; not the blit's SIZE, which copies. */
+    for (k = 1; k < 8; k++) {
+        if (!s_sub_set[k][0])
+            continue;
+        for (i = 0; i < SUB_REGS; i++) {
+            uint32_t m = i * 4;
+            if (!s_sub_set[k][i] || (m && m < 0x180) || (s_sub_class[k] == 0x9F && m == 0x308))
+                continue;
+            put(NV2A_CAPTURE_WORD);
+            put(k);
+            put(m);
+            put(s_sub_val[k][i]);
+        }
+    }
     put(NV2A_CAPTURE_STATE_END);
 }
 
@@ -376,11 +466,11 @@ static void finish(void)
             s_path, s_count - 1, bytes, s_ranges);
 }
 
+static int taken(const char *what);
+static void start(void);
+
 static void on_flip(void)
 {
-    char name[1024];
-    FILE *go;
-
     if (s_left) {
         if (--s_left == 0)
             finish();
@@ -388,13 +478,41 @@ static void on_flip(void)
             fflush(s_file);     /* a capture cut short keeps its whole frames */
         return;
     }
-    snprintf(name, sizeof name, "%s.go", s_path);
-    go = fopen(name, "rb");
-    if (!go)
-        return;
-    fclose(go);
+    if (taken("go"))
+        start();
+}
+
+/* <path>.<what> exists, and is removed. */
+static int taken(const char *what)
+{
+    char name[1024];
+    FILE *f;
+
+    snprintf(name, sizeof name, "%s.%s", s_path, what);
+    f = fopen(name, "rb");
+    if (!f)
+        return 0;
+    fclose(f);
     remove(name);
-    snprintf(name, sizeof name, "%s-%u.nvcap", s_path, s_count);
+    return 1;
+}
+
+/* Into the first <path>-<n>.nvcap not there yet: a relaunched title counts
+ * from 0 again and would write over its parent's. */
+static void start(void)
+{
+    char name[1024];
+    FILE *old;
+
+    for (;; s_count++) {
+        snprintf(name, sizeof name, "%s-%u.nvcap", s_path, s_count);
+        old = fopen(name, "rb");
+        if (!old || s_count >= 9999)
+            break;
+        fclose(old);
+    }
+    if (old)
+        fclose(old);
     s_file = fopen(name, "wb");
     if (!s_file) {
         fprintf(stderr, "[CAPTURE] cannot write %s\n", name);
@@ -404,15 +522,18 @@ static void on_flip(void)
     s_count++;
     memset(s_range, 0, sizeof s_range);
     s_ranges = s_targets = 0;
+    s_objects_hash = 0;
     fwrite(NV2A_CAPTURE_MAGIC, 8, 1, s_file);
+    save_objects();
     save_state();
     s_left = s_frames;
+    fprintf(stderr, "[CAPTURE] %s: %d frame(s)\n", name, s_frames);
 }
 
 void nv2a_capture_init(void)
 {
     static const Nv2aCaptureHooks hooks = {
-        on_word, on_resolved, on_batch, on_clear, on_flip
+        on_word, on_resolved, on_batch, on_clear, on_flip, on_read
     };
     const char *n = getenv("RECOMP_FRAME_CAPTURE_FRAMES");
 
@@ -421,6 +542,8 @@ void nv2a_capture_init(void)
         return;
     s_frames = n && atoi(n) > 0 ? atoi(n) : 1;
     nv2a_pb_exec_set_capture(&hooks);
-    fprintf(stderr, "[CAPTURE] on: create %s.go to capture %d frame(s)\n",
-            s_path, s_frames);
+    fprintf(stderr, "[CAPTURE] on: create %s.go to capture %d frame(s), or %s.boot"
+            " before a relaunch to capture the next start\n", s_path, s_frames, s_path);
+    if (taken("boot"))
+        start();
 }

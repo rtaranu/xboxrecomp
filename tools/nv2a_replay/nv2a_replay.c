@@ -122,7 +122,14 @@ void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
-volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
+/* The register file as far as the capture saved it (the object table); none
+ * before its first REGS record, as in captures that have none. */
+#define REG_BYTES 0x800000u
+static uint32_t *s_regs;
+volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+{
+    return s_regs && offset + 4 <= REG_BYTES ? &s_regs[offset / 4] : NULL;
+}
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n);
@@ -184,6 +191,7 @@ static uint32_t record(size_t at, size_t *next)
     case NV2A_CAPTURE_RESOLVE:   *next = at + 12; break;
     case NV2A_CAPTURE_STATE_END: *next = at + 4; break;
     case NV2A_CAPTURE_MEM:
+    case NV2A_CAPTURE_REGS:
         if (at + 12 > s_size)
             return 0;
         *next = at + 12 + (size_t)u32(at + 8);
@@ -292,6 +300,13 @@ static double play(uint32_t *words)
             spent += now_ms() - from;
             memcpy(s_mem + u32(at + 4), s_file + at + 12, u32(at + 8));
             from = now_ms();
+        } else if (type == NV2A_CAPTURE_REGS) {
+            uint32_t off = u32(at + 4), n = u32(at + 8);
+
+            if (!s_regs)
+                s_regs = (uint32_t *)calloc(REG_BYTES / 4, 4);
+            if (s_regs && off < REG_BYTES && n <= REG_BYTES - off)
+                memcpy((uint8_t *)s_regs + off, s_file + at + 12, n);
         } else if (type == NV2A_CAPTURE_STATE_END) {
             spent = 0.0;
             *words = 0;

@@ -4972,6 +4972,8 @@ static void image_blit(uint32_t size)
             || surface_write_refused((uint32_t)(dbase + dfirst),
                                      (uint32_t)dspan, "blit to"))
         return;
+    if (s_capture && s_capture->read)
+        s_capture->read((uint32_t)(sbase + sfirst), (uint32_t)sspan);
     /* A back end keeps its surfaces itself; guest memory may not hold them. */
     if (backend_draws() || (s_batch_backend && s_batch_backend->draw)) {
         Nv2aBlit b;
