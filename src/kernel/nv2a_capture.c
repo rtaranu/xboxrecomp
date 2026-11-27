@@ -285,6 +285,16 @@ static void on_word(uint32_t subch, uint32_t method, uint32_t param)
     }
 }
 
+static void put_resolve(uint32_t offset, uint32_t va)
+{
+    put(NV2A_CAPTURE_RESOLVE);
+    put(offset);
+    put(va);
+}
+
+/* Written as they come, not at the end: a title that relaunches itself or
+ * exits mid-capture never reaches finish(), and without them the replay
+ * reads every vertex and texture from the wrong place. */
 static void on_resolved(uint32_t offset, uint32_t va)
 {
     uint32_t slot = (offset * 2654435761u) >> 16, tries;
@@ -292,6 +302,8 @@ static void on_resolved(uint32_t offset, uint32_t va)
     for (tries = 0; tries < RESOLVES; tries++, slot = (slot + 1) & (RESOLVES - 1)) {
         if (s_res_used[slot] && s_res[slot].offset != offset)
             continue;
+        if (s_left && !(s_res_used[slot] && s_res[slot].va == va))
+            put_resolve(offset, va);
         s_res_used[slot] = 1;
         s_res[slot].offset = offset;
         s_res[slot].va = va;
@@ -338,6 +350,9 @@ static void save_state(void)
     for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
         for (k = 0; k < 4; k++)
             put_float(0x0B80 + 4 * k, constants[i][k]);
+    for (i = 0; i < RESOLVES; i++)
+        if (s_res_used[i])
+            put_resolve(s_res[i].offset, s_res[i].va);
     if (s_set[0x1E9C / 4])
         put_word(0x1E9C, s_val[0x1E9C / 4]);
     if (s_set[0x1EA4 / 4])
@@ -351,16 +366,9 @@ static void save_state(void)
 
 static void finish(void)
 {
-    uint32_t i;
     long bytes;
 
     flush_word();
-    for (i = 0; i < RESOLVES; i++)
-        if (s_res_used[i]) {
-            put(NV2A_CAPTURE_RESOLVE);
-            put(s_res[i].offset);
-            put(s_res[i].va);
-        }
     bytes = ftell(s_file);
     fclose(s_file);
     s_file = NULL;
@@ -376,6 +384,8 @@ static void on_flip(void)
     if (s_left) {
         if (--s_left == 0)
             finish();
+        else
+            fflush(s_file);     /* a capture cut short keeps its whole frames */
         return;
     }
     snprintf(name, sizeof name, "%s.go", s_path);
