@@ -2837,6 +2837,7 @@ typedef struct {
     float zmax;                      /* largest depth the zeta format holds */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
+    float zoff;                      /* polygon offset, kept inside 0..zmax */
 } XfTri;
 
 typedef struct { uint64_t depth_fail, pixels; uint32_t zpass; } XfCount;
@@ -2905,6 +2906,10 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
              * still fail the test against a cleared buffer. */
             if (z > T->zhi) z = T->zhi;
             else if (z < T->zlo) z = T->zlo;
+            if (T->zoff != 0.0f) {
+                z += T->zoff;
+                z = z < 0.0f ? 0.0f : (z > T->zmax ? T->zmax : z);
+            }
             /* Past the clip limits the console culls the pixel, whatever
              * the depth test, unless ZMIN_MAX_CONTROL clamps it to them. */
             if (T->clip && (z < T->clip_lo || z > T->clip_hi)) {
@@ -3406,6 +3411,18 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.dl[0][0] = -(c[1] - b[1]) * T.inv_area;  T.dl[0][1] = (c[0] - b[0]) * T.inv_area;
     T.dl[1][0] = -(a[1] - c[1]) * T.inv_area;  T.dl[1][1] = (a[0] - c[0]) * T.inv_area;
     T.dl[2][0] = -(b[1] - a[1]) * T.inv_area;  T.dl[2][1] = (b[0] - a[0]) * T.inv_area;
+    /* Polygon offset for filled triangles (shadow maps use it so a surface
+     * does not shadow itself): SCALE_FACTOR times the steeper of the depth
+     * slopes per pixel, plus BIAS depth steps. Depth here is in the buffer's
+     * own units, so one step is 1 for Z16 and Z24 alike. */
+    if (s_reg[0x0338 / 4] & 1) {             /* SET_POLY_OFFSET_FILL_ENABLE */
+        double dzdx = T.dl[0][0] * (double)a[2] + T.dl[1][0] * (double)b[2]
+                    + T.dl[2][0] * (double)c[2];
+        double dzdy = T.dl[0][1] * (double)a[2] + T.dl[1][1] * (double)b[2]
+                    + T.dl[2][1] * (double)c[2];
+        double m = fmax(fabs(dzdx), fabs(dzdy));
+        T.zoff = (float)(reg_f(0x0384) * m + reg_f(0x0388));  /* SCALE_FACTOR, BIAS */
+    }
 
     xf_queue_push(&T);
     (void)cnt;
