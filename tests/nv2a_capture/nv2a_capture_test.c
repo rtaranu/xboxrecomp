@@ -24,6 +24,7 @@
 #define TEX_AT    0x30000u
 #define POS_AT    0x32000u
 #define UV_AT     0x33000u
+#define ZETA_AT   0x38000u              /* a depth buffer, 16 bits */
 #define W 64
 #define H 48
 
@@ -138,6 +139,8 @@ static void setup(void)
 
     for (i = 0; i < 0x1000; i++)
         s_mem[TEX_AT + i] = (uint8_t)(i * 37 + 11);
+    for (i = 0; i < W * 2 * H; i++)
+        s_mem[ZETA_AT + i] = (uint8_t)(i * 29 + 3);
     method(0x0208, 0x0118);                          /* 32-bit, pitch */
     surface(0x01000000u + COLOR_AT, W, H, W * 4);
     for (i = 0; i < 16; i++)
@@ -196,6 +199,8 @@ static void frame(int salt)
     draw_quad();
 
     surface(0x01000000u + COLOR_AT, W, H, W * 4);
+    method(0x020C, (W * 2u) << 16 | W * 4u);         /* and a depth buffer, untested */
+    method(0x0214, 0x01000000u + ZETA_AT);
     method(0x1D90, 0xFF203040u);
     method(0x1D94, 0xF0);
     put_quad(0, 0, 32, 24);
@@ -232,6 +237,50 @@ static void frame(int salt)
     method(0x1B04, 0x28u | (0x06u << 8) | (1u << 16) | (5u << 20) | (5u << 24));
     copy_picture();
     method(0x0130, 0);                               /* FLIP_STALL */
+}
+
+/* Whether the capture holds the depth buffer's memory, as the title left it,
+ * ahead of the second draw (the first into the frame with that buffer). */
+static int zeta_saved_first(const char *path)
+{
+    static uint8_t want[W * 2 * H];
+    uint32_t r[3], draws = 0, i;
+    int after_state = 0, found = 0;
+    FILE *f = fopen(path, "rb");
+
+    for (i = 0; i < sizeof want; i++)
+        want[i] = (uint8_t)(i * 29 + 3);
+    if (!f || fseek(f, 8, SEEK_SET) != 0)
+        return 0;
+    while (!found && draws < 2 && fread(r, 4, 1, f) == 1) {
+        if (r[0] == NV2A_CAPTURE_WORD) {
+            if (fread(r, 4, 3, f) != 3)
+                break;
+            if (after_state && r[0] == 0 && r[1] == 0x17FC && r[2])
+                draws++;
+        } else if (r[0] == NV2A_CAPTURE_MEM || r[0] == NV2A_CAPTURE_REGS) {
+            uint32_t kind = r[0];
+            if (fread(r, 4, 2, f) != 2)
+                break;
+            if (kind == NV2A_CAPTURE_MEM && after_state && r[1] == sizeof want) {
+                static uint8_t got[sizeof want];
+                if (fread(got, 1, sizeof got, f) != sizeof got)
+                    break;
+                found = memcmp(got, want, sizeof want) == 0;
+            } else if (fseek(f, (long)r[1], SEEK_CUR) != 0) {
+                break;
+            }
+        } else if (r[0] == NV2A_CAPTURE_RESOLVE) {
+            if (fread(r, 4, 2, f) != 2)
+                break;
+        } else if (r[0] == NV2A_CAPTURE_STATE_END) {
+            after_state = 1;
+        } else {
+            break;
+        }
+    }
+    fclose(f);
+    return found;
 }
 
 int main(int argc, char **argv)
@@ -316,6 +365,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: %s is still there\n", go);
         return 1;
     }
+    frame(3);                                        /* must not be captured */
+    snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
+    if (!zeta_saved_first(go)) {
+        fprintf(stderr, "FAIL: the depth buffer's memory is not saved before it is drawn\n");
+        return 1;
+    }
     for (i = 4; i < W * H * 4; i += 4)
         distinct += memcmp(drawn + i, drawn + i - 4, 4) != 0;
     if (distinct < 200) {
@@ -327,7 +382,6 @@ int main(int argc, char **argv)
     if (!f || fwrite(drawn, W * 4, H, f) != H)
         return 2;
     fclose(f);
-    frame(3);                                        /* must not be captured */
     printf("captured, %u changes\n", distinct);
     return 0;
 }

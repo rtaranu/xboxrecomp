@@ -50,6 +50,10 @@ static uint32_t s_ranges;
 static struct { uint32_t va, end; } s_target[256];
 static uint32_t s_targets;
 
+/* Depth buffers whose memory the capture has saved. */
+static struct { uint32_t va; uint64_t bytes; } s_zeta[64];
+static uint32_t s_zetas;
+
 static uint8_t *s_buf;
 static uint32_t s_buf_bytes;
 
@@ -274,6 +278,36 @@ static uint32_t attr_bytes(const Nv2aBatchAttr *a)
     }
 }
 
+/* A depth buffer's memory as it was when the capture first drew or cleared
+ * into it. A host renderer keeps depths apart from that memory and may later
+ * sample it as the title left it; saved only when first read, a replay would
+ * take it for something written after the depths. */
+static void save_zeta(const Nv2aTarget *t)
+{
+    uint32_t i, va = t->zeta_va, rows = t->clip_y + t->clip_h;
+    uint64_t row = t->zeta_pitch, bytes;
+
+    if (!va || drawn_into(va))
+        return;
+    if (!row) {                                 /* swizzled: by its size */
+        if (((t->format >> 8) & 0xF) != 2
+            || ((t->format >> 16) & 0xFF) > 12 || ((t->format >> 24) & 0xFF) > 12)
+            return;
+        row = (1ull << ((t->format >> 16) & 0xFF)) * (((t->format >> 4) & 0xF) == 1 ? 2 : 4);
+        rows = 1u << ((t->format >> 24) & 0xFF);
+    }
+    bytes = row * rows;
+    for (i = 0; i < s_zetas && s_zeta[i].va != va; i++)
+        ;
+    if (i < s_zetas && s_zeta[i].bytes >= bytes)
+        return;                                 /* no more of it than before */
+    if (i == s_zetas && s_zetas < sizeof s_zeta / sizeof s_zeta[0])
+        s_zeta[s_zetas++].va = va;
+    if (i < s_zetas)
+        s_zeta[i].bytes = bytes;
+    save_range(va, bytes);
+}
+
 static void on_batch(const Nv2aRawBatch *b)
 {
     uint32_t i, lo = 0xFFFFFFFFu, hi = 0;
@@ -283,6 +317,7 @@ static void on_batch(const Nv2aRawBatch *b)
     s_attr_known = 1;
     if (!s_left)
         return;
+    save_zeta(b->target);
     if (!b->inline_data && b->index_count) {
         for (i = 0; i < b->index_count; i++) {
             if (b->indices[i] < lo) lo = b->indices[i];
@@ -309,8 +344,10 @@ static void on_batch(const Nv2aRawBatch *b)
 
 static void on_clear(const Nv2aTarget *t)
 {
-    if (s_left)
+    if (s_left) {
+        save_zeta(t);
         note_target(t);
+    }
 }
 
 static void on_read(uint32_t va, uint32_t bytes)
@@ -521,7 +558,7 @@ static void start(void)
     setvbuf(s_file, NULL, _IOFBF, 4u << 20);
     s_count++;
     memset(s_range, 0, sizeof s_range);
-    s_ranges = s_targets = 0;
+    s_ranges = s_targets = s_zetas = 0;
     s_objects_hash = 0;
     fwrite(NV2A_CAPTURE_MAGIC, 8, 1, s_file);
     save_objects();
