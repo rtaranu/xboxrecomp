@@ -59,7 +59,30 @@ void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
 int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
-volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
+/* The object table: RAMHT's register (0: at RAMIN, 4 KB) and RAMIN. */
+#define RAMIN 0x700000u
+static uint32_t s_ramht_reg, s_ramin[0x100000 / 4];
+volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
+{
+    if (offset == 0x002210)
+        return &s_ramht_reg;
+    if (offset >= RAMIN && offset - RAMIN < sizeof s_ramin)
+        return &s_ramin[(offset - RAMIN) / 4];
+    return NULL;
+}
+
+static void object(uint32_t slot, uint32_t handle, uint32_t inst,
+                   uint32_t w0, uint32_t w1, uint32_t w2)
+{
+    s_ramin[slot * 2] = handle;
+    s_ramin[slot * 2 + 1] = 0x80000000u | (inst >> 4);
+    s_ramin[inst / 4] = w0;
+    s_ramin[inst / 4 + 1] = w1;
+    s_ramin[inst / 4 + 2] = w2;
+}
+
+#define PIC_AT 0x34000u                 /* the CPU's picture a 2D copy reads */
+static uint32_t pic(uint32_t x, uint32_t y) { return 0xFF000000u | y << 12 | x << 4 | 0x9; }
 
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 
@@ -132,6 +155,32 @@ static void setup(void)
     method(0x1B08, 0x00010101u);
     method(0x1B14, 0x02062000u);
     method(0x1B0C, 0x4003FFC0u);
+    /* 2D copies: bound here, before any capture, as a title binds them at
+     * start; a DMA object over all of memory. */
+    object(0, 0x11, 0x1000, 0x62, 0, 0);
+    object(1, 0x10, 0x1010, 0x9F, 0, 0);
+    object(2, 0x03, 0x1020, 0x3000u | 0x3D, MEM_BYTES - 1, 0x01000000u);
+    nv2a_pb_exec_method(3, 0, 0x11);
+    nv2a_pb_exec_method(2, 0, 0x10);
+    nv2a_pb_exec_method(3, 0x184, 0x03);
+    nv2a_pb_exec_method(3, 0x188, 0x03);
+    nv2a_pb_exec_method(2, 0x2FC, 3);                /* SRCCOPY */
+    for (i = 0; i < 8 * 4; i++) {
+        uint32_t v = pic(i % 8, i / 8);
+        memcpy(s_mem + PIC_AT + (i / 8) * 32 + 4 * (i % 8), &v, 4);
+    }
+}
+
+/* The CPU's picture, 8 by 4, to (40, 2) of the frame. */
+static void copy_picture(void)
+{
+    nv2a_pb_exec_method(3, 0x300, 0x0A);             /* A8R8G8B8 */
+    nv2a_pb_exec_method(3, 0x304, (W * 4) << 16 | 32);
+    nv2a_pb_exec_method(3, 0x308, PIC_AT);
+    nv2a_pb_exec_method(3, 0x30C, COLOR_AT);
+    nv2a_pb_exec_method(2, 0x300, 0);
+    nv2a_pb_exec_method(2, 0x304, 2u << 16 | 40u);
+    nv2a_pb_exec_method(2, 0x308, 4u << 16 | 8u);
 }
 
 static void frame(int salt)
@@ -181,6 +230,7 @@ static void frame(int salt)
     method(0x1B00, 0x01000000u + TEX_AT);
     method(0x1B1C, (8u << 16) | 8u);
     method(0x1B04, 0x28u | (0x06u << 8) | (1u << 16) | (5u << 20) | (5u << 24));
+    copy_picture();
     method(0x0130, 0);                               /* FLIP_STALL */
 }
 
@@ -199,11 +249,61 @@ int main(int argc, char **argv)
 #else
     putenv(env);
 #endif
+    for (i = 0; i < 3; i++) {                        /* a new capture takes the first free number */
+        snprintf(go, sizeof go, "%s-%u.nvcap", argv[1], i);
+        remove(go);
+    }
+#if defined(CAPTURE_BOOT)
+    /* From <prefix>.boot, as a relaunched title: from the first command, into
+     * -1 since -0 is there. */
+    snprintf(go, sizeof go, "%s.boot", argv[1]);
+    f = fopen(go, "wb");
+    if (!f)
+        return 2;
+    fclose(f);
+    snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
+    f = fopen(go, "wb");
+    if (!f)
+        return 2;
+    fclose(f);
+    nv2a_capture_init();
+    setup();
+    frame(2);
+    memcpy(drawn, s_mem + COLOR_AT, sizeof drawn);
+    snprintf(go, sizeof go, "%s.boot", argv[1]);
+    f = fopen(go, "rb");
+    if (f) {
+        fprintf(stderr, "FAIL: %s is still there\n", go);
+        return 1;
+    }
+    snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
+    f = fopen(go, "rb");
+    if (!f || fgetc(f) != EOF) {
+        fprintf(stderr, "FAIL: %s was written over\n", go);
+        return 1;
+    }
+    fclose(f);
+    snprintf(env, sizeof env, "%s.raw", argv[1]);
+    f = fopen(env, "wb");
+    if (!f || fwrite(drawn, W * 4, H, f) != H)
+        return 2;
+    fclose(f);
+    printf("captured from the start\n");
+    return 0;
+#endif
     nv2a_capture_init();
     setup();
     frame(0);
     frame(2);
     memcpy(drawn, s_mem + COLOR_AT, sizeof drawn);
+    {
+        uint32_t v;
+        memcpy(&v, drawn + (3 * W + 41) * 4, 4);
+        if (v != pic(1, 1)) {
+            fprintf(stderr, "FAIL: the 2D copy is not in the frame: %08X\n", v);
+            return 1;
+        }
+    }
     snprintf(go, sizeof go, "%s.go", argv[1]);
     f = fopen(go, "wb");
     if (!f)

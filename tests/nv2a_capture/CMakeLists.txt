@@ -13,6 +13,22 @@ elseif(NOT WIN32)
     target_link_libraries(nv2a-capture-test PRIVATE m pthread)
 endif()
 add_subdirectory(../../tools/nv2a_replay nv2a_replay)
+# The same, captured from <prefix>.boot: from the first command on.
+add_executable(nv2a-capture-boot-test nv2a_capture_test.c ${K}/nv2a_capture.c
+    ${K}/nv2a_pb_exec.c ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c
+    ${K}/nv2a_flip_hold.c)
+target_include_directories(nv2a-capture-boot-test PRIVATE ${K} ${K}/..)
+target_compile_definitions(nv2a-capture-boot-test PRIVATE CAPTURE_BOOT)
+if(MSVC)
+    target_compile_definitions(nv2a-capture-boot-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(NOT WIN32)
+    target_link_libraries(nv2a-capture-boot-test PRIVATE m pthread)
+endif()
+set(B ${CMAKE_CURRENT_BINARY_DIR}/boot)
+add_test(NAME nv2a-capture-boot COMMAND nv2a-capture-boot-test ${B})
+set_tests_properties(nv2a-capture-boot PROPERTIES FIXTURES_SETUP captured-boot)
+add_test(NAME nv2a-replay-boot COMMAND nv2a-replay ${B}-1.nvcap --expect ${B}.raw)
+set_tests_properties(nv2a-replay-boot PROPERTIES FIXTURES_REQUIRED captured-boot)
 
 set(P ${CMAKE_CURRENT_BINARY_DIR}/frame)
 add_test(NAME nv2a-capture COMMAND nv2a-capture-test ${P})
