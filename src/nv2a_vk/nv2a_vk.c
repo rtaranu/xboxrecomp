@@ -119,6 +119,7 @@ typedef struct {
     Nv2aVkDepth format;
     uint32_t serial, version;   /* which buffer, and which of its depths */
     uint64_t drawn, drawn_frame;        /* g.drawn and g.frame at the last of them */
+    uint64_t copied_over;       /* g.drawn when a 2D copy wrote its memory */
     uint64_t memory, memory_frame;      /* hash of its guest memory, and g.frame + 1 */
     uint32_t samples;           /* of img's pixels */
     int      alone;             /* never drawn into with a colour surface */
@@ -2703,7 +2704,7 @@ static int texture_depth(const Texture *key, uint32_t color, Sampled *out)
     for (n = 0; n < MAX_ZETAS; n++)
         if (s_zetas[n].used && s_zetas[n].format.bytes && s_zetas[n].va == key->offset)
             z = &s_zetas[n];
-    if (!z)
+    if (!z || z->copied_over > z->drawn)        /* a picture copied there since */
         return 0;
     if (!depth && z->memory && zeta_memory(z) != z->memory) {
         say_once(z->va, "depth buffer memory written by the title, sampled as it",
@@ -4910,6 +4911,49 @@ static int vk_clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRa
     return cleared;
 }
 
+/* A 2D copy, in guest memory as xemu does it: what was drawn under either
+ * rectangle is copied back first, and afterwards memory is the newest picture
+ * there, over colour surfaces and depth buffers alike. */
+static int blit(const Nv2aBlit *b)
+{
+    uint64_t sbytes = (uint64_t)(b->h - 1) * b->spitch + b->row;
+    uint64_t dbytes = (uint64_t)(b->h - 1) * b->dpitch + b->row;
+    uint8_t *s, *d;
+    uint32_t y, n;
+
+    if (!b->h || !b->row || !guest_span_ok(b->src, sbytes) || !guest_writable(b->dst, dbytes))
+        return 0;
+    s_stats.mid_frame += store_range(b->src, sbytes, NULL);
+    s_stats.mid_frame += store_range(b->dst, dbytes, NULL);
+    s = guest(b->src);
+    d = guest(b->dst);
+    if (d > s)                          /* overlapping: each row read before written */
+        for (y = b->h; y-- > 0; )
+            memmove(d + (size_t)y * b->dpitch, s + (size_t)y * b->spitch, b->row);
+    else
+        for (y = 0; y < b->h; y++)
+            memmove(d + (size_t)y * b->dpitch, s + (size_t)y * b->spitch, b->row);
+    memory_changed(b->dst, (uint32_t)dbytes, NULL);
+    for (n = 0; n < MAX_ZETAS; n++) {
+        Zeta *z = &s_zetas[n];
+        uint64_t zbytes = (uint64_t)(z->pitch ? z->pitch : z->w * z->format.bytes) * z->h;
+
+        if (z->used && z->va < b->dst + dbytes && z->va + zbytes > b->dst)
+            z->copied_over = ++g.drawn;
+    }
+    return 1;
+}
+
+static int vk_blit(const Nv2aBlit *b)
+{
+    int done;
+
+    enter();
+    done = blit(b);
+    leave();
+    return done;
+}
+
 static void vk_report_clear(void)
 {
     enter();
@@ -5391,7 +5435,8 @@ static int create_commands(void)
 }
 
 static const Nv2aBatchBackend s_batches = {
-    NV2A_BATCH_VERSION, vk_draw, vk_clear, vk_report_clear, vk_report, vk_idle, vk_memory_freed
+    NV2A_BATCH_VERSION, vk_draw, vk_clear, vk_report_clear, vk_report, vk_idle, vk_memory_freed,
+    vk_blit
 };
 static const Nv2aBackend s_rest;        /* only for present_sync */
 

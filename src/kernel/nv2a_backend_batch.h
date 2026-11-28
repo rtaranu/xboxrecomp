@@ -28,7 +28,7 @@
 #include "nv2a_vsh_interp.h"
 
 /* Goes up with every change to the structures below. */
-#define NV2A_BATCH_VERSION 3u
+#define NV2A_BATCH_VERSION 4u
 
 /* What is being drawn into. Unlike Nv2aSurface's, the fields needed to find a
  * pixel in memory are all here. */
@@ -118,8 +118,14 @@ typedef struct {
                                          * since the last CLEAR_REPORT_VALUE */
 } Nv2aReport;
 
+/* A 2D copy (IMAGE_BLIT, SRCCOPY), its addresses resolved: h rows of `row`
+ * bytes, from guest address src to dst. */
 typedef struct {
-    uint32_t version;                   /* NV2A_BATCH_VERSION */
+    uint32_t src, dst, spitch, dpitch, row, h;
+} Nv2aBlit;
+
+typedef struct {
+    uint32_t version;                  /* NV2A_BATCH_VERSION */
     /* Each may be NULL. Nonzero: done. */
     int (*draw)(const Nv2aRawBatch *b);
     int (*clear)(const Nv2aTarget *t, const Nv2aRenderState *rs,
@@ -141,6 +147,9 @@ typedef struct {
      * guest addresses (textures, surfaces) is no longer what is there. Called
      * on the thread that freed it, any thread, while others may be drawing. */
     void (*memory_freed)(uint32_t va, uint32_t bytes);
+    /* A 2D copy while the back end draws: its surfaces may be newer than
+     * guest memory. Nonzero: done; 0: the copy is dropped. */
+    int (*blit)(const Nv2aBlit *b);
 } Nv2aBatchBackend;
 
 /* Register (or, with NULL, remove) the back end; as nv2a_backend_register, to
