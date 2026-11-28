@@ -1817,9 +1817,12 @@ int nv2a_pb_flip_present_wait(void)
     /* 100 us steps on the high-resolution timer: the present lands within
      * a fraction of a millisecond of the vblank. */
     start = xbox_HostNowNs();
+    /* Blocked on the GPU, as in a kernel wait: not running guest code. */
+    xbox_GuestStateKernelEnter();
     while ((int32_t)(xbox_VblankCount() - due) < 0
            && xbox_HostNowNs() - start < XBOX_FLIP_HOLD_MAX_NS)
         xbox_HostSleepNs(100000u);
+    xbox_GuestStateKernelLeave();
     return 1;
 }
 
@@ -1829,9 +1832,11 @@ void nv2a_pb_flip_hold_wait(void)
 
     if (step && nv2a_pb_exec_flip_held()) {
         start = xbox_HostNowNs();
+        xbox_GuestStateKernelEnter();
         while (nv2a_pb_exec_flip_held()
                && xbox_HostNowNs() - start < XBOX_FLIP_HOLD_MAX_NS)
             xbox_HostSleepNs(step);
+        xbox_GuestStateKernelLeave();
     }
     if (kick_spin_ns())
         InterlockedExchange(&g_nv2a_kick_waiting, 1);
