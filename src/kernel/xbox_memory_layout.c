@@ -1949,6 +1949,9 @@ ptrdiff_t g_xbox_mem_offset = 0;
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
 
+/* Bytes of the image in its loaded sections (whole pages). */
+static uint32_t g_image_bytes;
+
 /* Toolkit region placement (xbox_memory_layout.h). The initial values are the
  * small-image layout; xbox_MemoryLayoutInit recomputes them from the image. */
 uint32_t g_xbox_region_base = XBOX_REGION_MIN;
@@ -3222,6 +3225,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_xbox_image_lo = sec_va;
             if (sec_va + sec_vsize > g_xbox_image_hi)
                 g_xbox_image_hi = sec_va + sec_vsize;
+            g_image_bytes += ((sec_va + sec_vsize + 0xFFFu) & ~0xFFFu)
+                           - (sec_va & ~0xFFFu);
 
             /* Executable sections define the range indirect calls may target.
              * XBE section flag 0x04 is EXECUTABLE. */
@@ -4209,6 +4214,64 @@ int xbox_HeapReclaimEnabled(void)
     return on;
 }
 
+/* Bytes in live blocks. Changed under g_heap_lock. */
+static uint32_t g_heap_live_bytes;
+
+/* Address space a title reserved and has not committed
+ * (NtAllocateVirtualMemory with MEM_RESERVE alone). The heap backs it at once,
+ * so it is in a live block, but on the console it costs no memory until it is
+ * committed, and the console's usage leaves it out. One byte per page: 1 reserved,
+ * 2 committed inside a reservation, 0 anything else. Under g_heap_lock. */
+#define HEAP_STATE_PAGES (1u << 18)        /* the first 1 GB of guest addresses */
+static uint8_t  g_heap_page_state[HEAP_STATE_PAGES];
+static uint32_t g_heap_reserved_bytes;     /* reserved and not committed */
+
+/* The whole pages of [va, va + size) are now a reservation. */
+void xbox_HeapNoteReserve(uint32_t va, uint32_t size)
+{
+    uint64_t p = ((uint64_t)va + 0xFFFu) >> 12, end = ((uint64_t)va + size) >> 12;
+
+    AcquireSRWLockExclusive(&g_heap_lock);
+    for (; p < end && p < HEAP_STATE_PAGES; p++) {
+        if (g_heap_page_state[p] != 1)
+            g_heap_reserved_bytes += 4096;
+        g_heap_page_state[p] = 1;
+    }
+    ReleaseSRWLockExclusive(&g_heap_lock);
+}
+
+/* Pages of a reservation touched by [va, va + size) were committed (1) or
+ * decommitted (0). Pages outside a reservation are left alone. */
+void xbox_HeapNoteCommit(uint32_t va, uint32_t size, int commit)
+{
+    uint64_t p = (uint64_t)va >> 12, end = ((uint64_t)va + size + 0xFFFu) >> 12;
+
+    AcquireSRWLockExclusive(&g_heap_lock);
+    for (; p < end && p < HEAP_STATE_PAGES; p++) {
+        if (commit && g_heap_page_state[p] == 1) {
+            g_heap_page_state[p] = 2;
+            g_heap_reserved_bytes -= 4096;
+        } else if (!commit && g_heap_page_state[p] == 2) {
+            g_heap_page_state[p] = 1;
+            g_heap_reserved_bytes += 4096;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_heap_lock);
+}
+
+/* A block was freed: its whole pages are no longer a reservation. Caller
+ * holds g_heap_lock. */
+static void heap_forget_reservation(uint32_t va, uint32_t size)
+{
+    uint64_t p = ((uint64_t)va + 0xFFFu) >> 12, end = ((uint64_t)va + size) >> 12;
+
+    for (; p < end && p < HEAP_STATE_PAGES; p++) {
+        if (g_heap_page_state[p] == 1)
+            g_heap_reserved_bytes -= 4096;
+        g_heap_page_state[p] = 0;
+    }
+}
+
 /* Insert a free block at index `at`, keeping address order. Reuses an empty
  * slot (size 0, left behind by coalescing) when one is already there. */
 static int heap_insert_free(int at, uint32_t addr, uint32_t size)
@@ -4259,6 +4322,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
     g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
     if (back && !heap_insert_free(i + 1, start + size, back))
         g_heap_blocks[i].size += back;   /* table full: keep it attached */
+    g_heap_live_bytes += g_heap_blocks[i].size;
     memset((void *)((uintptr_t)start + g_memory_offset), 0, size);
     return start;
 }
@@ -5053,6 +5117,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
             }
             g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
             result = g_heap_blocks[i].addr;
+            g_heap_live_bytes += g_heap_blocks[i].size;
             memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
             return result;
         }
@@ -5098,6 +5163,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
     }
 
     g_heap_next = result + size;
+    g_heap_live_bytes += size;
 
     /* Zero-fill the allocated block (Xbox memory is always zeroed) */
     memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
@@ -5176,6 +5242,8 @@ void xbox_HeapFree(uint32_t xbox_va)
             continue;
         }
         g_heap_blocks[i].free = 1; g_heap_blocks[i].named = 0;
+        g_heap_live_bytes -= g_heap_blocks[i].size;
+        heap_forget_reservation(g_heap_blocks[i].addr, g_heap_blocks[i].size);
         if (++matched % 512 == 0) {
             fprintf(stderr, "  [HEAP] frees=%d matched=%d blocks=%d\n",
                     frees, matched, g_heap_block_count);
