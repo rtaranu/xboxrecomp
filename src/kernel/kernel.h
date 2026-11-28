@@ -985,6 +985,11 @@ int     xbox_IrqExclusiveOn(void);      /* RECOMP_IRQ_EXCLUSIVE, with the gate *
  * beside them, DISPATCH crossings per second; with exclusivity on, the
  * stops and what they waited for. */
 void    xbox_IrqRoutineReport(void);
+/* Tracing, for tests: sightings of a running thread at a routine's start
+ * (end 0) or end (1), by how it went into guest code (path: 1 kernel
+ * return, 2 host call, 3 routine end, 4 start, 5 back edge) and why it was
+ * let through (why: 0 no stop, 1 cli, 2 own routine, 3 gate, 4 mid-way). */
+long    xbox_IrqTraceBeside(int end, int path, int why);
 int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
 
 typedef struct {

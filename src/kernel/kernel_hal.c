@@ -920,6 +920,18 @@ static LONG s_rt_transitions_last;
 #define GUEST_ENDED 0x40000000
 #define PARK_SPINS 4000                 /* about 20-40 us before sleeping */
 
+/* Tracing (RECOMP_IRQ_EXCLUSIVE): how each thread last went into guest
+ * code and, when a stop was in force, why it was let through. A routine
+ * that sees a thread running at its start or end charges the sighting to
+ * that path and reason. Written by the slot's owner, read by runners. */
+enum { GO_NONE, GO_KERNEL, GO_HOSTCALL, GO_ROUTINE_END, GO_START, GO_EDGE,
+       GO_PATHS };
+enum { WHY_NO_STOP, WHY_INTS_OFF, WHY_ROUTINE, WHY_GATE, WHY_PENDING, WHY_N };
+static volatile LONG s_go[GUEST_SLOTS];         /* path << 4 | why */
+static volatile LONG s_tr[2][GO_PATHS][WHY_N];  /* [end][path][why] */
+static volatile LONG s_tr_gave_up[2], s_tr_unstopped[2];
+static XBOX_THREAD_LOCAL int t_stop_gave_up, t_routine_stopped;
+
 static void raise_max_long(volatile LONG *slot, LONG v)
 {
     LONG cur;
@@ -927,6 +939,8 @@ static void raise_max_long(volatile LONG *slot, LONG v)
         if (InterlockedCompareExchange(slot, v, cur) == cur)
             break;
 }
+
+static void guest_state_leave(int path);
 
 static void guest_slot_take(void)
 {
@@ -961,7 +975,7 @@ static void guest_slot_take(void)
     s_guest[i].outside = 1;
     InterlockedExchange(&s_guest[i].tid, (LONG)GetCurrentThreadId());
     t_guest_slot = (int)i;
-    xbox_GuestStateKernelLeave();
+    guest_state_leave(GO_START);
 }
 
 /* The thread may not park: its interrupts are off, it runs a routine
@@ -970,6 +984,18 @@ static void guest_slot_take(void)
 static int park_refused(void)
 {
     return t_ints_off || t_routine_depth || t_gate_depth;
+}
+
+static int park_refused_why(void)
+{
+    return t_ints_off ? WHY_INTS_OFF : t_routine_depth ? WHY_ROUTINE
+         : t_gate_depth ? WHY_GATE : WHY_NO_STOP;
+}
+
+static void go_note(int path, int why)
+{
+    if (t_guest_slot >= 0)
+        InterlockedExchange(&s_go[t_guest_slot], (LONG)(path << 4 | why));
 }
 
 /* Wait while a stop is in force. The caller's word is non-zero, so the
@@ -996,12 +1022,18 @@ static void guest_wait_stop(void)
  * runner's raise of s_stop_req and its look at the words are: either the
  * runner sees this thread running and waits for it, or this thread sees the
  * stop and steps back out until it is over. */
-static void guest_go_running(volatile LONG *word, LONG parked)
+static void guest_go_running(volatile LONG *word, LONG parked, int path)
 {
     for (;;) {
+        LONG stop;
+
+        go_note(path, WHY_PENDING);
         InterlockedExchange(word, 0);
-        if (!InterlockedCompareExchange(&s_stop_req, 0, 0) || park_refused())
+        stop = InterlockedCompareExchange(&s_stop_req, 0, 0);
+        if (!stop || park_refused()) {
+            go_note(path, stop ? park_refused_why() : WHY_NO_STOP);
             return;
+        }
         InterlockedExchange(word, parked);
         InterlockedIncrement(&s_ex_park_return);
         guest_wait_stop();
@@ -1014,7 +1046,7 @@ void xbox_GuestStateKernelEnter(void)
         s_guest[t_guest_slot].outside++;
 }
 
-void xbox_GuestStateKernelLeave(void)
+static void guest_state_leave(int path)
 {
     volatile LONG *w;
 
@@ -1022,9 +1054,14 @@ void xbox_GuestStateKernelLeave(void)
         return;
     w = &s_guest[t_guest_slot].outside;
     if (*w == 1 && s_excl_on)
-        guest_go_running(w, 1);
+        guest_go_running(w, 1, path);
     else
         (*w)--;
+}
+
+void xbox_GuestStateKernelLeave(void)
+{
+    guest_state_leave(GO_KERNEL);
 }
 
 void xbox_GuestHostCallEnter(void)
@@ -1034,7 +1071,7 @@ void xbox_GuestHostCallEnter(void)
 
 void xbox_GuestHostCallLeave(void)
 {
-    xbox_GuestStateKernelLeave();
+    guest_state_leave(GO_HOSTCALL);
 }
 
 void xbox_GuestStateCallbackEnter(void)
@@ -1050,7 +1087,7 @@ void xbox_GuestStateCallbackEnter(void)
         t_cb_saved[t_cb_depth] = was;
     t_cb_depth++;
     if (was && s_excl_on)
-        guest_go_running(w, was);
+        guest_go_running(w, was, GO_KERNEL);   /* a bridge's guest routine */
     else
         *w = 0;
 }
@@ -1090,7 +1127,7 @@ void xbox_GuestStateSafePoint(uint32_t va)
      * routine; taken back on the way in, as after a kernel call. */
     held = xbox_GuestCpuLetGoForStop(va);
     guest_wait_stop();
-    guest_go_running(w, 1);
+    guest_go_running(w, 1, GO_EDGE);
     if (held)
         xbox_GuestCpuAcquire();
 }
@@ -1131,13 +1168,82 @@ static int guest_running_beside(int count)
     return c;
 }
 
+/* Tracing: each thread seen running, by how it last went into guest code;
+ * a routine that stopped nobody, or gave up, apart. */
+static void routine_trace(int end)
+{
+    LONG n = s_guest_slots, i, go;
+
+    if (n > GUEST_SLOTS)
+        n = GUEST_SLOTS;
+    for (i = 0; i < n; i++) {
+        if ((int)i == t_guest_slot || !s_guest[i].tid || s_guest[i].outside)
+            continue;
+        if (!t_routine_stopped)
+            InterlockedIncrement(&s_tr_unstopped[end]);
+        else if (t_stop_gave_up)
+            InterlockedIncrement(&s_tr_gave_up[end]);
+        else {
+            go = s_go[i];
+            if ((go >> 4) < GO_PATHS && (go & 15) < WHY_N)
+                InterlockedIncrement(&s_tr[end][go >> 4][go & 15]);
+        }
+    }
+}
+
 /* The start charges the threads it finds to each; the end only looks. */
 static void routine_look(int start)
 {
     int c = guest_running_beside(start);
 
+    if (c && s_excl_on)
+        routine_trace(!start);
     if (c > t_routine_beside)
         t_routine_beside = c;
+}
+
+/* One line per look (start, end) that saw a thread running: by path, each
+ * as no stop in force / cli / own routine / gate holder / caught mid-way. */
+static void irq_trace_report(void)
+{
+    static const char *const path_name[GO_PATHS] = {
+        "never", "kernel return", "host call", "routine end", "start",
+        "back edge" };
+    int end, p, w;
+
+    for (end = 0; end < 2; end++) {
+        LONG v[GO_PATHS][WHY_N], un, gu, any;
+
+        un = InterlockedExchange(&s_tr_unstopped[end], 0);
+        gu = InterlockedExchange(&s_tr_gave_up[end], 0);
+        any = un | gu;
+        for (p = 0; p < GO_PATHS; p++)
+            for (w = 0; w < WHY_N; w++)
+                any |= v[p][w] = InterlockedExchange(&s_tr[end][p][w], 0);
+        if (!any)
+            continue;
+        fprintf(stderr, "  [IRQ] trace, running at a routine's %s"
+                " (none/cli/routine/gate/mid-way):", end ? "end" : "start");
+        for (p = 0; p < GO_PATHS; p++) {
+            LONG t = 0;
+            for (w = 0; w < WHY_N; w++)
+                t += v[p][w];
+            if (t)
+                fprintf(stderr, " %s %ld/%ld/%ld/%ld/%ld;", path_name[p],
+                        (long)v[p][0], (long)v[p][1], (long)v[p][2],
+                        (long)v[p][3], (long)v[p][4]);
+        }
+        fprintf(stderr, " routine stopped nobody %ld, gave up %ld\n",
+                (long)un, (long)gu);
+    }
+}
+
+long xbox_IrqTraceBeside(int end, int path, int why)
+{
+    if (end < 0 || end > 1 || path < 0 || path >= GO_PATHS || why < 0
+            || why >= WHY_N)
+        return -1;
+    return (long)s_tr[end][path][why];
 }
 
 /* The first guest thread running guest code beside this one; 0 for none. */
@@ -1165,6 +1271,7 @@ static void guest_stop_others(void)
     unsigned spins = 0;
 
     t_stopping = 1;
+    t_stop_gave_up = 0;
     InterlockedIncrement(&s_ex_stops);
     InterlockedIncrement(&s_stop_req);
     InterlockedOr((volatile LONG *)&g_xbox_guest_cpu_preempt, XBOX_BACK_EDGE_STOP);
@@ -1181,6 +1288,7 @@ static void guest_stop_others(void)
                         (long)tid, (double)(now - t0) / 1e6);
                 fflush(stderr);
             }
+            t_stop_gave_up = 1;
             break;
         }
         /* A runner that ended between this one's raise and its own clear
@@ -1237,8 +1345,11 @@ static void routine_gated(void)
 {
     if (t_routine_depth != 1)
         return;
-    if (!t_stopping && s_excl_on && t_gate_depth)
+    t_routine_stopped = 0;
+    if (!t_stopping && s_excl_on && t_gate_depth) {
         guest_stop_others();
+        t_routine_stopped = 1;
+    }
     routine_look(1);
 }
 
@@ -1255,7 +1366,7 @@ static void routine_end(void)
         raise_max_long(&s_rt_max_beside, t_routine_beside);
     }
     if (t_guest_slot >= 0)
-        xbox_GuestStateKernelLeave();
+        guest_state_leave(GO_ROUTINE_END);
 }
 
 /* Once per [IRQ] summary: the routines run since the last one, how many had
@@ -1314,6 +1425,7 @@ void xbox_IrqRoutineReport(void)
                 (long)InterlockedExchange(&s_ex_park_edge, 0),
                 (long)InterlockedExchange(&s_ex_park_return, 0),
                 (long)InterlockedExchange(&s_ex_slept, 0));
+        irq_trace_report();
     }
     fflush(stderr);
     s_rt_window_ns = now;
