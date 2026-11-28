@@ -1949,8 +1949,10 @@ ptrdiff_t g_xbox_mem_offset = 0;
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
 
-/* Bytes of the image in its loaded sections (whole pages). */
-static uint32_t g_image_bytes;
+/* Bytes of the image in its loaded sections (whole pages), and the part of
+ * that in sections flagged preload; the console loads the others only when
+ * the title asks (the [MEM] report names it). */
+static uint32_t g_image_bytes, g_image_preload_bytes;
 
 /* Toolkit region placement (xbox_memory_layout.h). The initial values are the
  * small-image layout; xbox_MemoryLayoutInit recomputes them from the image. */
@@ -3225,8 +3227,13 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 g_xbox_image_lo = sec_va;
             if (sec_va + sec_vsize > g_xbox_image_hi)
                 g_xbox_image_hi = sec_va + sec_vsize;
-            g_image_bytes += ((sec_va + sec_vsize + 0xFFFu) & ~0xFFFu)
-                           - (sec_va & ~0xFFFu);
+            {
+                uint32_t bytes = ((sec_va + sec_vsize + 0xFFFu) & ~0xFFFu)
+                               - (sec_va & ~0xFFFu);
+                g_image_bytes += bytes;
+                if (*(const DWORD *)(sh + SECTHDR_FLAGS) & 0x00000002u)  /* PRELOAD */
+                    g_image_preload_bytes += bytes;
+            }
 
             /* Executable sections define the range indirect calls may target.
              * XBE section flag 0x04 is EXECUTABLE. */
@@ -4568,6 +4575,44 @@ uint32_t xbox_ConsoleRamUsedBytes(void)
          + g_contig_pages_in_use * CONTIG_PAGE;
 }
 
+/* [MEM]: the most the title has held at once, against the console's RAM.
+ *
+ * What the console would spend pages on: the image's sections, the heap's
+ * live blocks less what is only reserved, and the contiguous pages in use.
+ * The heap and the window are separate storage here, so the sum can pass
+ * what the console has without anything failing; this says whether it did.
+ * Left out, and named in the line: reserved address space, and the toolkit's
+ * own main stack (far larger than the console's). Spawned threads' stacks
+ * are in the heap figure at the toolkit's size.
+ *
+ * One line each time the peak has grown by another megabyte, so the last one
+ * in a log is the record. Called with no lock held; the counters are read as
+ * they are. */
+static void mem_peak_check(void)
+{
+    static volatile LONG reported_kb;
+    uint32_t live = g_heap_live_bytes, reserved = g_heap_reserved_bytes;
+    uint32_t heap_kb = (live > reserved ? live - reserved : 0) / 1024;
+    uint32_t contig_kb = g_contig_pages_in_use * (CONTIG_PAGE / 1024);
+    uint32_t image_kb = g_image_bytes / 1024;
+    LONG total_kb = (LONG)(xbox_ConsoleRamUsedBytes() / 1024);
+    LONG seen = reported_kb;
+
+    if (total_kb < seen + 1024
+            || InterlockedCompareExchange(&reported_kb, total_kb, seen) != seen)
+        return;
+    fprintf(stderr, "  [MEM] peak %u KB of %u KB RAM: image %u KB (%u KB "
+            "preloaded), heap committed %u KB (%d thread stacks of %u KB in "
+            "it), contiguous %u KB. Not counted: %u KB reserved, the "
+            "toolkit's %u KB main stack. Heap extent %u KB\n",
+            (unsigned)total_kb, (unsigned)(g_xbox_total_ram / 1024), image_kb,
+            g_image_preload_bytes / 1024, heap_kb, g_thread_stacks_used,
+            XBOX_THREAD_STACK_SIZE / 1024, contig_kb, reserved / 1024,
+            (unsigned)(XBOX_STACK_SIZE / 1024),
+            g_heap_next ? (g_heap_next - XBOX_HEAP_BASE) / 1024 : 0);
+    fflush(stderr);
+}
+
 /* Usage over time, at most a line per 2 MB of movement or per 1024 calls --
  * enough to see the arena breathe without a line per texture. Lock held. */
 static void contig_report(const char *what, uint32_t va, uint32_t pages)
@@ -4751,6 +4796,7 @@ uint32_t xbox_ContiguousAllocEx(uint32_t size, uint32_t alignment,
                        (size_t)n * CONTIG_PAGE, PAGE_READWRITE, &old);
         memset((void *)((uintptr_t)result + g_memory_offset), 0,
                (size_t)n * CONTIG_PAGE);
+        mem_peak_check();
     }
     return result;
 }
@@ -4787,6 +4833,7 @@ void xbox_ContiguousClaim(uint32_t va, uint32_t size)
         contig_report("claim", XBOX_CONTIG_BASE + q * CONTIG_PAGE, run);
     }
     contig_unlock();
+    mem_peak_check();
 }
 
 /* Release a block (RECOMP_HEAP_RECLAIM only). Returns 1 if va is in the
@@ -5072,6 +5119,8 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     AcquireSRWLockExclusive(&g_heap_lock);
     r = heap_alloc_locked(size, alignment);
     ReleaseSRWLockExclusive(&g_heap_lock);
+    if (r)
+        mem_peak_check();
     return r;
 }
 
