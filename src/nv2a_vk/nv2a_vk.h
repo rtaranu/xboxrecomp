@@ -15,7 +15,8 @@ extern "C" {
  * submits work. 0: this host cannot (said on stderr); the CPU draws. */
 int nv2a_vk_init(void);
 
-/* The same, when RECOMP_NV2A_VK=1 asks for it. */
+/* The same, when RECOMP_NV2A_VK=1 asks for it and the host can show the
+ * pictures. */
 void nv2a_vk_init_from_env(void);
 
 /* Nonzero: vertex programs run on the CPU, to compare with. For tests. */
@@ -26,9 +27,11 @@ void nv2a_vk_cpu_vertices(int on);
 void nv2a_vk_textures_via_ram(int on);
 
 /* How many pixels wide and high the GPU draws one of the title's, 1 to
- * NV2A_VK_SCALES (RECOMP_NV2A_VK_SCALE). Any thread, any time: from the next
- * flip on. */
+ * NV2A_VK_SCALES, or NV2A_VK_SCALE_FIT: the fewest that fill the picture in the
+ * window, once that has kept its size for a while (RECOMP_NV2A_VK_SCALE, a
+ * number or `fit`). Any thread, any time: from the next flip on. */
 #define NV2A_VK_SCALES 4
+#define NV2A_VK_SCALE_FIT 0
 void nv2a_vk_scale(int scale);
 int nv2a_vk_scale_is(void);
 
@@ -78,8 +81,18 @@ typedef enum {
 } Nv2aVkShaderCompile;
 void nv2a_vk_shader_compile(Nv2aVkShaderCompile how);
 
-/* Waits until everything drawn is done: for tools, on the executor's
- * thread. */
+/* The picture's aspect ratio in the window. AUTO: 16:9 when the title set a
+ * widescreen mode, its movies too, as on the console; else 4:3. STRETCH: the
+ * window's. Any thread, any time; RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9|stretch. */
+typedef enum {
+    NV2A_VK_ASPECT_AUTO = 0, NV2A_VK_ASPECT_4_3, NV2A_VK_ASPECT_16_9, NV2A_VK_ASPECT_STRETCH,
+    NV2A_VK_ASPECTS
+} Nv2aVkAspect;
+void nv2a_vk_aspect(Nv2aVkAspect aspect);
+Nv2aVkAspect nv2a_vk_aspect_is(void);
+
+/* Waits until everything drawn is done and every picture handed over: for
+ * tools, on the executor's thread. */
 void nv2a_vk_wait(void);
 
 /* Everything drawn, into guest memory. On the executor's thread. */

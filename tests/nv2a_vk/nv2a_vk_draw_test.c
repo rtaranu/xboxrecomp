@@ -14,6 +14,7 @@
 #include "nv2a_backend_batch.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "nv2a_vk_present.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
 #include <windows.h>
@@ -3279,6 +3280,13 @@ static void test_scale(void)
     nv2a_vk_scale(NV2A_VK_SCALES + 1);
     flip();
     CHECK(nv2a_vk_scale_is() == 1 && pixel(5, 5) == 0xFF0000FFu);
+    nv2a_vk_scale(NV2A_VK_SCALE_FIT);                /* no window: as it is */
+    for (n = 0; n < 40; n++)
+        flip();
+    rect(0, 0, 0.75f, 8, white);
+    flip();
+    CHECK(nv2a_vk_scale_is() == NV2A_VK_SCALE_FIT && pixel(0, 3) == white);
+    nv2a_vk_scale(1);
 }
 
 #define MANY_AT  0x100000u
@@ -3978,6 +3986,514 @@ static void test_all(void)
     test_many();
 }
 
+/* ---- the window's swap chain (nv2a_vk_present.h): `present` -------------- */
+
+#if defined(_WIN32)
+extern void nv2a_pb_exec_walk_begin(void);
+extern int nv2a_pb_exec_flip_poll(void);
+
+static uint32_t s_seen[1280 * 960], s_seen_w, s_seen_h;
+static volatile LONG s_seen_count;
+
+static void seen(const uint32_t *px, uint32_t w, uint32_t h)
+{
+    if ((size_t)w * h <= sizeof s_seen / 4)
+        memcpy(s_seen, px, (size_t)w * h * 4);
+    s_seen_w = w;
+    s_seen_h = h;
+    InterlockedIncrement(&s_seen_count);
+}
+
+static uint32_t at(uint32_t x, uint32_t y)
+{
+    return x < s_seen_w && y < s_seen_h ? s_seen[y * s_seen_w + x] & 0xFFFFFFu : 0xBAD00000u;
+}
+
+#define AWAY (-20000)                           /* on no screen, and never in front */
+
+static DWORD WINAPI window_thread(LPVOID opened)
+{
+    MSG m;
+
+    s_window = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "STATIC", "nv2a_vk_present",
+                               WS_POPUP, AWAY, AWAY, 800, 480, NULL, NULL, NULL, NULL);
+    ShowWindow((HWND)s_window, SW_SHOWNOACTIVATE);
+    SetEvent((HANDLE)opened);
+    while (GetMessageA(&m, NULL, 0, 0) > 0)
+        DispatchMessageA(&m);
+    return 0;
+}
+
+static void fits(uint32_t w, uint32_t h, uint32_t rows_of, uint32_t rows, int x0, int y0, int x1,
+                 int y1, uint32_t want)
+{
+    VkOffset3D to[2];
+    uint32_t from;
+
+    nv2a_vk_present_fit(w, h, NV2A_VK_ASPECT_4_3, rows_of, rows, to, &from);
+    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1 && from == want);
+    CHECK(to[0].z == 0 && to[1].z == 1);
+}
+
+static void fits_in(Nv2aVkAspect aspect, uint32_t w, uint32_t h, int x0, int y0, int x1, int y1)
+{
+    VkOffset3D to[2];
+    uint32_t from;
+
+    nv2a_vk_present_fit(w, h, aspect, 480, 480, to, &from);
+    CHECK(to[0].x == x0 && to[0].y == y0 && to[1].x == x1 && to[1].y == y1 && from == 480);
+}
+
+static void test_aspects(void)
+{
+    unsigned i;
+
+    for (i = 1; i < NV2A_VK_ASPECTS; i++)
+        CHECK(nv2a_vk_present_aspect((Nv2aVkAspect)i, 0) == (Nv2aVkAspect)i
+              && nv2a_vk_present_aspect((Nv2aVkAspect)i, 1) == (Nv2aVkAspect)i);
+    CHECK(nv2a_vk_present_aspect(NV2A_VK_ASPECT_AUTO, 0) == NV2A_VK_ASPECT_4_3);
+    CHECK(nv2a_vk_present_aspect(NV2A_VK_ASPECT_AUTO, 1) == NV2A_VK_ASPECT_16_9);
+    fits_in(NV2A_VK_ASPECT_16_9, 1920, 1080, 0, 0, 1920, 1080);
+    fits_in(NV2A_VK_ASPECT_16_9, 800, 480, 0, 15, 800, 465);
+    fits_in(NV2A_VK_ASPECT_16_9, 1000, 450, 100, 0, 900, 450);
+    fits_in(NV2A_VK_ASPECT_16_9, 640, 480, 0, 60, 640, 420);
+    fits_in(NV2A_VK_ASPECT_STRETCH, 1000, 450, 0, 0, 1000, 450);
+    fits_in(NV2A_VK_ASPECT_4_3, 1920, 1080, 240, 0, 1680, 1080);
+    CHECK(nv2a_vk_present_fill(0, 0) == 1 && nv2a_vk_present_fill(640, 480) == 1);
+    CHECK(nv2a_vk_present_fill(641, 480) == 2 && nv2a_vk_present_fill(640, 481) == 2);
+    CHECK(nv2a_vk_present_fill(1920, 1080) == 3 && nv2a_vk_present_fill(1440, 1080) == 3);
+    CHECK(nv2a_vk_present_fill(1280, 960) == 2 && nv2a_vk_present_fill(3840, 2160) == 4);
+}
+
+static void test_modes(void)
+{
+    static const VkPresentModeKHR all[] = {
+        VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR,
+        VK_PRESENT_MODE_FIFO_RELAXED_KHR };
+    static const struct { const char *asked; VkPresentModeKHR all, two; } m[] = {
+        { NULL, VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
+        { "1", VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
+        { "mailbox", VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
+        { "0", VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
+        { "immediate", VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR },
+        { "fifo", VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR },
+        { "adaptive", VK_PRESENT_MODE_FIFO_RELAXED_KHR, VK_PRESENT_MODE_FIFO_KHR } };
+    unsigned i;
+
+    for (i = 0; i < sizeof m / sizeof m[0]; i++) {
+        CHECK(nv2a_vk_present_mode(m[i].asked, all, 4) == m[i].all);
+        CHECK(nv2a_vk_present_mode(m[i].asked, all + 1, 2) == m[i].two);
+        CHECK(nv2a_vk_present_mode(m[i].asked, all + 2, 1) == VK_PRESENT_MODE_FIFO_KHR);
+        CHECK(nv2a_vk_present_mode(m[i].asked, all, 0) == VK_PRESENT_MODE_FIFO_KHR);
+    }
+}
+
+static Nv2aVkPresentStats shown_stats(void)
+{
+    Nv2aVkPresentStats st;
+
+    nv2a_vk_present_stats(&st);
+    return st;
+}
+
+/* Waits up to a second for `n` pictures since the start. */
+static int shown_by(unsigned n)
+{
+    unsigned i;
+
+    for (i = 0; i < 200 && shown_stats().shown < n; i++)
+        Sleep(5);
+    return shown_stats().shown == n;
+}
+
+/* Waits up to a second for another picture drawn again. The thread counts it
+ * after it was seen. */
+static int redrawn_since(unsigned n)
+{
+    unsigned i;
+
+    for (i = 0; i < 200 && shown_stats().redrawn == n; i++)
+        Sleep(5);
+    return shown_stats().redrawn != n;
+}
+
+static int overlaid_after(unsigned n)
+{
+    unsigned i;
+
+    for (i = 0; i < 100 && s_overlaid == n; i++)
+        Sleep(5);
+    Sleep(30);                                  /* and in the window */
+    return s_overlaid != n;
+}
+
+/* The picture's edges in the window of 800x480, the whole of it one colour:
+ * 4:3 has bars at its sides, 16:9 above and below. */
+static int seen_as(uint32_t color)
+{
+    int side, top;
+
+    nv2a_vk_wait();
+    side = at(40, 240) == color;
+    top = at(400, 5) == color;
+    CHECK(at(400, 240) == color && at(90, 20) == color && (side || top));
+    return side && top ? NV2A_VK_ASPECT_STRETCH : side ? NV2A_VK_ASPECT_16_9 : NV2A_VK_ASPECT_4_3;
+}
+
+static void test_aspect(void)
+{
+    uint32_t i;
+
+    s_wide = 0;
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF102030u);
+    flip();
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO && seen_as(0x102030) == NV2A_VK_ASPECT_4_3);
+    s_wide = 1;
+    clear(0xFF102030u);
+    rect(0, 0, 640, 480, 0xFF203040u);
+    flip();
+    CHECK(seen_as(0x203040) == NV2A_VK_ASPECT_16_9);
+    /* Asked for at any time, the same picture again. */
+    for (i = 1; i < NV2A_VK_ASPECTS; i++) {
+        unsigned n = s_seen_count, t;
+
+        nv2a_vk_aspect((Nv2aVkAspect)i);
+        for (t = 0; t < 400 && s_seen_count == n; t++)
+            Sleep(5);
+        CHECK(s_seen_count > n && seen_as(0x203040) == (int)i);
+    }
+    nv2a_vk_aspect(NV2A_VK_ASPECTS);
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_STRETCH);
+    /* And another vsync and filter. */
+    for (i = 1; i < 8; i++) {
+        unsigned n = s_seen_count, t;
+        unsigned chains = shown_stats().chains;
+
+        if (i & 1)
+            nv2a_vk_present_filter(i >> 1 & 1);
+        else
+            nv2a_vk_present_vsync((int)(i / 2 + 1) & 3);
+        for (t = 0; t < 400 && s_seen_count == n; t++)
+            Sleep(5);
+        CHECK(i == 1 || (s_seen_count > n && seen_as(0x203040) == NV2A_VK_ASPECT_STRETCH));
+        CHECK(shown_stats().chains == chains + !(i & 1));
+    }
+    nv2a_vk_present_vsync(1);
+    nv2a_vk_present_filter(0);
+    nv2a_vk_aspect(NV2A_VK_ASPECT_AUTO);
+
+    s_wide = 0;
+}
+
+/* The video overlay, over the picture, or over nothing. 640x480, so pixels are
+ * the picture's. */
+static void test_overlay_first(void)
+{
+    s_over_color = 0xFF00C040u;
+    s_overlay = 2;
+    CHECK(overlaid_after(0));                   /* no picture yet */
+    CHECK(s_under[0] == 0xFF000000u && s_under[100 * 640 + 100] == 0xFF000000u);
+    CHECK(s_seen_w == 800 && at(80 + 100, 100) == 0x00C040 && at(80 + 400, 100) == 0);
+    CHECK(at(80 + 100, 310) == 0);
+    s_overlay = 3;
+    CHECK(overlaid_after(1));
+    CHECK(at(80 + 100, 100) == 0 && s_overlay == 0);
+}
+
+static void test_overlay(void)
+{
+    unsigned n, i;
+    Nv2aVkPresentStats was;
+
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF806040u);
+    rect(0, 0, 40, 480, 0xFF102030u);           /* not the key */
+    flip();
+    nv2a_vk_wait();
+    n = s_overlaid;
+    Sleep(100);
+    CHECK(s_overlaid == n && at(80 + 100, 100) == 0x806040);
+    was = shown_stats();
+    s_over_color = 0xFFC04000u;
+    s_overlay = 2;
+    CHECK(overlaid_after(n));                   /* with no new picture */
+    CHECK(redrawn_since(was.redrawn));
+    CHECK(s_under[100 * 640 + 100] == 0xFF806040u && s_under[100 * 640 + 39] == 0xFF102030u);
+    CHECK(s_under[100 * 640 + 40] == 0xFF806040u && s_under[479 * 640 + 639] == 0xFF806040u);
+    CHECK(at(80 + 100, 100) == 0xC04000 && at(80 + 20, 100) == 0x102030);
+    CHECK(at(80 + 400, 100) == 0x806040 && at(80 + 100, 310) == 0x806040 && at(40, 100) == 0);
+    for (i = 1; i <= 8; i++) {                  /* frames of both */
+        s_over_color = 0xFFC04000u + i * 8;
+        rect(320, 0, 640, 480, 0xFF000000u + i);
+        flip();
+        nv2a_vk_wait();
+        CHECK(at(80 + 100, 100) == 0xC04000 + i * 8 && at(80 + 400, 100) == i);
+    }
+    n = s_overlaid;
+    for (i = 0; i < 8; i++) {                   /* only the overlay's */
+        s_over_color = 0xFF000040u + i;
+        s_overlay = 2;
+        CHECK(overlaid_after(n + i) && at(80 + 100, 100) == 0x40 + i && at(80 + 400, 100) == 8);
+    }
+    s_overlay = 3;                              /* stopped */
+    n = s_overlaid;
+    CHECK(overlaid_after(n) && s_overlay == 0 && at(80 + 100, 100) == 0x806040);
+    rect(0, 0, 640, 480, 0xFF334455u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(s_overlaid == n + 1 && at(80 + 100, 100) == 0x334455);
+
+    /* Of another format, and fewer rows than the window's. */
+    s_overlay = 1;
+    surface(SMALL_AT, 16, 16, 32, 0x0123);
+    clear(0xFFFF0000u);
+    flip();
+    nv2a_vk_wait();
+    CHECK((s_under[8 * 640 + 8] & 0xFFFFFFu) == 0xFF0000 && s_under[16 * 640 + 8] == 0xFF000000u);
+    s_overlay = 0;
+}
+
+
+static void test_present(void)
+{
+    Nv2aVkPresentStats was;
+    unsigned i;
+    LONG count;
+    HWND window;
+
+    fits(640, 480, 480, 480, 0, 0, 640, 480, 480);
+    fits(1920, 1080, 480, 480, 240, 0, 1680, 1080, 480);
+    fits(600, 800, 480, 480, 0, 175, 600, 625, 480);
+    fits(640, 480, 448, 480, 0, 0, 640, 448, 448);      /* ends early */
+    fits(640, 480, 512, 480, 0, 0, 640, 480, 480);      /* cut */
+    fits(640, 480, 960, 960, 0, 0, 640, 480, 960);
+    fits(1, 1, 480, 480, 0, 0, 1, 1, 480);
+    test_aspects();
+    test_modes();
+
+    /* Four thirds of the window's height, centred; the surface's 32 rows are
+     * the first 32 of 480, its 64 columns all 640. */
+    CHECK(s_external == 3);
+    nv2a_vk_present_watch(seen, 1);
+    test_overlay_first();
+    s_seen_count = 0;
+    setup();
+    main_surface();
+    clear(0xFF102030u);
+    rect(8, 8, 16, 16, 0xFFFF8000u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(s_seen_count == 1 && s_seen_w == 800 && s_seen_h == 480);
+    CHECK(at(82, 2) == 0x102030 && at(718, 29) == 0x102030);
+    CHECK(at(170, 12) == 0xFF8000 && at(230, 12) == 0xFF8000 && at(255, 12) == 0x102030);
+    CHECK(at(77, 2) == 0 && at(722, 2) == 0);           /* the bars, and below */
+    CHECK(at(400, 34) == 0 && at(400, 470) == 0);
+    CHECK(s_windowed == 0);
+
+    /* What is shown is what the surface was then. */
+    for (i = 1; i <= 10; i++) {
+        rect(0, 0, 64, 32, 0xFF000000u | i * 16);
+        flip();
+        rect(0, 0, 64, 32, 0xFFFFFFFFu);        /* the next frame's */
+        nv2a_vk_wait();
+        CHECK(at(400, 16) == i * 16);
+    }
+    CHECK(s_windowed == 0);
+
+    /* All at once: the last stays, each was shown or passed over. */
+    was = shown_stats();
+    for (i = 1; i <= 100; i++) {
+        rect(0, 0, 64, 32, 0xFF000000u | i);
+        flip();
+    }
+    nv2a_vk_wait();
+    CHECK(at(400, 16) == 100);
+    CHECK(shown_stats().shown + shown_stats().passed_over
+          == was.shown + was.passed_over + 100);
+
+    /* R5G6B5, and a copy back at each flip. */
+    surface(SMALL_AT, 16, 16, 32, 0x0123);
+    clear(0xFF000000u);
+    rect(0, 0, 8, 16, 0xFFFF0000u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(200, 8) == 0xFF0000 && at(600, 8) == 0);
+    main_surface();
+    clear(0xFF00FF00u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(400, 16) == 0x00FF00 && pixel(5, 5) == 0xFF00FF00u);
+    rect(0, 0, 64, 32, 0xFF00FFFFu);
+    flip();
+    memcpy(&i, s_mem + COLOR_AT, 4);            /* by the flip, not the wait */
+    CHECK(i == 0xFF00FFFFu);
+
+    /* Each scale from one flip to the next. */
+    CHECK(nv2a_vk_anisotropy_is() == 1 && nv2a_vk_scale_is() == 1);
+    for (i = 0; i <= NV2A_VK_SCALES; i++) {
+        nv2a_vk_scale(((int)i + 2) % (NV2A_VK_SCALES + 1));
+        rect(0, 0, 64, 32, 0xFF000000u | i);
+        flip();
+        nv2a_vk_wait();
+    }
+    CHECK(nv2a_vk_scale_is() == 1);
+    CHECK(at(400, 16) == NV2A_VK_SCALES);
+
+    /* Larger than the title's: what it draws is in the window so. */
+    for (i = 4; i; i -= 3) {
+        nv2a_vk_scale((int)i);
+        flip();
+        clear(0xFF000000u);
+        rect(8, 8, 8.25f, 16, 0xFFFFFFFFu);
+        flip();
+        nv2a_vk_wait();
+        CHECK((at(161, 12) > 0x800000) == (i == 4) && at(168, 12) == 0);
+    }
+    nv2a_vk_scale(1);
+    flip();
+    /* As large as the window: 800x480 and 4:3, so 1; 16:9, so 2. */
+    CHECK(nv2a_vk_present_scale() == 1);
+    s_wide = 1;
+    nv2a_vk_scale(NV2A_VK_SCALE_FIT);
+    for (i = 0; i < 40; i++) {
+        clear(0xFF000000u);
+        rect(8, 8, 8.4375f, 16, 0xFFFFFFFFu);
+        flip();
+        nv2a_vk_wait();
+        if (i == 4)                             /* not at once */
+            CHECK(nv2a_vk_present_scale() == 2 && at(103, 26) == 0);
+    }
+    CHECK(at(103, 26) > 0x800000 && at(112, 26) == 0);
+    s_wide = 0;
+    nv2a_vk_scale(1);
+    flip();
+
+    /* Twice as wide and high (AA): all of it. */
+    surface(BIG_AT, 640, 480, 5120, 0x2128);
+    clear(0xFF202020u);
+    rect(320.5f, 240.5f, 640, 480, 0xFF0000FFu);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(300, 200) == 0x202020 && at(500, 300) == 0x0000FF && at(715, 475) == 0x0000FF);
+    s_overlay = 1;
+    flip();
+    nv2a_vk_wait();
+    s_overlay = 0;
+    CHECK(s_under[200 * 640 + 300] == 0xFF202020u && s_under[300 * 640 + 400] == 0xFF0000FFu);
+    CHECK(s_under[300 * 640 + 319] == 0xFF202020u);     /* one of the colours, whole */
+    CHECK(s_under[300 * 640 + 320] == 0xFF0000FFu || s_under[300 * 640 + 320] == 0xFF202020u);
+    CHECK(at(80 + 100, 100) == (s_over_color & 0xFFFFFFu) && at(80 + 400, 300) == 0x0000FF);
+
+    /* Its memory is the title's again: shown from there. */
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF202020u);
+    rect(0, 0, 8, 8, 0xFFFFFFFFu);
+    flip();
+    nv2a_vk_wait();
+    nv2a_pb_exec_memory_freed(GUEST(BIG_AT), 640 * 480 * 4);
+    for (i = 0; i < 640 * 480; i++)
+        ((uint32_t *)(void *)(s_mem + BIG_AT))[i] = i < 640 * 240 ? 0xFF112233u : 0xFF445566u;
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(400, 100) == 0x112233 && at(400, 400) == 0x445566);
+
+    test_overlay();
+    test_aspect();
+
+    /* The same picture again when the window's size changes. */
+    main_surface();
+    for (i = 0; i < 6; i++) {                   /* over all of the chain's images */
+        clear(0xFF665544u);
+        flip();
+        nv2a_vk_wait();
+        CHECK(at(400, 16) == 0x665544 && at(400, 400) == 0);
+    }
+    was = shown_stats();
+    count = s_seen_count;
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 400, 600, SWP_NOACTIVATE | SWP_NOZORDER);
+    for (i = 0; i < 200 && s_seen_count == count; i++)
+        Sleep(5);
+    CHECK(redrawn_since(was.redrawn) && shown_stats().chains > was.chains);
+    CHECK(s_seen_w == 400 && s_seen_h == 600);
+    CHECK(at(200, 160) == 0x665544 && at(200, 140) == 0 && at(200, 175) == 0);
+
+    /* Minimised, flips go on; afterwards they show again. */
+    was = shown_stats();
+    ShowWindow((HWND)s_window, SW_SHOWMINNOACTIVE);
+    for (i = 0; i < 20; i++) {
+        rect(0, 0, 64, 32, 0xFF000000u | i);
+        flip();
+    }
+    nv2a_vk_wait();
+    ShowWindow((HWND)s_window, SW_SHOWNOACTIVATE);
+    Sleep(50);
+    rect(0, 0, 64, 32, 0xFF0000AAu);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(200, 160) == 0xAA);
+
+    /* Held for its vblank (RECOMP_FLIP_PACING), as the executor holds flips. */
+    s_vblanks = 100;
+    nv2a_pb_exec_walk_begin();
+    flip();                                     /* where it counts from */
+    nv2a_vk_wait();
+    was = shown_stats();
+    nv2a_pb_exec_walk_begin();
+    flip();                                     /* for 101 */
+    Sleep(50);
+    CHECK(shown_stats().shown == was.shown);
+    s_vblanks = 101;
+    CHECK(!nv2a_pb_exec_flip_poll());
+    CHECK(shown_by(was.shown + 1));
+    nv2a_pb_exec_walk_begin();
+    s_vblanks = 103;                            /* the next is late: at once */
+    flip();
+    CHECK(shown_by(was.shown + 2));
+    nv2a_pb_exec_flip_poll();
+    nv2a_pb_exec_walk_begin();
+    flip();                                     /* no vblank comes: not for ever */
+    CHECK(shown_by(was.shown + 3));
+    nv2a_vk_wait();
+
+    /* Its window closed, the title goes on. */
+    CHECK(nv2a_vk_present_on() && s_external == 3);
+    window = (HWND)s_window;
+    s_window = NULL;
+    PostMessageA(window, WM_CLOSE, 0, 0);
+    for (i = 0; i < 400 && nv2a_vk_present_on(); i++)
+        Sleep(5);
+    CHECK(!nv2a_vk_present_on());
+    count = s_seen_count;
+    for (i = 0; i < 10; i++)
+        flip();
+    nv2a_vk_wait();
+    Sleep(700);
+    CHECK(s_seen_count == count && s_windowed == 10);   /* guest memory's, for the toolkit */
+}
+
+static int present_main(void)
+{
+    HANDLE opened = CreateEventA(NULL, TRUE, FALSE, NULL);
+
+    _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
+    _putenv_s("RECOMP_FLIP_PACING", "1");
+    if (!memory_init() || !nv2a_vk_init() || s_external != 2) {
+        puts("no Vulkan window output here: skipped");
+        return 77;
+    }
+    CHECK(!nv2a_vk_present_on() && s_external == 2);    /* no window yet */
+    CloseHandle(CreateThread(NULL, 0, window_thread, opened, 0, NULL));
+    WaitForSingleObject(opened, 5000);
+    CHECK(GetForegroundWindow() != (HWND)s_window);
+    CHECK(nv2a_vk_present_on());
+    test_present();
+    if (!s_fail)
+        puts("NV2A Vulkan window output: ok");
+    return s_fail;
+}
+#endif
+
 /* The pipelines' file: whole and this card's, or nothing. */
 static void test_cache_file(void)
 {
@@ -4088,6 +4604,10 @@ int main(int argc, char **argv)
 {
     Nv2aVkStats st;
 
+#if defined(_WIN32)
+    if (argc > 1 && strcmp(argv[1], "present") == 0)
+        return present_main();
+#endif
     (void)argc; (void)argv;
     test_cache_file();
 #if defined(_WIN32)

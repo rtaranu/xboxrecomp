@@ -3,8 +3,8 @@
 > Part of the [Documentation Index](../INDEX.md)
 
 > **Status: draws.** One title's menus and races draw on Vulkan, vertex
-> programs and renders to texture included. What is drawn is copied back to
-> guest memory at each flip, where the window takes its picture. Step 4's
+> programs and renders to texture included. Pictures go to the window with
+> Vulkan; what is drawn is also copied back to guest memory at each flip. Step 4's
 > [design](nv2a-vulkan-sync.md) is agreed and the rest follows it.
 
 The [pushbuffer executor](pushbuffer-executor.md) decodes what a title asks
@@ -381,7 +381,8 @@ linear filter on a sampler of depths, which only a validation layer would see.
 None has been run here yet.
 
 **Larger pictures** (`RECOMP_NV2A_VK_SCALE`, 1 to 4, or `nv2a_vk_scale()` at any
-time): every image the GPU draws into is so many
+time; `fit` for as many as fill the picture in the window, once
+that has kept its size for 30 flips): every image the GPU draws into is so many
 times as wide and high, and everything else keeps the title's sizes. Copies to and from
 guest memory pass through an image of the title's size. Three things need more
 than a factor:
@@ -463,6 +464,65 @@ fixed-function specular, depths in guest memory (the title's CPU finds none); in
 w-buffer, depths of less than 1, the polygon offset's slope by the host's rule, and
 other draws' depths exact only where flat, without their range. The software
 renderer has no w-buffer.
+
+## The window
+
+`src/nv2a_vk/nv2a_vk_present.c`, the only way these pictures are shown, on
+Windows. A host or a card that cannot leaves the CPU rasteriser to draw; the
+tools and the tests draw without a window.
+
+- **The flip** records a copy of the surface into one of six images on the card.
+  A picture no surface holds is uploaded from guest memory. The flip still copies
+  everything drawn back to guest memory and waits for the GPU.
+- **To the executor** the flip says the window has the picture
+  (`nv2a_backend_set_present`, nonzero). Without a Vulkan window (tools, tests,
+  one closed) it says 0, and the toolkit's window takes guest memory's.
+- **A thread** waits for the vblank the flip will be held until (`Nv2aPresent`'s
+  `due`), then copies the image into the window's swap chain, in its aspect ratio
+  and centred, and presents it. Flips are not evenly spaced, as the executor
+  reaches them ahead of the hold; what is shown is. A flip that is late is shown
+  at once, and with no vblanks or no pacing, all are.
+- **The aspect ratio** (`RECOMP_NV2A_VK_ASPECT=auto|4:3|16:9|stretch`, or
+  `nv2a_vk_aspect()` at any time): `auto` is 16:9 when the title set a widescreen
+  display mode (`xbox_DisplayIsWide()`), else 4:3. Direct3D 8's mode tables hold
+  each mode twice, with bit 28 for the widescreen one (seen in six titles'
+  executables; in one, set when the console's setting is on). Movies are
+  stretched to it as on the console. `RECOMP_PRESENT_FILTER=point` scales the
+  picture to the window without filtering.
+- **Its queue** is the card's second graphics queue, so the executor never waits
+  for the display; with one queue, a lock.
+- **Vsync** is `RECOMP_PRESENT_VSYNC`. `fifo`, the default: each at a
+  refresh of its own, so a slower display has the thread wait and pictures passed
+  over. `mailbox`: the newest at the display's next refresh, with less delay, and a
+  slower display does not hold it up. `adaptive`: as `fifo`, but a late one at
+  once, torn.
+  `immediate` or `0`: all at once. What the driver lacks becomes `fifo`, or
+  `mailbox` for `immediate`.
+- **Until the first flip** the window draws guest memory, with GDI
+  (`xbox_FramebufferWindowSetExternal(2)`): a D3D11 swap chain would keep the
+  window for itself. If Vulkan cannot use it, then or later, that is said and the
+  process ends. A window closed with `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the
+  pictures.
+- **The video overlay** (PVIDEO): while there is one, the picture is copied to
+  host memory at 640x480, the window's code draws the overlay over it, and that is
+  shown (`SetExternal(3)`). The thread looks for its frames every 8 ms, so it
+  needs none of the title's pictures. It costs the thread a wait for the GPU and
+  the executor nothing. A 5:6:5 picture's colour key may be off by one.
+  Tested with a made-up overlay only.
+
+Presenting is a host service upstream (above); this stays an option of the fork.
+
+Burnout 3's intro and menus, 24 s, muted, windowed, 144 Hz display, time between
+presents as RTSS measures it (2026-11-23):
+
+| | median | 1st - 99th percentile | within 1 ms of 16.67 | over 25 ms |
+|---|---|---|---|---|
+| D3D11, each picture once | 16.62 | 1.66 - 32.19 | 19% | 204 of 1430 |
+| Vulkan | 16.68 | 15.38 - 17.87 | 95% | 0 of 1440 |
+
+`nv2a-vk-draw-test present` (`nv2a-vk-present` in ctest) opens a window and reads
+back what it is given: size, bars, aspect ratios, formats, the video overlay,
+overload, resizing, minimising, the wait for the vblank, and a closed window.
 
 ## Measured
 
