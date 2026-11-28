@@ -40,6 +40,7 @@ One per stage, in the order you run them.
 
 - [Memory Layout Reproduction](technical/memory-layout.md) — CreateFileMapping, mirror views, and address space tricks
 - [Xbox Kernel Replacement](technical/kernel-replacement.md) — Mapping Xbox kernel ordinals to Win32, and the gotchas
+- [Interrupt Exclusivity](technical/interrupt-exclusivity.md) — Interrupt routines and DPCs run beside guest threads on other host cores; stopping the threads while they run (`RECOMP_IRQ_EXCLUSIVE`)
 
 ### Graphics
 
