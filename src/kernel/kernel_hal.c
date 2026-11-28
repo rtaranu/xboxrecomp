@@ -915,9 +915,11 @@ static XBOX_THREAD_LOCAL int t_cb_depth;
 static XBOX_THREAD_LOCAL int t_routine_depth, t_routine_isr, t_routine_beside;
 static volatile LONG s_rt_isr, s_rt_dpc, s_rt_isr_beside, s_rt_dpc_beside;
 static volatile LONG s_rt_max_beside, s_rt_untracked;
+static volatile LONG s_rt_total, s_rt_total_beside;     /* never reset: tests */
 static uint64_t s_rt_window_ns;
 static LONG s_rt_transitions_last;
 #define GUEST_ENDED 0x40000000
+#define GUEST_ENTERING 0x20000000       /* on the way in, the stop not yet looked at */
 #define PARK_SPINS 4000                 /* about 20-40 us before sleeping */
 
 /* Tracing (RECOMP_IRQ_EXCLUSIVE): how each thread last went into guest
@@ -1018,20 +1020,23 @@ static void guest_wait_stop(void)
 }
 
 /* This thread's word goes from non-zero to 0: it is about to run guest
- * code. The store and the look at s_stop_req are both full barriers, as the
- * runner's raise of s_stop_req and its look at the words are: either the
- * runner sees this thread running and waits for it, or this thread sees the
- * stop and steps back out until it is over. */
+ * code. It says GUEST_ENTERING first; that store and the look at s_stop_req
+ * are both full barriers, as the runner's raise of s_stop_req and its look
+ * at the words are: either the runner sees this thread entering or running
+ * and waits for it, or this thread sees the stop and steps back out until
+ * it is over. Only 0 counts as running beside a routine: a thread that
+ * steps back out never ran guest code. */
 static void guest_go_running(volatile LONG *word, LONG parked, int path)
 {
     for (;;) {
         LONG stop;
 
         go_note(path, WHY_PENDING);
-        InterlockedExchange(word, 0);
+        InterlockedExchange(word, GUEST_ENTERING);
         stop = InterlockedCompareExchange(&s_stop_req, 0, 0);
         if (!stop || park_refused()) {
             go_note(path, stop ? park_refused_why() : WHY_NO_STOP);
+            InterlockedExchange(word, 0);
             return;
         }
         InterlockedExchange(word, parked);
@@ -1238,6 +1243,12 @@ static void irq_trace_report(void)
     }
 }
 
+void xbox_IrqRoutineTotals(long *routines, long *beside)
+{
+    *routines = (long)s_rt_total;
+    *beside = (long)s_rt_total_beside;
+}
+
 long xbox_IrqTraceBeside(int end, int path, int why)
 {
     if (end < 0 || end > 1 || path < 0 || path >= GO_PATHS || why < 0
@@ -1246,17 +1257,21 @@ long xbox_IrqTraceBeside(int end, int path, int why)
     return (long)s_tr[end][path][why];
 }
 
-/* The first guest thread running guest code beside this one; 0 for none. */
+/* The first guest thread running guest code beside this one, or on its way
+ * in; 0 for none. */
 static LONG guest_first_running(void)
 {
-    LONG n = s_guest_slots, i;
+    LONG n = s_guest_slots, i, w;
 
     if (n > GUEST_SLOTS)
         n = GUEST_SLOTS;
-    for (i = 0; i < n; i++)
-        if ((int)i != t_guest_slot && s_guest[i].tid
-                && !InterlockedCompareExchange(&s_guest[i].outside, 0, 0))
+    for (i = 0; i < n; i++) {
+        if ((int)i == t_guest_slot || !s_guest[i].tid)
+            continue;
+        w = InterlockedCompareExchange(&s_guest[i].outside, 0, 0);
+        if (w == 0 || w == GUEST_ENTERING)
             return s_guest[i].tid;
+    }
     return 0;
 }
 
@@ -1361,7 +1376,9 @@ static void routine_end(void)
     if (t_stopping)
         guest_resume_others();
     InterlockedIncrement(t_routine_isr ? &s_rt_isr : &s_rt_dpc);
+    InterlockedIncrement(&s_rt_total);
     if (t_routine_beside) {
+        InterlockedIncrement(&s_rt_total_beside);
         InterlockedIncrement(t_routine_isr ? &s_rt_isr_beside : &s_rt_dpc_beside);
         raise_max_long(&s_rt_max_beside, t_routine_beside);
     }

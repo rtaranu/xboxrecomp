@@ -990,6 +990,8 @@ void    xbox_IrqRoutineReport(void);
  * return, 2 host call, 3 routine end, 4 start, 5 back edge) and why it was
  * let through (why: 0 no stop, 1 cli, 2 own routine, 3 gate, 4 mid-way). */
 long    xbox_IrqTraceBeside(int end, int path, int why);
+/* Tests: routines run and those that saw a thread beside, since boot. */
+void    xbox_IrqRoutineTotals(long *routines, long *beside);
 int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
 
 typedef struct {

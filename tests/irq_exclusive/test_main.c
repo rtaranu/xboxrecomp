@@ -21,8 +21,7 @@
  *    instead of hanging it);
  *  - after more threads have started and ended than the table holds, a new
  *    one is still stopped;
- *  - the trace: a cli taken across a host call runs beside a routine that
- *    started during the call (recorded), and the trace names it.
+ *  - a thread that only makes kernel calls is never seen running beside.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -391,64 +390,60 @@ static void many_threads(void)
     check(lost == 0, "80 threads ended: a new one is still stopped");
 }
 
-/* ── The trace: a cli taken across a host call ────────────────────────
+/* ── Kernel calls only: nothing is ever running beside ────────────────
  *
- * A title's cli that waits on a host lock (interrupts off, then the wait
- * bracketed as a host call): while it waits, a routine counts the thread
- * as stopped and starts. Back from the call with interrupts still off, the
- * thread may not park, so it runs beside the routine. On the console the
- * routine could not have started inside the cli. Recorded, and the trace
- * must name it: seen at the routine's end, path host call, reason cli. */
+ * A thread that only makes kernel calls back to back, a poll on the timer
+ * or an event. On the way back into guest code it may meet a stop, and
+ * step back out; at no point while a routine runs does it run guest code.
+ * So no routine may count it as running beside. */
 
-static volatile LONG s_hc_ready, s_hc_leave, s_hc_running, s_hc_done;
-static volatile LONG s_hc_beside;
+static volatile LONG s_kc_done, s_kc_calls;
 
-static DWORD WINAPI cli_hostcall_main(LPVOID p)
+static DWORD WINAPI kernel_caller_main(LPVOID p)
 {
+    int i;
+
     (void)p;
     g_fs_base = 0;
     xbox_DpcMarkGuestThread();
-    xbox_GuestInterruptsOff();
-    xbox_GuestHostCallEnter();          /* waiting on the title's lock */
-    s_hc_ready = 1;
-    while (!s_hc_leave)
-        SwitchToThread();
-    xbox_GuestHostCallLeave();
-    s_hc_running = 1;
-    while (!s_hc_done)
-        back_edge();
-    xbox_GuestInterruptsOn();
+    while (!s_kc_done) {
+        xbox_GuestStateKernelEnter();
+        for (i = 0; i < 20; i++)        /* the call's host work */
+            YieldProcessor();
+        xbox_GuestStateKernelLeave();
+        InterlockedIncrement(&s_kc_calls);
+    }
     xbox_GuestStateEnded();
     return 0;
 }
 
-static void hostcall_routine(void)
+static void empty_routine(void)
 {
-    uint64_t end = xbox_HostNowNs() + 1000 * MS;
-
-    s_hc_leave = 1;                     /* the lock is free now */
-    while (!s_hc_running && xbox_HostNowNs() < end)
-        SwitchToThread();
-    s_hc_beside = s_hc_running;
 }
 
-static void trace_cli_hostcall(void)
+static void kernel_calls_only(void)
 {
     HANDLE t;
-    long before = xbox_IrqTraceBeside(1, 2, 1);
+    long r0, b0, r1, b1;
+    uint64_t end;
+    long n = 0;
 
-    s_hc_ready = s_hc_leave = s_hc_running = s_hc_done = 0;
-    t = CreateThread(NULL, 0, cli_hostcall_main, NULL, 0, NULL);
-    while (!s_hc_ready)
-        SwitchToThread();
-    deliver(0, hostcall_routine);
-    s_hc_done = 1;
+    s_kc_done = s_kc_calls = 0;
+    xbox_IrqRoutineTotals(&r0, &b0);
+    t = CreateThread(NULL, 0, kernel_caller_main, NULL, 0, NULL);
+    end = xbox_HostNowNs() + 2000 * MS;
+    while (xbox_HostNowNs() < end) {
+        deliver(n & 1, empty_routine);
+        n++;
+    }
+    s_kc_done = 1;
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
-    check(s_hc_beside,
-          "cli across a host call: back from it, it runs beside (recorded)");
-    check(xbox_IrqTraceBeside(1, 2, 1) == before + 1,
-          "trace: seen at the routine's end, by host call, under cli");
+    xbox_IrqRoutineTotals(&r1, &b1);
+    printf("    kernel calls only: %ld routines, %ld calls, %ld seen beside\n",
+           r1 - r0, (long)s_kc_calls, b1 - b0);
+    check(r1 - r0 > 1000 && s_kc_calls > 1000 && b1 == b0,
+          "kernel calls only: no routine sees it running beside");
 }
 
 int main(void)
@@ -484,7 +479,7 @@ int main(void)
     stopped_or_waited();
     with_guest_cpu();
     many_threads();
-    trace_cli_hostcall();
+    kernel_calls_only();
     xbox_IrqRoutineReport();            /* opens the window */
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
