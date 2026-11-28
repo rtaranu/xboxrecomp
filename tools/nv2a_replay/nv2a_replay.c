@@ -118,6 +118,14 @@ void xbox_Nv2aFrameCounterFlip(void) {}
 int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
 uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
+/* The Vulkan window's: there is none. */
+int xbox_DisplayIsWide(void) { return 0; }
+void *xbox_FramebufferWindowHandle(void) { return NULL; }
+void xbox_FramebufferWindowSetExternal(int on) { (void)on; }
+void recomp_exit_hook_run(const char *why) { (void)why; }
+int xbox_FramebufferOverlayState(void) { return 0; }
+void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
+void xbox_HostSleepNs(uint64_t ns) { (void)ns; }
 void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }

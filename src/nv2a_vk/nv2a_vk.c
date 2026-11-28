@@ -6,8 +6,9 @@
  * A surface drawn on the GPU is sampled on the GPU, whichever way its memory
  * is looked at, as far as texture_drawn() knows the way. For the rest it is
  * copied back to guest memory, before what cannot be done on the card and at
- * each flip for the window. Each copy back waits for the GPU
- * (docs/technical/nv2a-vulkan-sync.md).
+ * each flip. Each copy back waits for the GPU
+ * (docs/technical/nv2a-vulkan-sync.md). The window is Vulkan's
+ * (nv2a_vk_present.h).
  *
  * Commands are recorded into one pair of command buffers, uploads of textures
  * in the first and everything in the title's order in the second. flush()
@@ -28,6 +29,7 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
+#include "nv2a_vk_present.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
 #include "nv2a_vk_spirv.h"
@@ -185,7 +187,7 @@ static struct {
     VkInstance instance;
     VkPhysicalDevice phys;
     VkDevice dev;
-    VkQueue queue;
+    VkQueue queue, show_queue;  /* the second, or the same */
     uint32_t family;
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem;
@@ -250,6 +252,7 @@ static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
+static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
 
 static Nv2aVkStats s_stats;
 
@@ -781,7 +784,9 @@ static void submit_commands(int last)
     si.pSignalSemaphores = &g.timeline;
     ti.signalSemaphoreValueCount = 1;
     ti.pSignalSemaphoreValues = &number;
+    nv2a_vk_present_lock(0);
     r = vkQueueSubmit(g.queue, 1, &si, last ? g.f->fence : VK_NULL_HANDLE);
+    nv2a_vk_present_unlock(0);
     if (r != VK_SUCCESS) {
         say_once(1, "the device is lost", 0);
         g.lost = 1;
@@ -4740,12 +4745,104 @@ static void report(void)
     was = s_stats;
 }
 
-/* A flip: everything drawn goes to guest memory, where the window takes its
- * copy of the picture, which waits for the GPU. */
-static void present_picture(void)
+/* Records a copy of the picture to show for the window's swap chain
+ * (nv2a_vk_present.h), from the surface it was drawn in or else from guest
+ * memory. -1: not this time, or there is no window. */
+static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *scale)
 {
+    uint32_t rows = 480 * aa_sy, i, w, h, cls = C_8888;
+    VkDeviceSize at = 0;
+    VkBufferImageCopy up = {0};
+    VkImageCopy c = {0};
+    VkImage image;
+    Surface *s = NULL;
+    int picture;
+
+    if (!va)
+        return -1;
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *q = &s_surfaces[i];
+
+        if (q->used && q->valid && !q->swizzled && q->va == va && q->pitch == pitch
+            && pitch == q->w * q->bpp && q->cls <= C_1555 && (!s || q->dirty))
+            s = q;
+    }
+    if (s) {
+        if (!s->dirty)                  /* another may be newer */
+            store_range(va, s->bytes, s);
+        surface_refresh(s);             /* with what the title wrote over it */
+        if (!nv2a_vk_present_on())
+            return -1;
+        w = s->w * g.scale;
+        h = (s->h < rows ? s->h : rows) * g.scale;
+        cls = s->cls;
+        *scale = g.scale;
+    } else {
+        uint8_t *px;
+
+        /* As the window reads it (fb_present.c): 640 wide, 1280 with AA. */
+        if (pitch != 640 * 2 && pitch != 640 * 4 && pitch != 640 * 8)
+            return -1;
+        if (!guest_span_ok(va, (uint64_t)pitch * rows))
+            return -1;
+        if (pitch == 640 * 2)
+            cls = C_565;
+        w = pitch / s_classes[cls].bytes;
+        h = rows;
+        store_range(va, (uint64_t)pitch * rows, NULL);
+        if (!nv2a_vk_present_on())
+            return -1;
+        begin_recording();
+        px = stream((VkDeviceSize)pitch * rows, 16, &at);
+        if (!px)
+            return -1;
+        memcpy(px, guest(va), (size_t)pitch * rows);
+    }
+    picture = nv2a_vk_present_take(s_classes[cls].format, w, h, &image);
+    if (picture < 0)
+        return -1;
+    end_rendering();
+    begin_recording();
+    if (s)
+        surface_layout(s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(g.cmd, image, COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, TRANSFER, 0,
+                  TRANSFER, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    c.srcSubresource.aspectMask = COLOR_BIT;
+    c.srcSubresource.layerCount = 1;
+    c.dstSubresource = up.imageSubresource = c.srcSubresource;
+    c.extent.width = w;
+    c.extent.height = h;
+    c.extent.depth = 1;
+    up.bufferOffset = at;
+    up.imageExtent = c.extent;
+    if (s)
+        vkCmdCopyImage(g.cmd, s->img.image, s->layout, image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    else
+        vkCmdCopyBufferToImage(g.cmd, g.stream, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1, &up);
+    image_barrier(g.cmd, image, COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, TRANSFER,
+                  VK_ACCESS_2_TRANSFER_WRITE_BIT, TRANSFER, VK_ACCESS_2_TRANSFER_READ_BIT);
+    return picture;
+}
+
+/* A flip: everything drawn goes to guest memory, which waits for the GPU, and
+ * the picture to the window for the vblank the flip is held until. Nonzero:
+ * the window has it. */
+static int present_picture(const Nv2aPresent *p)
+{
+    uint32_t scale = 1;
+    int picture = picture_copy(p->va, p->pitch, p->aa_sy, &scale);
+
     store_range(0, 0x100000000ull, NULL);
     flush();
+    if (picture >= 0 && g.lost)
+        nv2a_vk_present_drop(picture);
+    else if (picture >= 0)
+        nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale, p->has_due, p->due);
+    return nv2a_vk_present_on();
 }
 
 /* Everything drawn is put into memory and drawn anew at another size, or with
@@ -4784,12 +4881,25 @@ static void rescale(uint32_t scale, uint32_t samples)
 
 void nv2a_vk_scale(int scale)
 {
-    if (scale >= 1 && scale <= NV2A_VK_SCALES)
+    if (scale >= NV2A_VK_SCALE_FIT && scale <= NV2A_VK_SCALES)
         InterlockedExchange(&s_scale, scale);
 }
 
-/* Once a flip. Another scale draws everything anew. */
-static uint32_t scale_wanted(void) { return (uint32_t)s_scale; }
+/* Once a flip. Another scale draws everything anew: not while a window is being
+ * dragged to its size. */
+#define SETTLED 30u
+static uint32_t scale_wanted(void)
+{
+    static uint32_t seen, flips;
+    uint32_t scale = (uint32_t)s_scale;
+
+    if (scale != NV2A_VK_SCALE_FIT)
+        return scale;
+    scale = (uint32_t)nv2a_vk_present_scale();
+    flips = scale == seen ? flips + 1 : 0;
+    seen = scale;
+    return flips >= SETTLED ? scale : g.scale;
+}
 
 int nv2a_vk_scale_is(void) { return (int)s_scale; }
 
@@ -4863,13 +4973,34 @@ void nv2a_vk_anisotropy(int most)
 
 int nv2a_vk_anisotropy_is(void) { return (int)s_aniso; }
 
-static void present(uint32_t va, uint32_t pitch, uint32_t aa_sy)
+void nv2a_vk_aspect(Nv2aVkAspect aspect)
+{
+    if ((unsigned)aspect < NV2A_VK_ASPECTS)
+        InterlockedExchange(&s_aspect, (LONG)aspect);
+}
+
+Nv2aVkAspect nv2a_vk_aspect_is(void) { return (Nv2aVkAspect)s_aspect; }
+
+static void aspect_named(const char *name)
+{
+    static const char *const names[NV2A_VK_ASPECTS] = { "auto", "4:3", "16:9", "stretch" };
+    int i;
+
+    for (i = 0; i < NV2A_VK_ASPECTS; i++)
+        if (strcmp(name, names[i]) == 0) {
+            nv2a_vk_aspect((Nv2aVkAspect)i);
+            return;
+        }
+    fprintf(stderr, "[NV2A-VK] no aspect ratio %s: auto, 4:3, 16:9 or stretch\n", name);
+}
+
+static int present(const Nv2aPresent *p)
 {
     uint32_t scale, samples;
+    int shown;
 
-    (void)va; (void)pitch; (void)aa_sy;
     freed_surfaces();
-    present_picture();
+    shown = present_picture(p);
     g.surf = NULL;                      /* look at guest memory again */
     g.frame++;
     textures_trim();
@@ -4878,6 +5009,7 @@ static void present(uint32_t va, uint32_t pitch, uint32_t aa_sy)
     if ((g.scale != scale || g.samples != samples) && !g.lost)
         rescale(scale, samples);
     report();
+    return shown;
 }
 
 /* From the executor: in, and out. */
@@ -4990,10 +5122,12 @@ static void vk_idle(void)
 
 static int vk_present(const Nv2aPresent *p)
 {
+    int shown;
+
     enter();
-    present(p->va, p->pitch, p->aa_sy);
+    shown = present(p);
     leave();
-    return 0;                           /* guest memory has it */
+    return shown;                       /* 0: guest memory has it, for the window */
 }
 
 void nv2a_vk_store(void)
@@ -5006,7 +5140,10 @@ void nv2a_vk_store(void)
 void nv2a_vk_wait(void)
 {
     flush();
+    nv2a_vk_present_wait();
+    nv2a_vk_present_lock(1);
     vkDeviceWaitIdle(g.dev);
+    nv2a_vk_present_unlock(1);
     frames_wait();
     answers_wait(0);
 }
@@ -5039,6 +5176,7 @@ static int create_instance(void)
 
     app.apiVersion = VK_API_VERSION_1_3;
     ci.pApplicationInfo = &app;
+    ci.ppEnabledExtensionNames = nv2a_vk_present_instance_extensions(&ci.enabledExtensionCount);
     if (e && strcmp(e, "0") != 0) {     /* the layer logs to stdout by itself */
         ci.enabledLayerCount = 1;
         ci.ppEnabledLayerNames = &layer;
@@ -5157,8 +5295,9 @@ static int create_device(void)
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     const char *ext[8];
-    uint32_t exts = 0;
-    float one = 1.0f;
+    const char *const *more;
+    uint32_t exts = 0, queues = 1;
+    float one[2] = { 1.0f, 1.0f };
     Features want, chosen;
     uint32_t n = 16, i, k, q;
     Extras extra = { 0, 0, 0 };
@@ -5173,13 +5312,19 @@ static int create_device(void)
 
         if (!usable(list[i], &want, &extra))
             continue;
+        more = nv2a_vk_present_device_extensions(&q);
+        for (k = 0; k < q && has_extension(list[i], more[k]); k++)
+            ;
+        if (k < q)
+            continue;
         vkGetPhysicalDeviceProperties(list[i], &p);
         score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
               : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1 : 0;
         q = 32;
         vkGetPhysicalDeviceQueueFamilyProperties(list[i], &q, fam);
         for (k = 0; k < q; k++)
-            if (fam[k].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            if ((fam[k].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                && nv2a_vk_present_can(g.instance, list[i], k))
                 break;
         if (k == q || score <= best)
             continue;
@@ -5200,8 +5345,15 @@ static int create_device(void)
         ext[exts++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
         ext[exts++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
-    qi.queueCount = 1;
-    qi.pQueuePriorities = &one;
+    more = nv2a_vk_present_device_extensions(&n);
+    for (i = 0; i < n; i++)
+        ext[exts++] = more[i];
+    q = 32;
+    vkGetPhysicalDeviceQueueFamilyProperties(g.phys, &q, fam);
+    if (fam[g.family].queueCount > 1)
+        queues = 2;
+    qi.queueCount = queues;
+    qi.pQueuePriorities = one;
     ci.pNext = &chosen.f;
     ci.queueCreateInfoCount = 1;
     ci.pQueueCreateInfos = &qi;
@@ -5220,6 +5372,9 @@ static int create_device(void)
     g.has_fill_modes = chosen.f.features.fillModeNonSolid != 0;
     g.has_aniso = chosen.f.features.samplerAnisotropy != 0;
     vkGetDeviceQueue(g.dev, g.family, 0, &g.queue);
+    g.show_queue = g.queue;
+    if (queues > 1)
+        vkGetDeviceQueue(g.dev, g.family, 1, &g.show_queue);
     for (i = 0; i < NV2A_VK_VIEWS; i++) {
         VkFormatProperties p;
 
@@ -5462,15 +5617,21 @@ int nv2a_vk_init(void)
     }
     g.frame = 1;
     cache_open();
+    nv2a_vk_present_start(g.instance, g.phys, g.dev, g.family, g.show_queue,
+                          g.show_queue == g.queue, g.timeline);
     e = getenv("RECOMP_NV2A_VK_STATS");
     s_draw_clock = e && strcmp(e, "0") != 0;
     e = getenv("RECOMP_NV2A_VK_SCALE");
     if (e)
-        nv2a_vk_scale(atoi(e));
-    g.scale = (uint32_t)s_scale;
+        nv2a_vk_scale(strcmp(e, "fit") ? atoi(e) : NV2A_VK_SCALE_FIT);
+    if (s_scale != NV2A_VK_SCALE_FIT)
+        g.scale = (uint32_t)s_scale;
     e = getenv("RECOMP_NV2A_VK_ANISO");
     if (e)
         nv2a_vk_anisotropy(strcmp(e, "title") ? atoi(e) : 1);
+    e = getenv("RECOMP_NV2A_VK_ASPECT");
+    if (e)
+        aspect_named(e);
     e = getenv("RECOMP_NV2A_VK_AA");
     if (e)
         aa_named(e);
@@ -5491,7 +5652,11 @@ void nv2a_vk_init_from_env(void)
 {
     const char *e = getenv("RECOMP_NV2A_VK");
 
-    if (e && strcmp(e, "0") != 0)
+    if (!e || strcmp(e, "0") == 0)
+        return;
+    if (!nv2a_vk_present_possible())
+        fprintf(stderr, "[NV2A-VK] not used: no window output on this host\n");
+    else
         nv2a_vk_init();
 }
 
