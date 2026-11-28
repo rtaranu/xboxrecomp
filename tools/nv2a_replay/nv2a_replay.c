@@ -9,9 +9,10 @@
  *   walk       every command, no vertices (a batch back end takes each batch)
  *   transform  the same, and every vertex is transformed on the CPU
  *   draw       everything: the CPU rasteriser, into the replay's own memory
- *   vulkan     everything: the Vulkan rasteriser, copied back at each flip
- *              (built with XBOXRECOMP_NV2A_VK)
- * The time printed covers the commands, not the copying of saved memory.
+ *   vulkan     everything: the Vulkan rasteriser (built with XBOXRECOMP_NV2A_VK)
+ * The time printed covers the commands, not the copying of saved memory. Unless
+ * RECOMP_NV2A_VK_COPYBACK=always, a vulkan pass ends before the GPU does: the mean, over
+ * all but the first two, is the one to read.
  *
  * --bmp and --raw write the frame shown by the last flip; --expect compares it
  * with a --raw file and fails if a pixel differs.
@@ -40,6 +41,33 @@
 static uint8_t *s_mem;
 
 #if defined(_WIN32)
+/* The contiguous window is seen twice, as on the console (guest_guard.h), and
+ * a third time at no guest address. */
+#define WINDOW_BYTES 0x4000000u
+static void *s_window, *s_tiled, *s_spare;
+
+static void *reserve(uint8_t *at, SIZE_T bytes)
+{
+    return VirtualAlloc(at, bytes, MEM_RESERVE, PAGE_READWRITE);
+}
+
+static int map_views(HANDLE section)
+{
+    void *low, *middle, *high;
+
+    s_mem = (uint8_t *)reserve(NULL, (SIZE_T)0x100000000ull);
+    if (!s_mem || !section)
+        return 0;
+    VirtualFree(s_mem, 0, MEM_RELEASE);         /* nothing else runs yet */
+    low = reserve(s_mem, 0x80000000u);
+    s_window = MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, 0, s_mem + 0x80000000u);
+    middle = reserve(s_mem + 0x80000000u + WINDOW_BYTES, 0x70000000u - WINDOW_BYTES);
+    s_tiled = MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, 0, s_mem + 0xF0000000u);
+    high = reserve(s_mem + 0xF0000000u + WINDOW_BYTES, 0x10000000u - WINDOW_BYTES);
+    s_spare = MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    return low && s_window && middle && s_tiled && high && s_spare;
+}
+
 static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *e)
 {
     const EXCEPTION_RECORD *r = e->ExceptionRecord;
@@ -60,8 +88,9 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *e)
 static int memory_init(void)
 {
 #if defined(_WIN32)
-    s_mem = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)0x100000000ull, MEM_RESERVE,
-                                    PAGE_READWRITE);
+    if (!map_views(CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                      WINDOW_BYTES, NULL)))
+        return 0;
     AddVectoredExceptionHandler(1, commit_on_touch);
 #else
     s_mem = (uint8_t *)mmap(NULL, 0x100000000ull, PROT_READ | PROT_WRITE,
@@ -83,6 +112,20 @@ ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
 uint32_t g_xbox_stack_base, g_xbox_stack_size;
 uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
+int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
+                         void **spare, size_t *bytes)
+{
+#if defined(_WIN32)
+    *window = s_window;
+    *tiled = s_tiled;
+    *spare = s_spare;
+    *tiled_bytes = *bytes = WINDOW_BYTES;
+    return 1;
+#else
+    (void)window; (void)tiled; (void)tiled_bytes; (void)spare; (void)bytes;
+    return 0;
+#endif
+}
 /* Every DMA offset means what it meant when the frame was captured. */
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
 {
@@ -102,30 +145,27 @@ int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
     return 0;
 }
 int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 1; }
-void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
-void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
-void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch)
+void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch)
 {
     s_shown_va = va;
     s_shown_pitch = pitch;
-    s_flips++;
 }
+void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
+void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-void xbox_Nv2aFrameCounterFlip(void) {}
+void xbox_Nv2aFrameCounterFlip(void) { s_flips++; }
 int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
-uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
-/* The Vulkan window's: there is none. */
 int xbox_DisplayIsWide(void) { return 0; }
 void *xbox_FramebufferWindowHandle(void) { return NULL; }
 void xbox_FramebufferWindowSetExternal(int on) { (void)on; }
 void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
-void xbox_HostSleepNs(uint64_t ns) { (void)ns; }
+uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
 void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
 void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
 int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
@@ -249,6 +289,7 @@ static int load(const char *path)
     return 1;
 }
 
+void xbox_HostSleepNs(uint64_t ns) { (void)ns; }
 uint64_t xbox_HostNowNs(void)
 {
 #if defined(_WIN32)
@@ -341,6 +382,11 @@ static uint32_t shown_height(void)
     return h;
 }
 
+static const uint8_t *shown_row(uint32_t y)
+{
+    return s_mem + s_shown_va + (size_t)y * s_shown_pitch;
+}
+
 static int write_bmp(const char *path, uint32_t w, uint32_t h)
 {
     uint8_t head[54] = { 'B', 'M' };
@@ -360,7 +406,7 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h)
     fwrite(head, 1, sizeof head, f);
     for (y = h; y-- > 0; ) {
         for (x = 0; x < w; x++)
-            memcpy(line + 3 * x, s_mem + s_shown_va + (size_t)y * s_shown_pitch + 4 * x, 3);
+            memcpy(line + 3 * x, shown_row(y) + 4 * x, 3);
         fwrite(line, 1, row, f);
     }
     free(line);
@@ -372,7 +418,7 @@ int main(int argc, char **argv)
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
     int repeat = 1, i, status = 0;
     uint32_t words = 0, h;
-    double best = 0.0;
+    double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) mode = argv[++i];
@@ -411,8 +457,28 @@ int main(int argc, char **argv)
         printf("%s pass %d: %.2f ms\n", mode, i + 1, ms);
         if (i == 0 || ms < best)
             best = ms;
+        if (i > 1)
+            sum += ms;
     }
-    printf("%s: best %.2f ms, %u words, %u flips", mode, best, words, s_flips);
+#if defined(XBOXRECOMP_NV2A_VK)
+    if (!strcmp(mode, "vulkan")) {
+        double from = now_ms();
+
+        Nv2aVkStats st;
+
+        nv2a_vk_wait();
+        sum += now_ms() - from;
+        nv2a_vk_stats(&st);
+        printf("vulkan: a pass: %.1f waits, %.1f surfaces back, %.1f touches\n",
+               (double)st.flushes / repeat, (double)st.readbacks / repeat,
+               (double)st.touches / repeat);
+        nv2a_vk_store();                /* for shown_row() */
+    }
+#endif
+    printf("%s: best %.2f ms, ", mode, best);
+    if (repeat > 2)
+        printf("mean %.2f ms, ", sum / (repeat - 2));
+    printf("%u words, %u flips", words, s_flips);
     if (s_batches)
         printf(", %u batches, %u vertices", s_batches, s_vertices);
     printf("\n");
@@ -427,8 +493,11 @@ int main(int argc, char **argv)
         status = 1;
     if (raw) {
         FILE *f = fopen(raw, "wb");
-        if (!f || fwrite(s_mem + s_shown_va, s_shown_pitch, h, f) != h)
-            status = 1;
+        uint32_t y;
+
+        for (y = 0; y < h; y++)
+            if (!f || fwrite(shown_row(y), s_shown_pitch, 1, f) != 1)
+                status = 1;
         if (f)
             fclose(f);
     }
@@ -443,7 +512,8 @@ int main(int argc, char **argv)
         }
         fclose(f);
         for (k = 0; k + 4 <= n; k += 4)
-            bad += memcmp(want + k, s_mem + s_shown_va + k, 4) != 0;
+            bad += memcmp(want + k, shown_row((uint32_t)(k / s_shown_pitch))
+                          + k % s_shown_pitch, 4) != 0;
         printf("%zu pixels differ\n", bad);
         status |= bad != 0;
     }

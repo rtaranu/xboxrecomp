@@ -26,6 +26,17 @@ void nv2a_vk_cpu_vertices(int on);
  * Slow. For tests. */
 void nv2a_vk_textures_via_ram(int on);
 
+/* When what the GPU drew reaches guest memory, for the title's CPU to see.
+ * NEVER, the default: only where the toolkit itself needs it. For a title that
+ * reads its own pictures, ALWAYS: at each flip, which waits for the GPU; or TOUCH:
+ * when it looks (guest_guard.h; where pages cannot be guarded, ALWAYS). A title
+ * project may call this for its default before the executor starts;
+ * RECOMP_NV2A_VK_COPYBACK=always|touch|never wins. */
+typedef enum {
+    NV2A_VK_COPYBACK_ALWAYS = 0, NV2A_VK_COPYBACK_NEVER, NV2A_VK_COPYBACK_TOUCH
+} Nv2aVkCopyback;
+void nv2a_vk_copyback(Nv2aVkCopyback mode);
+
 /* How many pixels wide and high the GPU draws one of the title's, 1 to
  * NV2A_VK_SCALES, or NV2A_VK_SCALE_FIT: the fewest that fill the picture in the
  * window, once that has kept its size for a while (RECOMP_NV2A_VK_SCALE, a
@@ -107,6 +118,7 @@ typedef struct {
     unsigned specialized_due;   /* and those still to compile */
     unsigned long long vertex_bytes;    /* copied for those */
     unsigned flushes;           /* submit and wait for the GPU */
+    unsigned touches;           /* by the title's CPU, of guarded pages */
     unsigned reports;           /* visibility tests taken */
     unsigned early;             /* submissions before the flip, for their sake */
     unsigned readbacks;         /* surfaces copied to guest memory */

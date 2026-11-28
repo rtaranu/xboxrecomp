@@ -4,7 +4,8 @@
 
 > **Status: draws.** One title's menus and races draw on Vulkan, vertex
 > programs and renders to texture included. Pictures go to the window with
-> Vulkan; what is drawn is also copied back to guest memory at each flip. Step 4's
+> Vulkan. What is drawn stays on the card, or is copied back to guest memory at
+> each flip or when the title looks. Step 4's
 > [design](nv2a-vulkan-sync.md) is agreed and the rest follows it.
 
 The [pushbuffer executor](pushbuffer-executor.md) decodes what a title asks
@@ -275,6 +276,81 @@ the way through memory; and 12,000 random draws, clears, samples, flips and
 writes by the CPU over overlapping surfaces of 8-bit channels, the same as
 by way of guest memory, byte for byte.
 
+## Step 6b as built
+
+Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
+(6c):
+
+- **`RECOMP_NV2A_VK_COPYBACK=never`,** the default, or `nv2a_vk_copyback()` for a
+  title's own (the variable wins). `always` waits at each flip as before.
+- **Frames in flight** (`never` only): two, each with its command buffers, its
+  half of the upload buffer and its list of things to destroy.
+  `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1` or 3 to compare. The flip submits and goes
+  on, waiting only when the GPU is as many frames behind.
+- **The picture** is not copied to the host: the flip records a copy on the
+  card for [the window](#the-window). The executor asks through
+  `nv2a_backend_set_present()`; a back end without it presents as before.
+- **What reads guest memory itself gets it, with a wait:** textures the card
+  cannot make, palettes, vertex arrays in a drawn surface, batches the CPU
+  rasteriser draws, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
+  ask: what it saves of drawn surfaces is stale with `never` and zero with
+  `touch`, so `always` is the default while it is set.
+- **What the title's CPU writes** is found by comparing with stale memory, so
+  a write of what was there already does not show. Three rules narrow it: a
+  surface it rewrote more than half of is its, whole; so is a surface it wrote
+  to and then uses as something else; and freeing contiguous memory
+  (`RECOMP_HEAP_RECLAIM`) forgets the surfaces in it.
+
+`tests/nv2a_vk`: twenty flips without a wait; CPU pixels over a
+picture, and a whole one; a picture sampled in the next frame; a texture loaded
+over an old surface; freed memory; vertices out of a drawn surface; and 7,200
+random operations ending in the same memory as with `always`.
+
+## Step 6c as built
+
+Section 4 of the [design](nv2a-vulkan-sync.md): `RECOMP_NV2A_VK_COPYBACK=touch`
+hands the title's CPU what the GPU drew when it looks. Flips are 6b's. Not the
+default: no title that reads its own pictures has been played with it.
+
+- **`src/kernel/guest_guard.[ch]`** is the protection, for any renderer: both
+  views of the contiguous window guarded, a third that is not, one owner thread
+  that decides, and the others' requests to it. The rasteriser reads and writes
+  guest memory through the third view.
+- **Who answers.** The executor's thread, at every word of the pushbuffer it
+  walks, each pass of its loop, and while it waits for a title's trap handler.
+  The other things it waits for are the GPU and a thread, which touch no
+  guarded page. When that thread itself touches a guarded page (a batch the
+  executor draws, a dump) it copies back inside the fault.
+- **Nobody answers for two seconds:** everything is opened, said on stderr, and
+  the title goes on with old pixels. What it wrote meanwhile is found by
+  comparing once the owner is back.
+- **`guest_guard_access()`** goes before a guest pointer is given to Windows:
+  `NtReadFile`, `NtWriteFile`, the memory kept over a quick reboot,
+  `MmSetAddressProtect`, `MmQueryAddressProtect` and the video overlay's check.
+  A title's own read-only pages become writable once a surface was on them.
+- **A guarded surface is not compared:** until a write opens it, guest memory
+  is what it was. Nor is a clear of it written to guest memory. Both are less
+  work than `never` does.
+- **A surface outside the window** is copied back at each flip, said once.
+- **The list** of the design is printed as it grows, with
+  `RECOMP_NV2A_VK_STATS=1`: the first time each place in the program touches
+  each surface, in it or beside it on the page, with the function's name where
+  the title's crash reporter has loaded symbols. The line each second counts
+  touches.
+
+Windows only, as designed: elsewhere `touch` says so and is `always`.
+
+`tests/nv2a_vk`: every other test again with `touch`; a read and a write through
+each view, in a frame and after it; writes of what stale memory held; three
+surfaces and something else on one page; freed memory; a surface outside the
+window; vertices out of a drawn surface; another thread reading, and writing, in
+the middle of frames; a file written from and read into a drawn surface, refused
+by Windows without `guest_guard_access` and not with it; an owner that does not
+answer; and 12,000 random operations with the CPU reading and writing at any
+time, which sees and leaves the same bytes as with a flip and a copy back after
+each. Not tested: a file through `NtReadFile` in a title, a trap handler that
+looks, and a batch the CPU rasteriser draws.
+
 ## Step 7 as built
 
 Visibility tests only, section 5 of the [design](nv2a-vulkan-sync.md). Showing
@@ -472,11 +548,13 @@ Windows. A host or a card that cannot leaves the CPU rasteriser to draw; the
 tools and the tests draw without a window.
 
 - **The flip** records a copy of the surface into one of six images on the card.
-  A picture no surface holds is uploaded from guest memory. The flip still copies
+  A picture no surface holds is uploaded from guest memory. With `never` and
+  `touch` the flip goes on ([6b](#step-6b-as-built)); with `always` it copies
   everything drawn back to guest memory and waits for the GPU.
 - **To the executor** the flip says the window has the picture
-  (`nv2a_backend_set_present`, nonzero). Without a Vulkan window (tools, tests,
-  one closed) it says 0, and the toolkit's window takes guest memory's.
+  (`nv2a_backend_set_present`, nonzero), and guest memory may lack it. With
+  `always` and no Vulkan window (tools, tests, one closed) it says 0, and the
+  toolkit's window takes guest memory's.
 - **A thread** waits for the vblank the flip will be held until (`Nv2aPresent`'s
   `due`), then copies the image into the window's swap chain, in its aspect ratio
   and centred, and presents it. Flips are not evenly spaced, as the executor
@@ -625,7 +703,47 @@ by more than 1: those come from the formats, the others from sampling 5:6:5 as
 it is instead of expanded to bytes.
 
 Live, as above: 59 fps, which is the pacing (60), where step 5 had 43 to 45.
-For a few seconds in one place it was 30, not looked into.
+For a few seconds in one place it was 30, not looked into; with 6b's `never`
+that was not seen again.
+
+With 6b, the same capture, 100 passes, the mean (a pass no longer ends with the
+GPU's work):
+
+| | ms a frame |
+|---|---|
+| `always` | 12.7 |
+| `never`, 1 frame in flight | 11.3 |
+| `never`, 2 | 8.1 |
+| `never`, 3 | 8.1 |
+
+The picture is the same, pixel for pixel. With two frames the GPU is never
+waited for: the CPU's 8 ms are the limit, the GPU's clock says 2.8.
+
+Live, as above, `never`: 59 fps paced, and about 120 without pacing
+(`RECOMP_FLIP_PACING=0`), where the Direct3D-level renderer ran at 123 to 137
+at a race start. Not the same second of the race: the two were not driven alike.
+
+With 6c, the same capture, four runs of 100 passes of each mode in turn (the
+replay's memory is mapped twice since, so that pages can be guarded):
+
+| | ms a frame, mean | Copied back, a frame |
+|---|---|---|
+| `always` | 11.6 to 11.9 | 13 |
+| `never` | 7.4 to 7.8 | 0 |
+| `touch` | 7.2 to 7.4, one run 8.1 | 0.5 |
+
+The half a surface is the replay itself, which puts a surface's bytes into
+memory at the start of each pass. The picture is the same, pixel for pixel.
+
+Live, `touch`: in three scripted runs, some eight minutes with the menus and a
+race start among them, the title touched none of its pictures. (Frame dumps find
+the way through the menus, and what a dump has copied back may be read unseen.)
+In the race, without dumps, nothing was copied back or waited for. 59 fps paced. Without pacing 118, within half a frame, for half a
+minute: that flat it is some other limit, not this renderer's speed, and so may
+the 120 above be.
+
+Played by hand, `touch`, about seven minutes: no touch, nothing copied back, no
+wait but for the flip's, 60 fps paced with less only where it loads.
 
 With step 7, a little over two minutes of racing in a window: up to one report a
 frame, when the sun is in view, and the sun's visible fraction, 0 in every frame
