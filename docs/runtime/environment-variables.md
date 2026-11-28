@@ -119,6 +119,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_FB_DUMP_FLIPS` | off | `1` dumps every flip; any other value names a file whose existence turns dumping on. | `nv2a_pb_exec.c` |
 | `RECOMP_NV2A_VK=1` | off | Draws on Vulkan instead of the CPU rasteriser, in a build with `XBOXRECOMP_NV2A_VK` ([design](../technical/nv2a-vulkan.md)). Needs `RECOMP_PB_EXEC=1`. Windows. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_STATS=1` | off | With the above: what a frame took, every 60 flips. Times every draw, which costs about 0.2 ms a frame of 1,300. | `nv2a_vk.c` |
+| `RECOMP_NV2A_VK_COPYBACK=always\|touch\|never` | never | With the above: when what the GPU drew reaches guest memory, for a title whose CPU reads its own pictures. `always`: at each flip. `touch`: when the title's CPU looks (page protection; elsewhere than Windows it is `always`). `never`: only where the toolkit needs it. With `RECOMP_FRAME_CAPTURE` set, the default is `always`. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_SCALE=1-4\|fit` | 1 | With the above: the GPU draws pictures so many times as wide and high; `fit`, as many as fill the window, up to 4. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_AA=off\|msaa2\|msaa4\|msaa8\|ssaa2\|ssaa4\|ssaa8` | off | With the above: samples of a pixel, where the title draws with a depth buffer as large as a picture ([which](../technical/nv2a-vulkan.md#step-8-so-far)); with `ssaa` each of them is shaded. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_ALPHA_TEST_AA=pixel\|soft\|sharp\|sample` | sharp | With the above: an alpha test without blending, as cut-out leaves and fences have. `pixel`: one for a pixel, as on the console. `soft`: alpha says how many samples are covered. `sharp`: the edge is a pixel wide. `sample`: one for each sample. With `ssaa` too. | `nv2a_vk.c` |
@@ -127,6 +128,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_ASPECT=auto\|4:3\|16:9\|stretch` | auto | With the above: the picture's aspect ratio in the window. `auto`: 16:9 when the title sets a widescreen display mode, else 4:3. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere. | `nv2a_vk_pipeline_cache.c` |
 | `RECOMP_NV2A_VK_PRESENT_DUMP=<prefix>` | off | With the above: every 120th picture, as the window gets it, to `<prefix>NNNN.bmp`. | `nv2a_vk_present.c` |
+| `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1-3` | 2 | With `touch` or `never`: frames recorded while the GPU works on earlier ones. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
 | `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
 | `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames per capture. | `nv2a_capture.c` |

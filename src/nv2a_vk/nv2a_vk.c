@@ -5,14 +5,16 @@
  *
  * A surface drawn on the GPU is sampled on the GPU, whichever way its memory
  * is looked at, as far as texture_drawn() knows the way. For the rest it is
- * copied back to guest memory, before what cannot be done on the card and at
- * each flip. Each copy back waits for the GPU
- * (docs/technical/nv2a-vulkan-sync.md). The window is Vulkan's
- * (nv2a_vk_present.h).
+ * copied back to guest memory, before what cannot be done on the card. Each
+ * copy back waits for the GPU (docs/technical/nv2a-vulkan-sync.md). The window
+ * is Vulkan's (nv2a_vk_present.h).
  *
  * Commands are recorded into one pair of command buffers, uploads of textures
  * in the first and everything in the title's order in the second. flush()
- * submits both and waits; a flip does so, and copies everything drawn back.
+ * submits both and waits. A flip does so only with
+ * RECOMP_NV2A_VK_COPYBACK=always. Otherwise frame_end() submits them and goes on
+ * with the next frame's. With touch the pages of drawn surfaces are
+ * guarded, and the title's CPU gets the pixels when it looks (touched()).
  */
 #include <math.h>
 #include <stddef.h>
@@ -22,6 +24,7 @@
 #include <string.h>
 
 #include "kernel.h"
+#include "guest_guard.h"
 #include "xbox_memory_layout.h"
 #include "nv2a_backend_batch.h"
 #include "platform/host_time.h"
@@ -93,6 +96,9 @@ typedef struct Surface {
     int      dirty;             /* and they are newer than guest memory's */
     uint32_t va, pitch, color, cls, swizzled, bpp, w, h;
     uint32_t bytes;             /* of guest memory, from va */
+    GuestGuard guard;           /* of its pages, with TOUCH */
+    int      seen;              /* guest memory cannot have changed since it was
+                                 * compared: the guard would have said so */
     uint8_t *shadow;            /* guest memory at the last copy either way */
     Image    img;
     VkImageLayout layout;
@@ -233,6 +239,9 @@ static struct {
     uint32_t samples;                   /* of a pixel, in what is drawn in depth */
     int many;                           /* the batch is drawn with them */
     int bound_many;                     /* and what rendering is open on is so */
+    Nv2aVkCopyback copyback;            /* as asked for */
+    Nv2aVkCopyback mode;                /* as it is done */
+    uint8_t *window;                    /* the window's unguarded view, or NULL */
     int busy;                           /* in a call from the executor */
     uint32_t drawn_lo, drawn_hi;        /* every surface is within */
 
@@ -247,7 +256,7 @@ static struct {
     GpuDraw  last_draw;
     uint32_t last_index;
     int      last_valid;
-} g = { .scale = 1, .samples = 1 };
+} g = { .scale = 1, .samples = 1, .copyback = NV2A_VK_COPYBACK_NEVER };
 static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
@@ -288,6 +297,8 @@ static double draw_ms(void) { return s_draw_clock ? now_ms() : 0.0; }
 
 static uint8_t *guest(uint32_t va)
 {
+    if (g.window && va - XBOX_CONTIG_BASE < XBOX_CONTIG_SIZE)
+        return g.window + (va - XBOX_CONTIG_BASE);
     return (uint8_t *)xbox_GetMemoryOffset() + va;
 }
 
@@ -886,6 +897,19 @@ static void frame_use(uint32_t n)
     stream_start();
 }
 
+/* The frame is all recorded: on to the next, once the GPU is done with what
+ * that one held before. */
+static void frame_end(void)
+{
+    double from = now_ms();
+
+    if (g.recording || g.f->open)
+        submit_frame();
+    frame_use((uint32_t)(g.f - g.frames + 1) % g.frame_count);
+    frame_wait(g.f);
+    s_stats.frame_wait_ms += now_ms() - from;
+}
+
 /* Room in the mapped buffer the GPU reads from. Flushes when it is full, so a
  * caller that needs several pieces takes them together. */
 static uint8_t *stream(VkDeviceSize bytes, VkDeviceSize align, VkDeviceSize *at)
@@ -1102,10 +1126,62 @@ static int overlaps(const Surface *s, uint32_t va, uint64_t bytes)
     return s->used && s->va < va + bytes && (uint64_t)s->va + s->bytes > va;
 }
 
-/* It is being drawn into: newer than guest memory. */
+/* Guarded with TOUCH. Elsewhere than in the window, a surface is copied back at
+ * each flip. */
+static int tracked(const Surface *s)
+{
+    uint32_t at = s->va - XBOX_CONTIG_BASE;
+
+    return g.mode == NV2A_VK_COPYBACK_TOUCH && at < XBOX_CONTIG_SIZE
+        && s->bytes <= XBOX_CONTIG_SIZE - at;
+}
+
+/* A page has the strictest guard of the surfaces on it. */
+static void pages_guard(uint32_t va, uint32_t bytes)
+{
+    uint32_t page = va & ~0xFFFu, end = (va + bytes + 0xFFFu) & ~0xFFFu, from, i;
+    GuestGuard run = GUEST_OPEN, now;
+
+    for (from = page; page < end; page += 0x1000u) {
+        now = GUEST_OPEN;
+        for (i = 0; i < MAX_SURFACES; i++)
+            if (s_surfaces[i].guard > now && overlaps(&s_surfaces[i], page, 0x1000u))
+                now = s_surfaces[i].guard;
+        if (now != run && page > from) {
+            guest_guard_set(from, page - from, run);
+            from = page;
+        }
+        run = now;
+    }
+    guest_guard_set(from, end - from, run);
+}
+
+static void surface_guard(Surface *s, GuestGuard to)
+{
+    if (s->guard == to)
+        return;
+    s->guard = to;
+    if (to == GUEST_OPEN)
+        s->seen = 0;
+    pages_guard(s->va, s->bytes);
+}
+
+/* Before its guest memory is compared, so that nothing is missed. */
+static void surface_watch(Surface *s)
+{
+    GuestGuard want = s->dirty ? GUEST_CLOSED : GUEST_READ_ONLY;
+
+    if (tracked(s) && s->guard < want)
+        surface_guard(s, want);
+}
+
+/* It is being drawn into: newer than guest memory, which closes. */
 static void surface_drawn(Surface *s)
 {
-    s->dirty = 1;
+    if (!s->dirty) {
+        s->dirty = 1;
+        surface_watch(s);
+    }
 }
 
 /* And has been. */
@@ -1118,7 +1194,13 @@ static void surface_changed(Surface *s)
 /* Guest memory is as it was at the last copy either way. */
 static int unchanged(Surface *s)
 {
-    return memcmp(guest(s->va), s->shadow, s->bytes) == 0;
+    if (s->guard != GUEST_OPEN && s->seen)
+        return 1;
+    surface_watch(s);
+    if (memcmp(guest(s->va), s->shadow, s->bytes) != 0)
+        return 0;
+    s->seen = s->guard != GUEST_OPEN;
+    return 1;
 }
 
 /* Guest memory changed: look again at what else is over it. */
@@ -1135,6 +1217,7 @@ static void memory_changed(uint32_t va, uint32_t bytes, const Surface *except)
     for (i = 0; i < MAX_SURFACES; i++)
         if (&s_surfaces[i] != except && overlaps(&s_surfaces[i], va, bytes)) {
             s_surfaces[i].checked = 0;
+            s_surfaces[i].seen = 0;
         }
 }
 
@@ -1290,8 +1373,21 @@ static void surface_upload(Surface *s)
     surface_put(s, 1, &c);
     s->dirty = 0;
     s->valid = 1;
+    s->seen = s->guard != GUEST_OPEN;
     s->version++;
     s_stats.surface_uploads++;
+}
+
+/* The title rewrote more than half of it. Pixels it happened to write as they
+ * were in stale guest memory do not show as written, so all are taken as its. */
+static int mostly_rewritten(const Surface *s)
+{
+    const uint8_t *mem = guest(s->va);
+    uint32_t i, n = 0;
+
+    for (i = 0; i + s->bpp <= s->bytes; i += s->bpp)
+        n += memcmp(mem + i, s->shadow + i, s->bpp) != 0;
+    return n > s->bytes / s->bpp / 2;
 }
 
 /* The pixels the title wrote since the last copy, over the card's. */
@@ -1348,6 +1444,7 @@ static void surface_patch(Surface *s)
             r->imageExtent.height = r->imageExtent.depth = 1;
         }
     }
+    s->seen = s->guard != GUEST_OPEN;
     if (!n)
         return;                         /* between the rows of a wider pitch */
     surface_put(s, n, c);
@@ -1361,7 +1458,8 @@ static void surface_store(Surface *s, const uint8_t *px)
 {
     uint8_t *mem = guest(s->va);
     uint32_t offs[4096], x, y, kept = 0, n;
-    int untouched = memcmp(mem, s->shadow, s->bytes) == 0;
+    int untouched = (s->guard != GUEST_OPEN && s->seen)
+                 || memcmp(mem, s->shadow, s->bytes) == 0;
     Zeta *ours[MAX_ZETAS];
     uint32_t mine = 0;
 
@@ -1392,6 +1490,8 @@ static void surface_store(Surface *s, const uint8_t *px)
     s->dirty = 0;
     while (mine-- > 0)
         ours[mine]->memory = zeta_memory(ours[mine]);
+    if (s->guard == GUEST_CLOSED)
+        surface_guard(s, GUEST_READ_ONLY);      /* a read needs no more */
     memory_changed(s->va, s->bytes, kept ? NULL : s);
 }
 
@@ -1512,6 +1612,7 @@ static void surface_drop(Surface *s)
     free(s->shadow);
     if (g.surf == s)
         g.surf = NULL;
+    surface_guard(s, GUEST_OPEN);
     memset(s, 0, sizeof *s);
 }
 
@@ -1780,6 +1881,7 @@ static int rearrange(Surface *to, Surface *from)
     memcpy(to->shadow, from->shadow, to->bytes);
     to->valid = 1;
     to->dirty = 0;
+    to->seen = to->guard != GUEST_OPEN && from->seen;
     to->checked = from->checked;
     to->version++;
     to->copy_of = from->serial;
@@ -1794,10 +1896,31 @@ static void surface_refresh(Surface *s)
     s->checked = g.frame;
     if (unchanged(s))
         return;
-    if (s->dirty)
+    if (s->dirty && !(g.mode == NV2A_VK_COPYBACK_NEVER && mostly_rewritten(s)))
         surface_patch(s);
     else
         surface_upload(s);
+}
+
+/* With guest memory stale for long, a range the title wrote to and then uses as
+ * something else than the surface that was there is the title's, whole. */
+static void title_owns(uint32_t va, uint64_t bytes, const Surface *except)
+{
+    uint32_t i;
+
+    if (g.mode != NV2A_VK_COPYBACK_NEVER)
+        return;
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *s = &s_surfaces[i];
+        uint64_t from, to;
+
+        if (s == except || s == g.surf || !s->dirty || !overlaps(s, va, bytes))
+            continue;
+        from = va > s->va ? va : s->va;
+        to = va + bytes < (uint64_t)s->va + s->bytes ? va + bytes : (uint64_t)s->va + s->bytes;
+        if (memcmp(guest((uint32_t)from), s->shadow + (from - s->va), (size_t)(to - from)) != 0)
+            s->dirty = s->valid = 0;
+    }
 }
 
 /* Before the CPU reads what is neither a surface nor a texture. */
@@ -1807,6 +1930,33 @@ static void memory_read(uint32_t va, uint64_t bytes)
         s_stats.mid_frame += store_range(va, bytes, NULL);
 }
 
+/* [va, va + bytes) as the title's CPU, or the executor, may use it: what was
+ * drawn on its pages is copied back, and the pages allow it. */
+static void pages_open(uint32_t va, uint64_t bytes, int write)
+{
+    uint64_t lo = va & ~0xFFFu, end = (va + bytes + 0xFFFu) & ~0xFFFull;
+    GuestGuard most = write ? GUEST_OPEN : GUEST_READ_ONLY;
+    uint32_t i;
+
+    s_stats.mid_frame += store_range((uint32_t)lo, end - lo, NULL);
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *s = &s_surfaces[i];
+
+        if (s->guard <= most || !overlaps(s, (uint32_t)lo, end - lo))
+            continue;
+        surface_guard(s, most);
+    }
+}
+
+/* Before the executor reads guest memory itself. */
+static void memory_open(uint32_t va, uint64_t bytes)
+{
+    if (g.mode != NV2A_VK_COPYBACK_TOUCH)
+        memory_read(va, bytes);
+    else if (va < g.drawn_hi + 0x1000u && va + bytes + 0x1000u > g.drawn_lo)
+        pages_open(va, bytes, 0);
+}
+
 /* Its newest pixels on the card, wherever they are now. `draw`: it is about to
  * be drawn into, so a newer one over the same memory hands over. */
 static void surface_current(Surface *s, int draw)
@@ -1814,6 +1964,10 @@ static void surface_current(Surface *s, int draw)
     uint32_t i;
 
     s->last_use = g.frame;
+    if (draw && tracked(s))             /* its memory is about to be stale */
+        surface_guard(s, GUEST_CLOSED);
+    else
+        surface_watch(s);
     for (i = 0; i < MAX_SURFACES; i++) {
         Surface *k = &s_surfaces[i];
 
@@ -1826,14 +1980,16 @@ static void surface_current(Surface *s, int draw)
                 if (draw) {
                     s->dirty = 1;
                     k->dirty = k->valid = 0;
+                    surface_guard(k, GUEST_OPEN);       /* s has its pages */
                 }
                 return;                 /* it was all of it */
             }
         }
+        title_owns(s->va, s->bytes, s);
         s_stats.mid_frame += store_range(s->va, s->bytes, s);
         break;
     }
-    if (s->valid && !draw && s->checked == g.frame)
+    if (s->valid && !draw && s->checked == g.frame && (s->seen || !tracked(s)))
         return;
     if (!s->valid || (!s->dirty && !unchanged(s)))
         for (i = 0; i < MAX_SURFACES; i++) {    /* from a clean one, if there is */
@@ -1913,7 +2069,7 @@ static Surface *surface_for(const Nv2aTarget *t)
         else
             low = k;
     }
-    if (s && s == g.surf) {
+    if (s && s == g.surf && (s->guard == GUEST_CLOSED || !tracked(s))) {
         s->color = color;
         return s;                       /* still the one being drawn into */
     }
@@ -2824,6 +2980,7 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
     if (texture_depth(&key, b->t.color, out) || texture_drawn(&key, b->t.color, out))
         return 1;
     /* Drawn on the GPU, not in memory yet and nothing the card can copy. */
+    title_owns(key.offset, key.info.guest_bytes, NULL);
     if (key.palette)
         memory_read(key.palette, 1024);
     stored = store_range(key.offset, key.info.guest_bytes, NULL);
@@ -3910,8 +4067,20 @@ static void arrays_read(const Nv2aRawBatch *b)
     }
     for (i = 0; i < 16; i++)
         if (b->attrs[i].size)
-            memory_read(b->attrs[i].offset + lo * b->attrs[i].stride,
+            memory_open(b->attrs[i].offset + lo * b->attrs[i].stride,
                         (uint64_t)(hi - lo) * b->attrs[i].stride + 16);
+}
+
+/* Where the arrays are read from, as guest address 0: the window's unguarded
+ * view if they are all in the window. */
+static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
+{
+    uint32_t i;
+
+    for (i = 0; i < v->ranges; i++)
+        if (!g.window || v->range[i].from - XBOX_CONTIG_BASE >= XBOX_CONTIG_SIZE)
+            return (const uint8_t *)xbox_GetMemoryOffset();
+    return g.window - XBOX_CONTIG_BASE;
 }
 
 /* How the batch's vertices get transformed: 1 on the GPU, 0 on the CPU, -1 not
@@ -3937,9 +4106,15 @@ static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
         for (i = 0; i < v->ranges; i++)
             if (!guest_span_ok(v->range[i].from, v->range[i].bytes))
                 return 0;
-    if (!b->inline_data)
+    if (!b->inline_data) {
+        int guarded = vertices_memory(v) == (const uint8_t *)xbox_GetMemoryOffset();
+
         for (i = 0; i < v->ranges; i++)
-            memory_read(v->range[i].from, v->range[i].bytes);
+            if (guarded)
+                memory_open(v->range[i].from, v->range[i].bytes);
+            else
+                memory_read(v->range[i].from, v->range[i].bytes);
+    }
     return 1;
 }
 
@@ -4045,7 +4220,7 @@ static uint32_t stream_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *v)
             v->header[8 + 4 * i] += data;
     memcpy(map, v->header, sizeof v->header);
     nv2a_vk_vertices_copy(v, b, b->inline_data ? (const uint8_t *)b->inline_data
-                                               : (const uint8_t *)xbox_GetMemoryOffset(),
+                                               : vertices_memory(v),
                           map + sizeof v->header);
     s_stats.vertex_bytes += v->bytes;
     return (uint32_t)(at / 4);
@@ -4408,7 +4583,11 @@ static int finite_pos(const Nv2aVshOutput *v)
 /* The CPU rasteriser draws it, from guest memory and into it. */
 static int refused(void)
 {
+    uint32_t i;
+
     store_range(0, 0x100000000ull, NULL);
+    for (i = 0; i < MAX_SURFACES; i++)          /* its threads write there */
+        surface_guard(&s_surfaces[i], GUEST_OPEN);
     s_stats.refused++;
     return 0;
 }
@@ -4661,7 +4840,10 @@ static int clear(const Nv2aTarget *t, const Nv2aRenderState *rs, const Nv2aRawCl
         vkCmdClearAttachments(g.cmd, n, at, 1, &larger);
     }
     if (color == 0xF0) {
-        surface_fill_guest(g.surf, &cr.rect, v);
+        if (tracked(g.surf))
+            surface_drawn(g.surf);      /* the title writes over it once it has it */
+        else
+            surface_fill_guest(g.surf, &cr.rect, v);
         surface_changed(g.surf);
     } else if (color) {
         /* Some channels only: a rectangle drawn with the others masked. */
@@ -4720,7 +4902,7 @@ static void report(void)
             " %.0f vertices (%.0f KB),"
             " %.1f flushes, %.1f surfaces"
             " back (%.1f mid-frame), %.1f up, %.1f sampled (%.1f copies, %.1f rearranged),"
-            " %.1f textures (%.0f KB, %.0f KB hashed),"
+            " %.1f textures (%.0f KB, %.0f KB hashed), %.1f touched,"
             " %.1f reports (%.1f early);"
             " ms: transform %.2f, vertex copy %.2f, textures %.2f, gpu wait %.2f"
             " (%.2f for an earlier frame), copying back %.2f; gpu %.2f\n",
@@ -4736,6 +4918,7 @@ static void report(void)
             (s_stats.texture_uploads - was.texture_uploads) / n,
             (double)(s_stats.texture_bytes - was.texture_bytes) / n / 1024.0,
             (double)(s_stats.hashed_bytes - was.hashed_bytes) / n / 1024.0,
+            (s_stats.touches - was.touches) / n,
             (s_stats.reports - was.reports) / n, (s_stats.early - was.early) / n,
             (s_stats.transform_ms - was.transform_ms) / n,
             (s_stats.vertex_ms - was.vertex_ms) / n,
@@ -4828,21 +5011,40 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     return picture;
 }
 
-/* A flip: everything drawn goes to guest memory, which waits for the GPU, and
- * the picture to the window for the vblank the flip is held until. Nonzero:
- * the window has it. */
+/* A flip to the window: for the vblank the flip is held until. Nonzero: the
+ * window has it, or no one; guest memory may lack it. 0: guest memory has it,
+ * for the toolkit's window. */
 static int present_picture(const Nv2aPresent *p)
 {
     uint32_t scale = 1;
     int picture = picture_copy(p->va, p->pitch, p->aa_sy, &scale);
 
-    store_range(0, 0x100000000ull, NULL);
-    flush();
+    if (g.mode == NV2A_VK_COPYBACK_ALWAYS) {
+        store_range(0, 0x100000000ull, NULL);
+        flush();
+    } else {
+        if (g.recording)
+            submit_frame();
+        frame_end();
+    }
     if (picture >= 0 && g.lost)
         nv2a_vk_present_drop(picture);
     else if (picture >= 0)
         nv2a_vk_present_show(picture, g.submits, 480 * p->aa_sy * scale, p->has_due, p->due);
-    return nv2a_vk_present_on();
+    return g.mode != NV2A_VK_COPYBACK_ALWAYS || nv2a_vk_present_on();
+}
+
+/* What was drawn where no page can be guarded. */
+static void store_untracked(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < MAX_SURFACES; i++)
+        if (s_surfaces[i].dirty && !tracked(&s_surfaces[i])) {
+            say_once(10, "a surface outside the contiguous window is copied back at each"
+                     " flip", s_surfaces[i].va);
+            store_range(s_surfaces[i].va, s_surfaces[i].bytes, NULL);
+        }
 }
 
 /* Everything drawn is put into memory and drawn anew at another size, or with
@@ -5000,6 +5202,8 @@ static int present(const Nv2aPresent *p)
     int shown;
 
     freed_surfaces();
+    if (g.mode == NV2A_VK_COPYBACK_TOUCH)
+        store_untracked();
     shown = present_picture(p);
     g.surf = NULL;                      /* look at guest memory again */
     g.frame++;
@@ -5012,15 +5216,109 @@ static int present(const Nv2aPresent *p)
     return shown;
 }
 
+/* ---- the title looks (RECOMP_NV2A_VK_COPYBACK=touch) -------------------- */
+
+/* Who touched which surface, said once each with RECOMP_NV2A_VK_STATS. */
+static void touch_list(const GuestTouch *t)
+{
+    static struct { uintptr_t code; uint32_t va, w, h; int write; } seen[256];
+    static uint32_t n;
+    const char *e = getenv("RECOMP_NV2A_VK_STATS");
+    const Surface *s = NULL;
+    char name[128];
+    uint32_t i;
+
+    if (!e || strcmp(e, "0") == 0)
+        return;
+    for (i = 0; i < MAX_SURFACES; i++)          /* the one it is in, or beside */
+        if (s_surfaces[i].guard != GUEST_OPEN
+            && overlaps(&s_surfaces[i], t->va & ~0xFFFu, t->bytes + 0x1000u)
+            && (!s || overlaps(&s_surfaces[i], t->va, t->bytes)))
+            s = &s_surfaces[i];
+    if (!s)
+        return;
+    for (i = 0; i < n; i++)
+        if (seen[i].code == t->code && seen[i].va == s->va && seen[i].w == s->w
+            && seen[i].h == s->h && seen[i].write == t->write)
+            return;
+    if (n == sizeof seen / sizeof seen[0])
+        return;
+    seen[n].code = t->code;
+    seen[n].va = s->va;
+    seen[n].w = s->w;
+    seen[n].h = s->h;
+    seen[n++].write = t->write;
+    guest_guard_name(t->code, name, sizeof name);
+    fprintf(stderr, "[NV2A-VK] the title %s 0x%08X, %s the surface 0x%08X (%ux%u, %u bytes a"
+            " pixel%s): %s\n", t->write ? "writes" : "reads", t->va,
+            overlaps(s, t->va, t->bytes) ? "in" : "beside", s->va, s->w, s->h, s->bpp,
+            s->dirty ? "" : ", not drawn since", name);
+}
+
+static void touched(const GuestTouch *t)
+{
+    freed_surfaces();
+    touch_list(t);
+    s_stats.touches++;
+    if (t->bytes == XBOX_CONTIG_SIZE) {         /* opened unasked: nothing is known */
+        uint32_t i;
+        for (i = 0; i < MAX_SURFACES; i++)
+            s_surfaces[i].seen = 0;
+    }
+    pages_open(t->va, t->bytes, t->write);
+}
+
+static int vk_touched(const GuestTouch *t);
+
+/* The mode as asked for: what is guarded, and what is known of it. */
+static void mode_settle(void)
+{
+    uint32_t i;
+
+    if (g.copyback == NV2A_VK_COPYBACK_TOUCH && !g.window) {
+        g.window = guest_guard_start(vk_touched);
+        if (!g.window) {
+            fprintf(stderr, "[NV2A-VK] pages cannot be guarded here: copy-back always\n");
+            g.copyback = NV2A_VK_COPYBACK_ALWAYS;
+        }
+    }
+    g.mode = g.copyback;
+    for (i = 0; i < MAX_SURFACES; i++)
+        if (g.mode != NV2A_VK_COPYBACK_TOUCH)
+            surface_guard(&s_surfaces[i], GUEST_OPEN);
+        else if (s_surfaces[i].dirty)
+            surface_watch(&s_surfaces[i]);
+}
+
 /* From the executor: in, and out. */
 static void enter(void)
 {
+    guest_guard_own();
     g.busy = 1;
+    if (g.mode != g.copyback)
+        mode_settle();
 }
 
 static void leave(void)
 {
     g.busy = 0;
+}
+
+static int vk_touched(const GuestTouch *t)
+{
+    if (g.busy) {
+        /* Our own code, in spite of guest(), or the executor for us: no place
+         * to copy back. The pages are opened, and looked at again. */
+        uint32_t i;
+        for (i = 0; i < MAX_SURFACES; i++)
+            if (overlaps(&s_surfaces[i], t->va & ~0xFFFu, 0x1000u))
+                surface_guard(&s_surfaces[i], GUEST_OPEN);
+        return 0;
+    }
+    enter();
+    touched(t);
+    leave();
+    return 1;
 }
 
 static int vk_draw(const Nv2aRawBatch *b)
@@ -5055,8 +5353,13 @@ static int blit(const Nv2aBlit *b)
 
     if (!b->h || !b->row || !guest_span_ok(b->src, sbytes) || !guest_writable(b->dst, dbytes))
         return 0;
-    s_stats.mid_frame += store_range(b->src, sbytes, NULL);
-    s_stats.mid_frame += store_range(b->dst, dbytes, NULL);
+    if (g.mode == NV2A_VK_COPYBACK_TOUCH) {
+        pages_open(b->src, sbytes, 0);
+        pages_open(b->dst, dbytes, 1);
+    } else {
+        s_stats.mid_frame += store_range(b->src, sbytes, NULL);
+        s_stats.mid_frame += store_range(b->dst, dbytes, NULL);
+    }
     s = guest(b->src);
     d = guest(b->dst);
     if (d > s)                          /* overlapping: each row read before written */
@@ -5127,7 +5430,7 @@ static int vk_present(const Nv2aPresent *p)
     enter();
     shown = present(p);
     leave();
-    return shown;                       /* 0: guest memory has it, for the window */
+    return shown;
 }
 
 void nv2a_vk_store(void)
@@ -5642,6 +5945,17 @@ int nv2a_vk_init(void)
     e = getenv("RECOMP_NV2A_VK_SHADER_COMPILE");
     if (e)
         shader_compile_named(e);
+    e = getenv("RECOMP_NV2A_VK_COPYBACK");
+    if (e && strcmp(e, "never") == 0)
+        g.copyback = NV2A_VK_COPYBACK_NEVER;
+    else if (e && strcmp(e, "always") == 0)
+        g.copyback = NV2A_VK_COPYBACK_ALWAYS;
+    else if (e && strcmp(e, "touch") == 0)
+        g.copyback = NV2A_VK_COPYBACK_TOUCH;
+    else if (e)
+        fprintf(stderr, "[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
+    else if (getenv("RECOMP_FRAME_CAPTURE"))    /* it saves guest memory as it is */
+        g.copyback = NV2A_VK_COPYBACK_ALWAYS;
     nv2a_backend_register_with_present_sync(&s_rest, nv2a_vk_store);
     nv2a_backend_set_present(vk_present);
     fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
@@ -5663,6 +5977,7 @@ void nv2a_vk_init_from_env(void)
 void nv2a_vk_cpu_vertices(int on) { g.cpu_vertices = on; }
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
 
+void nv2a_vk_copyback(Nv2aVkCopyback mode) { g.copyback = mode; }
 
 void nv2a_vk_stats(Nv2aVkStats *out)
 {

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "nv2a_backend_batch.h"
+#include "guest_guard.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_present.h"
@@ -44,6 +45,7 @@
 
 static uint8_t *s_base, *s_mem;                 /* guest address 0; the window */
 static void *s_tiled, *s_spare;
+static int s_touch;                             /* all tests with TOUCH */
 static int s_fail;
 
 #define CHECK(c) do { if (!(c)) { \
@@ -2007,6 +2009,8 @@ static int waited_for(unsigned flips)
 {
     Nv2aVkStats st;
 
+    if (s_touch)
+        return 1;                       /* looking at the picture counts */
     nv2a_vk_stats(&st);
     return st.mid_frame == s_mark.mid_frame && st.flushes == s_mark.flushes + flips;
 }
@@ -2443,7 +2447,7 @@ static void test_drawn_fallback(void)
     quad(0, 0, 16, 16, 0, 16, 16);
     flip();
     nv2a_vk_stats(&st);
-    CHECK(st.mid_frame == s_mark.mid_frame + 1);
+    CHECK(st.mid_frame == s_mark.mid_frame + 1 || s_touch);
     CHECK(close_to(pixel(3, 3), 0xFFFB0000u, 1) && pixel(11, 3) == 0xFF000000u);
 }
 
@@ -3118,6 +3122,658 @@ static void test_drawn(void)
     method(0x1E70, 0);
     pass(4);
 }
+
+/* ---- flips that do not wait (RECOMP_NV2A_VK_COPYBACK=never) ------------- */
+
+/* Everything drawn into guest memory, whatever the mode. */
+static void all_back(void)
+{
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    flip();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
+}
+
+/* The picture does not go to guest memory, nor the window there for it. */
+static void test_late_picture(void)
+{
+    unsigned i, windowed;
+
+    clear(0xFF101010u);
+    flip();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
+    nv2a_vk_wait();
+    mark();
+    windowed = s_windowed;              /* with ALWAYS and no window, it has them */
+    for (i = 1; i <= 20; i++) {
+        rect(0, 0, 8, 8, 0xFF000000u | i);
+        flip();
+    }
+    CHECK(waited_for(0) && s_windowed == windowed);
+    nv2a_vk_wait();
+    CHECK(pixel(3, 3) == 0xFF101010u);           /* not copied back */
+
+    /* The next frame goes on from it. */
+    rect(10, 0, 18, 8, 0xFF00FF00u);
+    flip();
+    all_back();
+    CHECK(pixel(3, 3) == 0xFF000014u && pixel(12, 3) == 0xFF00FF00u);
+    CHECK(pixel(20, 3) == 0xFF101010u);
+    rect(20, 0, 24, 8, 0xFF0000FFu);             /* and without a flip */
+    nv2a_vk_store();
+    CHECK(pixel(21, 3) == 0xFF0000FFu);
+}
+
+/* The title's CPU draws: some of the picture, then all of it. */
+static void test_late_cpu(void)
+{
+    uint32_t v = 0xFF777777u, x, y;
+
+    clear(0xFF000000u);
+    rect(0, 0, 8, 8, 0xFFFF0000u);
+    flip();
+    memcpy(s_mem + COLOR_AT + 4 * 5, &v, 4);     /* over what was drawn */
+    flip();
+    all_back();
+    CHECK(pixel(5, 0) == v && pixel(4, 0) == 0xFFFF0000u && pixel(20, 0) == 0xFF000000u);
+
+    /* A film's frame, black in places as guest memory already is. */
+    for (y = 0; y < H; y++)
+        for (x = 0; x < W; x++) {
+            uint32_t c = x < 4 ? 0xFF000000u : 0xFF000000u | x << 8 | y;
+            memcpy(s_mem + COLOR_AT + 4 * (y * W + x), &c, 4);
+        }
+    flip();
+    nv2a_vk_wait();
+    CHECK(pixel(2, 2) == 0xFF000000u && pixel(6, 2) == 0xFF000602u);
+    rect(0, 0, 2, 2, 0xFF00FF00u);               /* and drawn over */
+    flip();
+    all_back();
+    CHECK(pixel(1, 1) == 0xFF00FF00u && pixel(2, 2) == 0xFF000000u
+          && pixel(6, 2) == 0xFF000602u);
+}
+
+/* Drawn in one frame, sampled in the next, with no wait between. */
+static void test_late_feedback(void)
+{
+    unsigned i;
+
+    paint(A_AT, 16, 16, 64, 0x0128, 0xFF000000u);
+    rect(0, 0, 8, 16, 0xFF010203u);
+    main_surface();
+    flip();
+    mark();
+    for (i = 0; i < 6; i++) {                    /* A into B into A ... */
+        uint32_t from = i & 1 ? B_AT : A_AT, to = i & 1 ? A_AT : B_AT;
+
+        surface(to, 16, 16, 64, 0x0128);
+        pass(8);
+        bind_linear(from, 0x12, 16, 16, 64);
+        quad(0, 0, 16, 16, 0, 16, 16);
+        flip();
+    }
+    show();
+    quad(0, 0, 16, 16, 0, 16, 16);               /* from A, the last target */
+    flip();
+    CHECK(waited_for(0));
+    all_back();
+    CHECK(pixel(3, 3) == 0xFF010203u && pixel(12, 3) == 0xFF000000u);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* A texture loaded where a picture was: guest memory's bytes, all of them,
+ * although some are what stale memory held already. */
+static void test_late_reuse(void)
+{
+    uint32_t i;
+    uint16_t v = 0x001F;                         /* R6G5B5: blue */
+
+    memset(s_mem + C_AT, 0, 16 * 16 * 2);
+    paint(C_AT, 16, 16, 32, 0x0123, 0xFF000000u);
+    rect(0, 0, 16, 16, 0xFFFFFFFFu);
+    main_surface();
+    flip();
+    for (i = 0; i < 128; i++)                    /* half of it, the rest black */
+        memcpy(s_mem + C_AT + 2 * i, &v, 2);
+    clear(0xFF00FF00u);
+    show();
+    bind_linear(C_AT, 0x37, 16, 16, 32);
+    quad(0, 0, 16, 16, 0, 16, 16);
+    flip();
+    all_back();
+    CHECK(pixel(3, 3) == 0xFF0000FFu && pixel(3, 12) == 0xFF000000u);
+
+    /* Freed, and something else is there: nothing is stored over it. */
+    paint(B_AT, 16, 16, 64, 0x0128, 0xFF000000u);
+    rect(0, 0, 16, 16, 0xFFFFFFFFu);
+    main_surface();
+    flip();
+    nv2a_pb_exec_memory_freed(GUEST(B_AT), 16 * 16 * 4);
+    memset(s_mem + B_AT, 0x3C, 16 * 16 * 4);
+    s_mem[B_AT] = 0;
+    all_back();
+    CHECK(s_mem[B_AT] == 0 && s_mem[B_AT + 1] == 0x3C && s_mem[B_AT + 1023] == 0x3C);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* Vertices the GPU drew: the title's CPU never touched them. */
+static void test_late_vertices(void)
+{
+    uint32_t i;
+
+    /* Four positions as the pixels of a surface of floats' bytes. */
+    static const float p[16] = { 4, 4, 0, 1,  12, 4, 0, 1,  12, 12, 0, 1,  4, 12, 0, 1 };
+
+    memset(s_mem + A_AT, 0, 64 * 4);
+    paint(A_AT, 16, 16, 64, 0x0128, 0x00000000u);
+    for (i = 0; i < 16; i++) {
+        uint32_t v;
+        memcpy(&v, &p[i], 4);
+        rect((float)i, 0, (float)i + 1, 1, v);
+    }
+    main_surface();
+    clear(0xFF000000u);
+    flip();
+    CHECK(word(A_AT + 4) == 0);                  /* still on the card */
+    diffuse(0xFFABCDEFu);
+    method(0x1720, A_AT);
+    method(0x17FC, 8);
+    method(0x1810, 3u << 24);
+    method(0x17FC, 0);
+    method(0x1720, POS_AT);
+    flip();
+    all_back();
+    CHECK(pixel(8, 8) == 0xFFABCDEFu && pixel(2, 2) == 0xFF000000u);
+}
+
+/* The random frames again: the same memory in the end, without a wait. */
+static uint64_t random_blocks(Nv2aVkCopyback mode)
+{
+    uint64_t sum = 1469598103934665603ull;
+    unsigned block, op, i;
+
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    flip();
+    memset(s_mem + A_AT, 0xA5, 0x10000);
+    for (block = 0; block < 12; block++) {
+        nv2a_vk_copyback(mode);
+        for (op = 0; op < 100; op++)
+            random_operation(0);
+        nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+        main_surface();
+        flip();
+        for (i = 0; i < 0x10000; i++)
+            sum = (sum ^ s_mem[A_AT + i]) * 1099511628211ull;
+    }
+    return sum;
+}
+
+static void test_late(void)
+{
+    unsigned round;
+
+    setup();
+    test_late_picture();
+    test_late_cpu();
+    test_late_feedback();
+    test_late_reuse();
+    test_late_vertices();
+    for (round = 101; round <= 106; round++) {
+        uint64_t always, never;
+
+        s_seed = round;
+        always = random_blocks(NV2A_VK_COPYBACK_ALWAYS);
+        s_seed = round;
+        never = random_blocks(NV2A_VK_COPYBACK_NEVER);
+        CHECK(always == never);
+    }
+    method(0x1D98, (W - 1u) << 16);
+    method(0x1D9C, (H - 1u) << 16);
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* ---- the title's CPU looks (RECOMP_NV2A_VK_COPYBACK=touch) --------------- */
+
+#if defined(_WIN32)
+static unsigned touches(void)
+{
+    Nv2aVkStats st;
+
+    nv2a_vk_stats(&st);
+    return st.touches - s_mark.touches;
+}
+
+static unsigned readbacks(void)
+{
+    Nv2aVkStats st;
+
+    nv2a_vk_stats(&st);
+    return st.readbacks - s_mark.readbacks;
+}
+
+/* Through either view, once; nobody looks, nobody waits. */
+static void test_touch_views(void)
+{
+    unsigned i;
+    uint32_t v = 0xFF777777u;
+
+    clear(0xFF101010u);
+    flip();
+    mark();
+    for (i = 1; i <= 20; i++) {
+        rect(0, 0, 8, 8, 0xFF000000u | i);
+        flip();
+    }
+    nv2a_vk_wait();
+    CHECK(touches() == 0 && readbacks() == 0);
+
+    CHECK(pixel(3, 3) == 0xFF000014u && pixel(20, 3) == 0xFF101010u);
+    CHECK(touches() == 1 && readbacks() == 1);
+    CHECK(word(0x70000000u + COLOR_AT) == 0xFF000014u && touches() == 1);
+
+    rect(0, 0, 8, 8, 0xFF112233u);               /* in a frame, not flipped */
+    memcpy(&i, s_mem + 0x70000000u + COLOR_AT + 4, 4);
+    CHECK(i == 0xFF112233u && touches() == 2 && readbacks() == 2);
+
+    memcpy(s_mem + COLOR_AT + 4 * 20, &v, 4);    /* read only since: one trap */
+    memcpy(s_mem + COLOR_AT + 4 * 21, &v, 4);
+    CHECK(touches() == 3 && readbacks() == 2);
+    rect(0, 0, 2, 2, 0xFF445566u);               /* goes on with what it wrote */
+    memcpy(s_mem + 0x70000000u + COLOR_AT + 4 * 22, &v, 4);     /* and over it */
+    CHECK(touches() == 4 && readbacks() == 3);
+    rect(0, 2, 2, 4, 0xFF556677u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(pixel(20, 0) == v && pixel(21, 0) == v && pixel(22, 0) == v
+          && pixel(1, 1) == 0xFF445566u && pixel(4, 4) == 0xFF112233u
+          && pixel(1, 3) == 0xFF556677u && pixel(30, 8) == 0xFF101010u);
+}
+
+/* Bytes written that memory held before are the title's all the same. */
+static void test_touch_same_bytes(void)
+{
+    uint32_t zero = 0, x;
+
+    clear(0);
+    CHECK(pixel(5, 0) == 0);
+    rect(0, 0, 16, 8, 0xFFFFFFFFu);
+    flip();
+    for (x = 4; x < 8; x++)
+        memcpy(s_mem + COLOR_AT + 4 * x, &zero, 4);
+    flip();
+    nv2a_vk_wait();
+    CHECK(pixel(3, 0) == 0xFFFFFFFFu && pixel(5, 0) == 0 && pixel(5, 1) == 0xFFFFFFFFu);
+
+    /* A texture loaded over a picture, partly. */
+    paint(C_AT, 16, 16, 64, 0x0128, 0);
+    rect(0, 0, 16, 16, 0xFFFFFFFFu);
+    main_surface();
+    flip();
+    memset(s_mem + C_AT, 0, 16 * 4 * 8);
+    clear(0xFF00FF00u);
+    show();
+    bind_linear(C_AT, 0x12, 16, 16, 64);
+    quad(0, 0, 16, 16, 0, 16, 16);
+    flip();
+    CHECK(pixel(3, 3) == 0 && pixel(3, 12) == 0xFFFFFFFFu);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* Written to between draws, and drawn over; and sampled before and after. */
+static void test_touch_order(void)
+{
+    uint32_t v = 0xFF777777u, i;
+
+    clear(0xFF000000u);
+    rect(0, 0, 8, 8, 0xFF0000FFu);
+    memcpy(s_mem + COLOR_AT + 4 * 1, &v, 4);
+    memcpy(s_mem + COLOR_AT + 4 * 5, &v, 4);
+    rect(0, 0, 3, 3, 0xFF00FF00u);               /* the target has not changed */
+    CHECK(pixel(1, 0) == 0xFF00FF00u && pixel(5, 0) == v && pixel(4, 4) == 0xFF0000FFu);
+
+    paint(C_AT, 16, 16, 64, 0x0128, 0xFF0000FFu);
+    show();
+    clear(0xFF000000u);
+    bind_linear(C_AT, 0x12, 16, 16, 64);
+    quad(0, 0, 16, 16, 0, 16, 16);
+    for (i = 0; i < 16; i++)
+        memcpy(s_mem + C_AT + 4 * i, &v, 4);
+    quad(20, 0, 36, 16, 0, 16, 16);              /* in the same frame */
+    flip();
+    CHECK(pixel(3, 0) == 0xFF0000FFu && pixel(23, 0) == v && pixel(23, 3) == 0xFF0000FFu);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* Three surfaces and something else on one page. */
+#define D_AT 0xE0000u
+static void test_touch_neighbours(void)
+{
+    memset(s_mem + D_AT, 0x11, 0x3000);
+    paint(D_AT, 16, 16, 64, 0x0128, 0xFF0000AAu);            /* 0x400 bytes */
+    paint(D_AT + 0x400, 16, 16, 64, 0x0128, 0xFF0000BBu);
+    paint(D_AT + 0xC00, 16, 16, 64, 0x0128, 0xFF0000CCu);
+    paint(D_AT + 0x1000, 16, 16, 64, 0x0128, 0xFF0000DDu);
+    main_surface();
+    flip();
+    mark();
+    CHECK(word(D_AT + 0x900) == 0x11111111u && touches() == 1 && readbacks() == 3);
+    CHECK(word(D_AT + 4) == 0xFF0000AAu && word(D_AT + 0x404) == 0xFF0000BBu
+          && word(D_AT + 0xC04) == 0xFF0000CCu && touches() == 1);
+    s_mem[D_AT + 0x900] = 5;                     /* beside them: compared, kept */
+    s_mem[D_AT + 0x901] = 6;
+    CHECK(touches() == 2);
+    paint(D_AT, 16, 16, 64, 0x0128, 0xFF0000EEu);
+    main_surface();
+    flip();
+    CHECK(word(D_AT) == 0xFF0000EEu && word(D_AT + 0x400) == 0xFF0000BBu
+          && s_mem[D_AT + 0x900] == 5 && word(D_AT + 0x1000) == 0xFF0000DDu);
+}
+
+/* Freed, and something else is there: nothing is stored over it, and nobody
+ * waits for it. */
+static void test_touch_freed(void)
+{
+    paint(B_AT, 16, 16, 64, 0x0128, 0xFF000000u);
+    rect(0, 0, 16, 16, 0xFFFFFFFFu);
+    main_surface();
+    flip();
+    mark();
+    nv2a_pb_exec_memory_freed(GUEST(B_AT), 16 * 16 * 4);
+    memset(s_mem + B_AT, 0x3C, 16 * 16 * 4);
+    CHECK(readbacks() == 0);
+    flip();
+    all_back();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_TOUCH);
+    CHECK(s_mem[B_AT] == 0x3C && s_mem[B_AT + 1023] == 0x3C);
+}
+
+/* Outside the window no page is guarded: copied back at each flip. */
+static void test_touch_outside(void)
+{
+    uint32_t v;
+
+    paint(LOW_AT, 16, 16, 64, 0x0128, 0xFF123456u);
+    rect(0, 0, 4, 4, 0xFF654321u);
+    main_surface();
+    flip();
+    memcpy(&v, s_base + LOW_AT, 4);
+    CHECK(v == 0xFF654321u);
+    memcpy(&v, s_base + LOW_AT + 64 * 8, 4);
+    CHECK(v == 0xFF123456u);
+}
+
+/* Vertices the GPU drew, read by the CPU's transform and by the GPU's. */
+static void test_touch_vertices(void)
+{
+    static const float p[16] = { 4, 4, 0, 1,  12, 4, 0, 1,  12, 12, 0, 1,  4, 12, 0, 1 };
+    uint32_t i, round, k = 0xFF00FF00u;
+
+    for (round = 0; round < 2; round++) {
+        memset(s_mem + A_AT, 0, 64);
+        paint(A_AT, 16, 16, 64, 0x0128, 0x00000000u);
+        for (i = 0; i < 16; i++) {
+            uint32_t v;
+            memcpy(&v, &p[i], 4);
+            rect((float)i, 0, (float)i + 1, 1, v);
+        }
+        main_surface();
+        clear(0xFF000000u);
+        flip();
+        nv2a_vk_cpu_vertices(round == 1);
+        diffuse(0xFFABCDEFu);
+        method(0x1720, A_AT);
+        method(0x17FC, 8);
+        method(0x1810, 3u << 24);
+        method(0x17FC, 0);
+        method(0x1720, POS_AT);
+        nv2a_vk_cpu_vertices(0);
+        flip();
+        CHECK(pixel(8, 8) == 0xFFABCDEFu && pixel(2, 2) == 0xFF000000u);
+    }
+
+    /* Colours the GPU drew, positions in low memory: both by one pointer. */
+    memcpy(s_base + LOW_AT + 0x8000, p, sizeof p);
+    memset(s_mem + A_AT, 0, 64);
+    paint(A_AT, 16, 16, 64, 0x0128, k);
+    main_surface();
+    clear(0xFF000000u);
+    flip();
+    method(0x1720, LOW_AT + 0x8000);
+    method(0x1720 + 4 * 3, A_AT);
+    method(0x1760 + 4 * 3, 0x40u | 4u << 8);
+    method(0x17FC, 8);
+    method(0x1810, 3u << 24);
+    method(0x17FC, 0);
+    method(0x1720, POS_AT);
+    method(0x1760 + 4 * 3, 0);
+    flip();
+    CHECK(pixel(8, 8) == k && pixel(2, 2) == 0xFF000000u);
+}
+
+/* ---- by another thread */
+
+static volatile LONG s_go, s_stop;
+static volatile uint32_t s_saw, s_saw_high;
+
+static DWORD WINAPI title_thread(LPVOID what)
+{
+    HANDLE f;
+    DWORD n = 0;
+    char path[MAX_PATH], dir[MAX_PATH];
+    uint32_t last = 0, v;
+
+    switch ((int)(intptr_t)what) {
+    case 0:                                      /* reads all the time */
+        while (!s_stop) {
+            v = pixel(3, 3) & 0xFFFFFFu;
+            if (v < last)
+                s_saw_high++;                    /* never an older picture */
+            last = v;
+            s_saw = v;
+        }
+        break;
+    case 1:                                      /* writes all the time */
+        for (v = 1; !s_stop; v++) {
+            uint32_t c = 0xFF000000u | v;
+            memcpy(s_mem + COLOR_AT + 4 * 40, &c, 4);
+            s_saw = c;
+        }
+        break;
+    case 2:                                      /* a file, out and in */
+        GetTempPathA(sizeof dir, dir);
+        GetTempFileNameA(dir, "nvk", 0, path);
+        f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                        FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        s_saw = !WriteFile(f, s_mem + COLOR_AT, 4096, &n, NULL);        /* refused */
+        guest_guard_access(s_mem + COLOR_AT, 4096, 0);
+        s_saw += WriteFile(f, s_mem + COLOR_AT, 4096, &n, NULL) && n == 4096;
+        SetFilePointer(f, 0, NULL, FILE_BEGIN);
+        s_saw += !ReadFile(f, s_mem + C_AT, 4096, &n, NULL);            /* refused */
+        guest_guard_access(s_mem + 0x70000000u + C_AT, 4096, 1);
+        s_saw += ReadFile(f, s_mem + C_AT, 4096, &n, NULL) && n == 4096;
+        CloseHandle(f);
+        break;
+    case 3:                                      /* and nobody answers */
+        s_saw = pixel(3, 3);
+        break;
+    }
+    InterlockedExchange(&s_go, 0);
+    return 0;
+}
+
+static HANDLE title(int what)
+{
+    s_stop = 0;
+    s_go = 1;
+    return CreateThread(NULL, 0, title_thread, (LPVOID)(intptr_t)what, 0, NULL);
+}
+
+static void joined(HANDLE th)
+{
+    s_stop = 1;
+    while (WaitForSingleObject(th, 0) != WAIT_OBJECT_0)
+        guest_guard_poll();
+    CloseHandle(th);
+}
+
+static void test_touch_threads(void)
+{
+    uint32_t i;
+    HANDLE th;
+
+    clear(0xFF000000u);
+    flip();
+    s_saw = s_saw_high = 0;
+    th = title(0);
+    for (i = 1; i <= 2000; i++) {                /* in the middle of frames */
+        rect(0, 0, 8, 8, 0xFF000000u | i);
+        guest_guard_poll();
+        if (i % 7 == 0)
+            flip();
+        if (i % 50 == 0)                         /* let it look */
+            Sleep(0);
+    }
+    joined(th);
+    CHECK(s_saw_high == 0);
+    CHECK(pixel(3, 3) == (0xFF000000u | 2000));
+
+    clear(0xFF000000u);
+    flip();
+    th = title(1);
+    for (i = 1; i <= 2000; i++) {
+        rect(0, 0, 8, 8, 0xFF000000u | i);
+        guest_guard_poll();
+        if (i % 7 == 0)
+            flip();
+        if (i % 50 == 0)
+            Sleep(0);
+    }
+    joined(th);
+    flip();
+    CHECK(pixel(3, 3) == (0xFF000000u | 2000) && pixel(40, 0) == s_saw);
+
+    paint(C_AT, 64, 16, 256, 0x0128, 0xFF000000u);
+    main_surface();
+    rect(0, 0, 8, 8, 0xFF332211u);
+    flip();
+    s_saw = 9;
+    th = title(2);
+    joined(th);
+    CHECK(s_saw == 4);
+    CHECK(word(C_AT) == 0xFF332211u && word(C_AT + 4 * 12) == (0xFF000000u | 0));
+    clear(0xFF00FF00u);                          /* and the card has it too */
+    show();
+    bind_linear(C_AT, 0x12, 64, 16, 256);
+    quad(0, 0, 64, 16, 0, 64, 16);
+    flip();
+    CHECK(pixel(3, 3) == 0xFF332211u && pixel(12, 3) == 0xFF000000u);
+    method(0x1E70, 0);
+    pass(4);
+
+    /* The owner is away: after a while the title goes on with old pixels, and
+     * nothing is lost. */
+    clear(0xFF000000u);
+    CHECK(pixel(3, 3) == 0xFF000000u);
+    rect(0, 0, 8, 8, 0xFF0000FFu);
+    flip();
+    s_saw = 9;
+    th = title(3);
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    CHECK(s_saw == 0xFF000000u);
+    memcpy(s_mem + COLOR_AT + 4 * 30, &i, 4);
+    guest_guard_poll();
+    CHECK(pixel(3, 3) == 0xFF0000FFu && word(COLOR_AT + 4 * 30) == i);
+    rect(0, 0, 4, 4, 0xFF00FF00u);
+    flip();
+    CHECK(pixel(3, 3) == 0xFF00FF00u && pixel(6, 3) == 0xFF0000FFu);
+}
+
+/* Anything drawn, and anything read and written by the CPU at any time: the
+ * same as with a flip after each operation and everything copied back. */
+static uint64_t random_looks(int touch)
+{
+    uint64_t sum = 1469598103934665603ull;
+    unsigned op, i, n;
+
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    flip();
+    memset(s_mem + A_AT, 0x5A, 0x10000);
+    if (touch)
+        nv2a_vk_copyback(NV2A_VK_COPYBACK_TOUCH);
+    for (op = 0; op < 1500; op++) {
+        uint32_t what, at;
+        const uint8_t *view;
+
+        random_operation(0);
+        if (!touch) {
+            main_surface();
+            flip();
+        }
+        what = rnd() % 8;
+        at = rnd() % 0x8000;
+        view = s_mem + A_AT + (rnd() & 1 ? 0x70000000u : 0);
+        if (!touch)
+            view = s_mem + A_AT;
+        if (what == 0)
+            for (i = 0; i < 200; i++)
+                sum = (sum ^ view[at + i]) * 1099511628211ull;
+        if (what == 1)
+            for (i = 0, n = rnd() % 40; i < n; i++)
+                ((uint8_t *)view)[at + i] = (uint8_t)rnd();
+    }
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    flip();
+    for (i = 0; i < 0x10000; i++)
+        sum = (sum ^ s_mem[A_AT + i]) * 1099511628211ull;
+    return sum;
+}
+
+static void test_touch(void)
+{
+    unsigned round;
+
+    setup();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_TOUCH);
+    test_touch_views();
+    test_touch_same_bytes();
+    test_touch_order();
+    test_touch_neighbours();
+    test_touch_freed();
+    test_touch_outside();
+    test_touch_vertices();
+    test_touch_threads();
+    for (round = 201; round <= 208; round++) {
+        uint64_t always, looked;
+
+        s_seed = round;
+        always = random_looks(0);
+        s_seed = round;
+        looked = random_looks(1);
+        CHECK(always == looked);
+    }
+    method(0x1D98, (W - 1u) << 16);
+    method(0x1D9C, (H - 1u) << 16);
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
+    main_surface();
+    method(0x1E70, 0);
+    pass(4);
+    flip();
+    nv2a_pb_exec_memory_freed(GUEST(0), MEM_BYTES);      /* start over */
+}
+#else
+static void test_touch(void) {}
+#endif
 
 /* Guest memory as the console has it: the window at 0x80000000 and again at
  * 0xF0000000, and some low memory. */
@@ -4258,7 +4914,8 @@ static void test_overlay(void)
 static void test_present(void)
 {
     Nv2aVkPresentStats was;
-    unsigned i;
+    Nv2aVkStats st;
+    unsigned i, readbacks;
     LONG count;
     HWND window;
 
@@ -4291,7 +4948,9 @@ static void test_present(void)
     CHECK(at(400, 34) == 0 && at(400, 470) == 0);
     CHECK(s_windowed == 0);
 
-    /* What is shown is what the surface was then. */
+    /* What is shown is what the surface was then; nothing comes back. */
+    nv2a_vk_stats(&st);
+    readbacks = st.readbacks;
     for (i = 1; i <= 10; i++) {
         rect(0, 0, 64, 32, 0xFF000000u | i * 16);
         flip();
@@ -4299,7 +4958,8 @@ static void test_present(void)
         nv2a_vk_wait();
         CHECK(at(400, 16) == i * 16);
     }
-    CHECK(s_windowed == 0);
+    nv2a_vk_stats(&st);
+    CHECK(st.readbacks == readbacks && s_windowed == 0);
 
     /* All at once: the last stays, each was shown or passed over. */
     was = shown_stats();
@@ -4313,6 +4973,7 @@ static void test_present(void)
           == was.shown + was.passed_over + 100);
 
     /* R5G6B5, and a copy back at each flip. */
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
     surface(SMALL_AT, 16, 16, 32, 0x0123);
     clear(0xFF000000u);
     rect(0, 0, 8, 16, 0xFFFF0000u);
@@ -4328,6 +4989,7 @@ static void test_present(void)
     flip();
     memcpy(&i, s_mem + COLOR_AT, 4);            /* by the flip, not the wait */
     CHECK(i == 0xFF00FFFFu);
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
 
     /* Each scale from one flip to the next. */
     CHECK(nv2a_vk_anisotropy_is() == 1 && nv2a_vk_scale_is() == 1);
@@ -4469,7 +5131,7 @@ static void test_present(void)
         flip();
     nv2a_vk_wait();
     Sleep(700);
-    CHECK(s_seen_count == count && s_windowed == 10);   /* guest memory's, for the toolkit */
+    CHECK(s_seen_count == count && s_windowed == 0);
 }
 
 static int present_main(void)
@@ -4621,10 +5283,24 @@ int main(int argc, char **argv)
         puts("no Vulkan here: skipped");
         return 77;
     }
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);       /* the default */
     setup();
     test_blits();
     test_title_over_depth();
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
     test_all();
+    test_late();
+    nv2a_vk_scale(2);
+    flip();
+    test_late();
+    nv2a_vk_scale(1);
+    flip();
+    test_touch();
+#if defined(_WIN32)
+    s_touch = 1;
+    nv2a_vk_copyback(NV2A_VK_COPYBACK_TOUCH);
+    test_all();
+#endif
     test_shader_compile();
     nv2a_vk_stats(&st);
     CHECK(st.refused == 0 && st.draws > 400);    /* all of it drawn here */
