@@ -992,6 +992,9 @@ void    xbox_IrqRoutineReport(void);
 long    xbox_IrqTraceBeside(int end, int path, int why);
 /* Tests: routines run and those that saw a thread beside, since boot. */
 void    xbox_IrqRoutineTotals(long *routines, long *beside);
+/* Tests: stops that waited for a thread with interrupts off since boot,
+ * the longest wait, and those that gave up on one. */
+void    xbox_IrqCliWaits(long *waits, long *max_us, long *gave_up);
 int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
 
 typedef struct {

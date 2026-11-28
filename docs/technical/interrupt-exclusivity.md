@@ -120,7 +120,13 @@ the stop and steps back out until it is over.
   `xbox_GuestInterruptsOff` / `On` lets a title's replacement for one say
   so. That thread does not park, the runner waits for it, and the `On` is
   a safe point. With the switch on, a gate holder with interrupts off also
-  runs no posted ISR at its safe points.
+  runs no posted ISR at its safe points. A host call made with interrupts
+  off (a `cli` that waits on the title's own lock) leaves the thread
+  running, so a routine delivered meanwhile waits for the `sti`: counted
+  outside, the routine would start and the thread come back from the call
+  to run beside it. The `[IRQ] exclusive, waits for a thread with
+  interrupts off` line says how long those waits are and how many reach
+  `RECOMP_IRQ_EXCLUSIVE_MS`.
 - **Host threads that model hardware** (the software GPU, the APU frame
   thread, OHCI): the hardware runs beside interrupts on the console too.
 

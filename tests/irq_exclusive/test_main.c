@@ -21,7 +21,9 @@
  *    instead of hanging it);
  *  - after more threads have started and ended than the table holds, a new
  *    one is still stopped;
- *  - a thread that only makes kernel calls is never seen running beside.
+ *  - a thread that only makes kernel calls is never seen running beside;
+ *  - a cli taken across a host call (a lock wait): a routine delivered
+ *    meanwhile waits for the sti; held past the limit, it gives up.
  */
 #include "kernel.h"
 #include "xbox_memory_layout.h"
@@ -446,6 +448,110 @@ static void kernel_calls_only(void)
           "kernel calls only: no routine sees it running beside");
 }
 
+/* ── A cli taken across a host call ───────────────────────────────────
+ *
+ * A title's cli that waits on its own host lock (interrupts off, then the
+ * wait bracketed as a host call), the lock held by another thread for a
+ * few milliseconds. On the console no routine starts inside the cli, so
+ * one delivered meanwhile waits for the sti: the thread is running while
+ * it waits for the lock. Held past RECOMP_IRQ_EXCLUSIVE_MS, the routine
+ * gives up and runs beside it, as for any thread that does not stop. */
+
+static volatile LONG s_cl_ready, s_cl_free, s_cl_in, s_cl_sti, s_cl_done;
+static volatile LONG s_cl_saw_in, s_cl_saw_sti;
+static DWORD s_cl_hold_ms;
+
+static DWORD WINAPI cli_lock_main(LPVOID p)
+{
+    uint64_t end;
+
+    (void)p;
+    g_fs_base = 0;
+    xbox_DpcMarkGuestThread();
+    xbox_GuestInterruptsOff();
+    xbox_GuestHostCallEnter();          /* waiting on the title's lock */
+    s_cl_ready = 1;
+    while (!s_cl_free)
+        SwitchToThread();
+    xbox_GuestHostCallLeave();
+    s_cl_in = 1;                        /* the section the cli guards */
+    end = xbox_HostNowNs() + 1 * MS;
+    while (xbox_HostNowNs() < end)
+        back_edge();
+    s_cl_in = 0;
+    s_cl_sti = 1;
+    xbox_GuestInterruptsOn();
+    while (!s_cl_done)
+        back_edge();
+    xbox_GuestStateEnded();
+    return 0;
+}
+
+/* The other thread, holding the lock for s_cl_hold_ms. */
+static DWORD WINAPI lock_holder_main(LPVOID p)
+{
+    (void)p;
+    Sleep(s_cl_hold_ms);
+    s_cl_free = 1;
+    return 0;
+}
+
+static void cli_routine2(void)
+{
+    s_cl_saw_in = s_cl_in;
+    s_cl_saw_sti = s_cl_sti;
+}
+
+static double cli_across_lock(DWORD hold_ms)
+{
+    HANDLE t, l;
+    uint64_t t0;
+    double ms;
+
+    s_cl_ready = s_cl_free = s_cl_in = s_cl_sti = s_cl_done = 0;
+    s_cl_saw_in = s_cl_saw_sti = 0;
+    s_cl_hold_ms = hold_ms;
+    t = CreateThread(NULL, 0, cli_lock_main, NULL, 0, NULL);
+    while (!s_cl_ready)
+        SwitchToThread();
+    l = CreateThread(NULL, 0, lock_holder_main, NULL, 0, NULL);
+    t0 = xbox_HostNowNs();
+    deliver(0, cli_routine2);
+    ms = (double)(xbox_HostNowNs() - t0) / 1e6;
+    s_cl_done = 1;
+    WaitForSingleObject(l, INFINITE);
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(l);
+    CloseHandle(t);
+    return ms;
+}
+
+static void cli_host_call(void)
+{
+    double ms;
+    long w0, m0, g0, w1, m1, g1;
+
+    set_env("RECOMP_IRQ_EXCLUSIVE_MS", "500");
+    xbox_IrqCliWaits(&w0, &m0, &g0);
+    ms = cli_across_lock(5);
+    xbox_IrqCliWaits(&w1, &m1, &g1);
+    printf("    cli across a 5 ms lock wait: the routine ran after %.1f ms\n", ms);
+    check(s_cl_saw_sti && !s_cl_saw_in && ms >= 4.0,
+          "cli across a host call: the routine waits for the sti");
+    check(w1 == w0 + 1 && m1 >= 4000 && g1 == g0,
+          "counted: one wait for interrupts off, about the lock's 5 ms");
+
+    set_env("RECOMP_IRQ_EXCLUSIVE_MS", "10");
+    xbox_IrqCliWaits(&w0, &m0, &g0);
+    ms = cli_across_lock(60);
+    xbox_IrqCliWaits(&w1, &m1, &g1);
+    printf("    cli across a 60 ms lock wait, 10 ms limit: ran after %.1f ms\n", ms);
+    check(!s_cl_saw_sti && ms >= 9.0 && ms < 50.0,
+          "cli held past the limit: the routine gives up and runs");
+    check(g1 == g0 + 1, "counted: one give-up on interrupts off");
+    set_env("RECOMP_IRQ_EXCLUSIVE_MS", NULL);
+}
+
 int main(void)
 {
     long lost, runs;
@@ -480,6 +586,7 @@ int main(void)
     with_guest_cpu();
     many_threads();
     kernel_calls_only();
+    cli_host_call();
     xbox_IrqRoutineReport();            /* opens the window */
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
