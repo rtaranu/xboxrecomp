@@ -2886,6 +2886,78 @@ static void test_title_over_depth(void)
     main_surface();
 }
 
+/* 2D copies (IMAGE_BLIT) while the GPU draws: from and into drawn surfaces, and
+ * into a depth buffer's memory, which a colour texture then reads as copied
+ * until the depths are drawn again. */
+static void blit_object(uint32_t slot, uint32_t handle, uint32_t inst,
+                        uint32_t w0, uint32_t w1)
+{
+    s_ramin[slot * 2] = handle;
+    s_ramin[slot * 2 + 1] = 0x80000000u | (inst >> 4);
+    s_ramin[inst / 4] = w0;
+    s_ramin[inst / 4 + 1] = w1;
+    s_ramin[inst / 4 + 2] = 0;
+}
+
+static void blit_rect(uint32_t from, uint32_t spitch, uint32_t to, uint32_t dpitch,
+                      uint32_t w, uint32_t h)
+{
+    nv2a_pb_exec_method(3, 0x300, 0x0A);                /* A8R8G8B8 */
+    nv2a_pb_exec_method(3, 0x304, dpitch << 16 | spitch);
+    nv2a_pb_exec_method(3, 0x308, from);
+    nv2a_pb_exec_method(3, 0x30C, to);
+    nv2a_pb_exec_method(2, 0x300, 0);
+    nv2a_pb_exec_method(2, 0x304, 0);
+    nv2a_pb_exec_method(2, 0x308, h << 16 | w);
+}
+
+static void test_blits(void)
+{
+    uint32_t x, y;
+
+    blit_object(0, 0x11, 0x1000, 0x62, 0);              /* 2D surfaces */
+    blit_object(1, 0x10, 0x1010, 0x9F, 0);              /* blit */
+    blit_object(2, 0x03, 0x1020, 0x3000u | 0x3D, MEM_BYTES - 1);
+    nv2a_pb_exec_method(3, 0, 0x11);
+    nv2a_pb_exec_method(2, 0, 0x10);
+    nv2a_pb_exec_method(3, 0x184, 0x03);
+    nv2a_pb_exec_method(3, 0x188, 0x03);
+    nv2a_pb_exec_method(2, 0x2FC, 3);                   /* SRCCOPY */
+    for (y = 0; y < 16; y++)
+        for (x = 0; x < 32; x++) {
+            uint32_t v = 0xFF000000u | y << 16 | x << 8 | 0x5A;
+            memcpy(s_mem + PICTURE_AT + y * 128 + 4 * x, &v, 4);
+        }
+
+    /* Into a depth buffer's memory: the picture, then the depths again. */
+    main_surface();
+    clear(0);
+    no_colours(A_AT, 32, 16, 128, 0x0128);
+    depth_quad(0, 8, 4000000.0f);
+    texels_stored(A_AT, 0x12, 32, 16, 128);
+    CHECK(pixel(3, 3) == 0x3D090000u);
+    blit_rect(PICTURE_AT, 128, A_AT, 128, 32, 16);
+    texels_stored(A_AT, 0x12, 32, 16, 128);
+    CHECK(pixel(3, 3) == 0xFF03035Au && pixel(12, 5) == 0xFF050C5Au);
+    no_colours(A_AT, 32, 16, 128, 0x0128);
+    depth_quad(0, 8, 4000000.0f);
+    texels_stored(A_AT, 0x12, 32, 16, 128);
+    CHECK(pixel(3, 3) == 0x3D090000u);
+
+    /* Out of a surface the GPU drew, and into one: what was drawn reaches the
+     * copy, and the copy reaches a texture of the surface. */
+    paint(B_AT, 16, 16, 64, 0x0128, 0xFF804020u);
+    blit_rect(B_AT, 64, C_AT, 64, 16, 16);
+    CHECK(word(C_AT + 5 * 64 + 12) == 0xFF804020u);
+    paint(B_AT, 16, 16, 64, 0x0128, 0xFF102030u);
+    blit_rect(PICTURE_AT + 4 * 128, 128, B_AT + 64 + 8, 64, 4, 2);  /* rows 4-5 to (2, 1) */
+    texels_stored(B_AT, 0x12, 16, 16, 64);
+    CHECK(pixel(3, 1) == 0xFF04015Au && pixel(5, 2) == 0xFF05035Au);
+    CHECK(pixel(1, 1) == 0xFF102030u && pixel(6, 1) == 0xFF102030u);
+    CHECK(pixel(3, 3) == 0xFF102030u);
+    main_surface();
+}
+
 /* A quad with its left side's w and its right side's, of surface pixels. */
 static void sloped(float x0, float x1, float y1, float w0, float w1)
 {
@@ -3894,6 +3966,7 @@ static void test_all(void)
     test_stages();
     test_depth_textures();
     test_depth_kinds();
+    test_blits();
     test_title_over_depth();
     test_w_buffer();
     test_vertex_formats();
@@ -4029,6 +4102,7 @@ int main(int argc, char **argv)
         return 77;
     }
     setup();
+    test_blits();
     test_title_over_depth();
     test_all();
     test_shader_compile();

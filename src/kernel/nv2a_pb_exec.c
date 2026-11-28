@@ -4889,12 +4889,6 @@ static void image_blit(uint32_t size)
                     s_blit.format, 10);
         return;
     }
-    /* A back end keeps its surfaces itself; guest memory may not hold them. */
-    if (backend_draws()) {
-        if (skipped++ < 4)
-            fprintf(stderr, "[PB] image blit skipped: the back end draws%c", 10);
-        return;
-    }
     row = w * bpp;
     sfirst = s_blit.off_src + (uint64_t)sy * spitch + (uint64_t)sx * bpp;
     dfirst = s_blit.off_dst + (uint64_t)dy * dpitch + (uint64_t)dx * bpp;
@@ -4917,6 +4911,21 @@ static void image_blit(uint32_t size)
             || surface_write_refused((uint32_t)(dbase + dfirst),
                                      (uint32_t)dspan, "blit to"))
         return;
+    /* A back end keeps its surfaces itself; guest memory may not hold them. */
+    if (backend_draws() || (s_batch_backend && s_batch_backend->draw)) {
+        Nv2aBlit b;
+
+        b.src = (uint32_t)(sbase + sfirst);
+        b.dst = (uint32_t)(dbase + dfirst);
+        b.spitch = spitch;
+        b.dpitch = dpitch;
+        b.row = row;
+        b.h = h;
+        if (!(s_batch_backend && s_batch_backend->blit && s_batch_backend->blit(&b))
+                && skipped++ < 4)
+            fprintf(stderr, "[PB] image blit dropped: the back end draws%c", 10);
+        return;
+    }
     if (!said++)
         fprintf(stderr, "[PB] image blit: first copy %ux%u, 0x%08X to"
                 " 0x%08X%c", w, h, sbase, dbase, 10);
