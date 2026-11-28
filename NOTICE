@@ -85,4 +85,12 @@ Reference material (no code taken)
   for them.
 
 
+  src/nv2a_vk follows the Khronos registry's NV_register_combiners,
+  NV_register_combiners2, NV_texture_shader, NV_vertex_program and
+  NV_vertex_program1_1 specifications, and takes
+  register bit layouts from envytools' rnndb (MIT,
+  https://github.com/envytools/envytools) and xboxdevwiki. No code was
+  copied.
+
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md.

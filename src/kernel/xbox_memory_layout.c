@@ -21,6 +21,9 @@
 #include "kernel_missing.h"
 #include "guest_guard.h"
 #include "nv2a_flip_hold.h"
+#if defined(XBOXRECOMP_NV2A_VK)
+#include "nv2a_vk.h"
+#endif
 #include "platform/host_time.h"   /* xbox_HostNowNs */
 #include <stdio.h>
 #include <stdlib.h>
@@ -3599,6 +3602,9 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
                     || getenv("RECOMP_PB_SCAN") != NULL
                     || getenv("RECOMP_PB_EXEC") != NULL;
+#if defined(XBOXRECOMP_NV2A_VK)
+        nv2a_vk_init_from_env();
+#endif
         if (g_nv2a_memory) {
             fprintf(stderr, "  NV2A register aperture: %u MB at Xbox VA "
                     "0x%08X (zeroed, no register semantics)\n",
