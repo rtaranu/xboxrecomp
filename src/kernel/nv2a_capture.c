@@ -7,10 +7,11 @@
  * from the start either way: a capture opens with the state the title has set
  * since boot, so that is followed all along.
  *
- * RECOMP_FRAME_CAPTURE_FRAMES=<n> covers n frames in one file, and
- * RECOMP_FRAME_CAPTURE_EVERY=<k> takes one of every k of them: the commands
- * between are not saved, so each frame taken after a gap starts with the
- * state again (a STATE_BEGIN record).
+ * RECOMP_FRAME_CAPTURE_FRAMES=<n> saves n frames in one file, and
+ * RECOMP_FRAME_CAPTURE_EVERY=<k> takes one in every k: n frames over
+ * (n - 1) * k + 1 of the title's, so 10 one in every 30 is 9 seconds of a
+ * 30 fps title. The commands between are not saved, so each frame taken
+ * after a gap starts with the state again (a STATE_BEGIN record).
  *
  * A frame starts from state earlier frames left, so the file opens with it:
  * the last value of every method the title has sent, the vertex program and
@@ -36,8 +37,8 @@
 
 static char     s_path[1024];
 static volatile int s_on;               /* F8 and <path>.go capture */
-static volatile int s_cover = 1, s_every = 1;   /* for the next capture */
-static int      s_frames, s_step;       /* of the one under way */
+static volatile int s_cover = 1, s_every = 1;   /* for the next capture: saved, step */
+static int      s_frames, s_step;       /* of the one under way: all it runs over, step */
 static int      s_at;                   /* frames of it gone by */
 static int      s_left;                 /* this frame is saved */
 static volatile long s_asked;
@@ -624,14 +625,15 @@ static void start(void)
     fwrite(NV2A_CAPTURE_MAGIC, 8, 1, s_file);
     save_objects();
     save_state();
-    s_frames = s_cover;
+    s_frames = (s_cover - 1) * s_every + 1;     /* to the last one saved */
     s_step = s_every;
     s_at = 0;
     s_left = 1;
     snprintf(s_name[s_named == 1 ? 0 : 1], sizeof s_name[0], "%s", name);
     s_named = s_named == 1 ? 0 : 1;     /* the other one: the menu may be reading this */
     s_busy = 1;
-    fprintf(stderr, "[CAPTURE] %s: %d frame(s), one in %d\n", name, s_frames, s_step);
+    fprintf(stderr, "[CAPTURE] %s: %d frame(s), one in every %d, over %d\n",
+            name, s_cover, s_step, s_frames);
 }
 
 static int saving(void) { return s_left; }
@@ -676,7 +678,7 @@ void nv2a_capture_init(void)
     strcpy(s_path, e);
     s_on = 1;
     fprintf(stderr, "[CAPTURE] on: the renderer's key or %s.go captures %d frame(s), one in"
-            " %d; %s.boot before a relaunch captures the next start\n",
+            " every %d; %s.boot before a relaunch captures the next start\n",
             s_path, s_cover, s_every, s_path);
     if (taken("boot"))
         start();

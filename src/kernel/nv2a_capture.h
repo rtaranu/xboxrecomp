@@ -52,7 +52,7 @@ void nv2a_capture_init(void);
 /* For the renderer's key and menu; any thread. Whether capture is on, and
  * switching it (a capture under way runs to its end); the files' path, before
  * "-<n>.nvcap"; a capture from the next flip, as <path>.go asks; what the
- * next one covers (`frames` frames, one in every `every`); and the last file,
+ * next one saves (`frames` frames, one in every `every`); and the last file,
  * with whether it is still being written. */
 int  nv2a_capture_on(void);
 void nv2a_capture_switch(int on);
