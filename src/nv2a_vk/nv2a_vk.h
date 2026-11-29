@@ -26,6 +26,11 @@ void nv2a_vk_cpu_vertices(int on);
  * Slow. For tests. */
 void nv2a_vk_textures_via_ram(int on);
 
+/* The title wrote texels in the middle of a frame (a glyph cache): the next
+ * draws compare their textures with memory again, not only once a frame.
+ * Any thread. */
+void nv2a_vk_textures_written(void);
+
 /* When what the GPU drew reaches guest memory, for the title's CPU to see.
  * NEVER, the default: only where the toolkit itself needs it. For a title that
  * reads its own pictures, ALWAYS: at each flip, which waits for the GPU; or TOUCH:
