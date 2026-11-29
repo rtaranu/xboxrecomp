@@ -2138,6 +2138,61 @@ static int ffp_flip_normals(void)
     return on;
 }
 
+/* SET_SKIN_MODE: the vertex is blended between model-view matrices 0 to 3
+ * with the weights in attribute 1. The modes are XDK D3D's D3DRS_VERTEXBLEND
+ * values: odd ones (1, 3, 5) give one weight fewer than the matrices (2, 3,
+ * 4), the last being 1 less the others, as D3D's D3DVBF_nWEIGHTS; even ones
+ * (2, 4, 6) give one weight for each of 2, 3 or 4 matrices. With skinning on,
+ * XDK D3D sends the composite matrix as the projection alone (DOAX: no
+ * rotation, no translation), so it is applied to the blended eye position.
+ * Normals blend through the inverse model-view matrices (0x0580 on), which
+ * hold each matrix's inverse transpose.
+ *
+ * ponytail: the even modes are from D3D's naming, not seen in a title yet. */
+static int skin_matrices(void)
+{
+    uint32_t mode = s_reg[0x0328 / 4];
+
+    return mode >= 1 && mode <= 6 ? (int)(mode + 3) / 2 : 0;
+}
+
+/* The eye-space position (w kept) and normal of a skinned vertex: 0 with
+ * skinning off or the position missing. n may be NULL. */
+static int skinned_eye(uint32_t index, float e[4], float n[3])
+{
+    uint32_t mode = s_reg[0x0328 / 4];
+    int mats = skin_matrices(), k, i;
+    float pos[4], nrm[4], wt[4], w[4], left = 1.0f;
+
+    if (!mats || !fetch_attr(&s_gpu.attr[0], index, pos))
+        return 0;
+    fetch_attr(&s_gpu.attr[1], index, wt);
+    for (k = 0; k < mats; k++) {
+        w[k] = (mode & 1) && k == mats - 1 ? left : wt[k];
+        left -= w[k];
+    }
+    memset(e, 0, 4 * sizeof *e);
+    for (k = 0; k < mats; k++) {
+        const float *mv = (const float *)&s_reg[(0x0480 + 64 * (uint32_t)k) / 4];
+
+        for (i = 0; i < 4; i++)
+            e[i] += w[k] * (mv[4 * i] * pos[0] + mv[4 * i + 1] * pos[1]
+                            + mv[4 * i + 2] * pos[2] + mv[4 * i + 3] * pos[3]);
+    }
+    if (n) {
+        memset(n, 0, 3 * sizeof *n);
+        if (fetch_attr(&s_gpu.attr[2], index, nrm))
+            for (k = 0; k < mats; k++) {
+                const float *inv = (const float *)&s_reg[(0x0580 + 64 * (uint32_t)k) / 4];
+
+                for (i = 0; i < 3; i++)
+                    n[i] += w[k] * (inv[4 * i] * nrm[0] + inv[4 * i + 1] * nrm[1]
+                                    + inv[4 * i + 2] * nrm[2]);
+            }
+    }
+    return 1;
+}
+
 /* back: what a back face shows, with SET_LIGHT_TWO_SIDE_EN: the normal turned
  * round and the back colours of the lights and the material. */
 static int lit_color(uint32_t index, int back, float out[4])
@@ -2149,17 +2204,25 @@ static int lit_color(uint32_t index, int back, float out[4])
 
     if (!s_reg[0x0314 / 4] || !s_gpu.attr[2].size)
         return 0;
-    if (!fetch_attr(&s_gpu.attr[0], index, pos)
-     || !fetch_attr(&s_gpu.attr[2], index, nrm))
-        return 0;
-    have_vc = fetch_attr(color_attr(), index, vc);
-
-    for (i = 0; i < 3; i++) {
-        e[i] = mv[4 * i] * pos[0] + mv[4 * i + 1] * pos[1]
-             + mv[4 * i + 2] * pos[2] + mv[4 * i + 3];
-        n[i] = mv[4 * i] * nrm[0] + mv[4 * i + 1] * nrm[1]
-             + mv[4 * i + 2] * nrm[2];
+    /* ponytail: likely wrong: skinned without a normal array, the vertex is
+     * lit with a zero normal where an unskinned one keeps its colour;
+     * waiting for a title that shows it. */
+    if (skin_matrices()) {
+        if (!skinned_eye(index, pos, n))
+            return 0;
+        memcpy(e, pos, sizeof e);
+    } else {
+        if (!fetch_attr(&s_gpu.attr[0], index, pos)
+         || !fetch_attr(&s_gpu.attr[2], index, nrm))
+            return 0;
+        for (i = 0; i < 3; i++) {
+            e[i] = mv[4 * i] * pos[0] + mv[4 * i + 1] * pos[1]
+                 + mv[4 * i + 2] * pos[2] + mv[4 * i + 3];
+            n[i] = mv[4 * i] * nrm[0] + mv[4 * i + 1] * nrm[1]
+                 + mv[4 * i + 2] * nrm[2];
+        }
     }
+    have_vc = fetch_attr(color_attr(), index, vc);
     len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     if (len > 1e-8f) { n[0] /= len; n[1] /= len; n[2] /= len; }
     if (back) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
@@ -2261,14 +2324,20 @@ static void texture_generation(uint32_t index, Nv2aVshOutput *out)
                 float pos[4], nrm[4], u[3], len, d;
                 int k;
 
-                if (!fetch_attr(&s_gpu.attr[0], index, pos)
-                    || !fetch_attr(&s_gpu.attr[2], index, nrm))
-                    return;
-                for (k = 0; k < 3; k++) {
-                    u[k] = mv[4 * k] * pos[0] + mv[4 * k + 1] * pos[1]
-                         + mv[4 * k + 2] * pos[2] + mv[4 * k + 3] * pos[3];
-                    n[k] = inv[4 * k] * nrm[0] + inv[4 * k + 1] * nrm[1]
-                         + inv[4 * k + 2] * nrm[2];
+                if (skin_matrices()) {
+                    if (!skinned_eye(index, pos, n))
+                        return;
+                    memcpy(u, pos, sizeof u);
+                } else {
+                    if (!fetch_attr(&s_gpu.attr[0], index, pos)
+                        || !fetch_attr(&s_gpu.attr[2], index, nrm))
+                        return;
+                    for (k = 0; k < 3; k++) {
+                        u[k] = mv[4 * k] * pos[0] + mv[4 * k + 1] * pos[1]
+                             + mv[4 * k + 2] * pos[2] + mv[4 * k + 3] * pos[3];
+                        n[k] = inv[4 * k] * nrm[0] + inv[4 * k + 1] * nrm[1]
+                             + inv[4 * k + 2] * nrm[2];
+                    }
                 }
                 len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
                 if (s_reg[0x03A4 / 4] && len > 1e-8f)    /* SET_NORMALIZATION_ENABLE */
@@ -2314,7 +2383,8 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
     uint32_t st;
     int i;
 
-    if (!fetch_attr(&s_gpu.attr[0], index, in))
+    if (skin_matrices() ? !skinned_eye(index, in, NULL)
+                        : !fetch_attr(&s_gpu.attr[0], index, in))
         return 0;
     for (i = 0; i < 4; i++)
         clip[i] = m[4 * i] * in[0] + m[4 * i + 1] * in[1]
@@ -3985,7 +4055,8 @@ int nv2a_batch_positions(uint32_t first, uint32_t count, float (*out)[4])
     uint32_t i;
 
     if (!s_batch_handing_over || first > s_gpu.idx_count
-        || count > s_gpu.idx_count - first)
+        || count > s_gpu.idx_count - first
+        || skin_matrices())             /* the composite is not all of it */
         return 0;
     for (i = 0; i < count; i++)
         if (!fetch_attr(&s_gpu.attr[0], s_gpu.idx[first + i], out[i]))
