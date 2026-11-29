@@ -3231,7 +3231,8 @@ typedef struct {
     uint32_t bpp;
     const Nv2aVshOutput *va, *vb, *vc;
     const float *a, *b, *c;
-    float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
+    float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4];
+    double inv_area;
     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
     float *zb;
     uint8_t *sb;                     /* the stencil, with its test on */
@@ -3284,24 +3285,28 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
      * whose centre is on an edge is drawn only for a top or left edge. D3D's
      * 0.53125 offset then puts a full-surface quad's left edge through the
      * centre of column 0, which is drawn; unsnapped, column 0 and row 0 were
-     * left out, and a blur pass smeared what they held across the picture. */
-    float sa[2], sb[2], sc[2], sarea, inv_area, sgn;
+     * left out, and a blur pass smeared what they held across the picture.
+     * In doubles: a corner the near plane cut can lie 1e5 pixels off the
+     * screen, where the floats' products leave its weight at a visible pixel
+     * mostly rounding, and its large 1/w turns that into texture coordinates
+     * many texels off, in a grid. */
+    double sa[2], sb[2], sc[2], sarea, inv_area, sgn;
     int tl0, tl1, tl2;
 
     for (k = 0; k < 2; k++) {
-        sa[k] = floorf(a[k] * 16.0f) * (1.0f / 16.0f);
-        sb[k] = floorf(b[k] * 16.0f) * (1.0f / 16.0f);
-        sc[k] = floorf(c[k] * 16.0f) * (1.0f / 16.0f);
+        sa[k] = floor((double)a[k] * 16.0) / 16.0;
+        sb[k] = floor((double)b[k] * 16.0) / 16.0;
+        sc[k] = floor((double)c[k] * 16.0) / 16.0;
     }
     sarea = (sb[0] - sa[0]) * (sc[1] - sa[1]) - (sb[1] - sa[1]) * (sc[0] - sa[0]);
-    if (sarea == 0.0f)
+    if (sarea == 0.0)
         return;
-    inv_area = 1.0f / sarea;
-    sgn = sarea > 0.0f ? 1.0f : -1.0f;
+    inv_area = 1.0 / sarea;
+    sgn = sarea > 0.0 ? 1.0 : -1.0;
     /* With the inside made positive, an edge is left if it runs up the
      * screen, top if it is level and runs right. */
-#define XF_TOP_LEFT(p, q) (sgn * ((q)[1] - (p)[1]) < 0.0f \
-                           || ((q)[1] == (p)[1] && sgn * ((q)[0] - (p)[0]) > 0.0f))
+#define XF_TOP_LEFT(p, q) (sgn * ((q)[1] - (p)[1]) < 0.0 \
+                           || ((q)[1] == (p)[1] && sgn * ((q)[0] - (p)[0]) > 0.0))
     tl0 = XF_TOP_LEFT(sa, sb);
     tl1 = XF_TOP_LEFT(sb, sc);
     tl2 = XF_TOP_LEFT(sc, sa);
@@ -3310,18 +3315,20 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
     tex_filter_config(&bilinear, &aniso);
     for (y = y0; y < T->maxy; y += step) {
         for (x = T->minx; x < T->maxx; x++) {
-            float px = (float)x + 0.5f, py = (float)y + 0.5f;
-            float w0 = (sb[0] - sa[0]) * (py - sa[1]) - (sb[1] - sa[1]) * (px - sa[0]);
-            float w1 = (sc[0] - sb[0]) * (py - sb[1]) - (sc[1] - sb[1]) * (px - sb[0]);
-            float w2 = (sa[0] - sc[0]) * (py - sc[1]) - (sa[1] - sc[1]) * (px - sc[0]);
+            double px = (double)x + 0.5, py = (double)y + 0.5;
+            double w0 = (sb[0] - sa[0]) * (py - sa[1]) - (sb[1] - sa[1]) * (px - sa[0]);
+            double w1 = (sc[0] - sb[0]) * (py - sb[1]) - (sc[1] - sb[1]) * (px - sb[0]);
+            double w2 = (sa[0] - sc[0]) * (py - sc[1]) - (sa[1] - sc[1]) * (px - sc[0]);
             float l0, l1, l2, z, col[4], pw;
             uint32_t argb;
-            if (!((sgn * w0 > 0.0f || (w0 == 0.0f && tl0))
-               && (sgn * w1 > 0.0f || (w1 == 0.0f && tl1))
-               && (sgn * w2 > 0.0f || (w2 == 0.0f && tl2))))
+            if (!((sgn * w0 > 0.0 || (w0 == 0.0 && tl0))
+               && (sgn * w1 > 0.0 || (w1 == 0.0 && tl1))
+               && (sgn * w2 > 0.0 || (w2 == 0.0 && tl2))))
                 continue;
             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
-            l0 = w1 * inv_area; l1 = w2 * inv_area; l2 = w0 * inv_area;
+            l0 = (float)(w1 * inv_area);
+            l1 = (float)(w2 * inv_area);
+            l2 = (float)(w0 * inv_area);
             z = l0 * a[2] + l1 * b[2] + l2 * c[2];
             if (T->zoff != 0.0f) {
                 z += T->zoff;
@@ -3830,7 +3837,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
         return;
     }
     s_gpu.xf_drawn++;
-    T.inv_area = 1.0f / area;
+    T.inv_area = 1.0 / (((double)b[0] - a[0]) * ((double)c[1] - a[1])
+                      - ((double)b[1] - a[1]) * ((double)c[0] - a[0]));
     /* The edge functions are linear, so a barycentric moves by a constant per
      * pixel step. l0 = w1/area, l1 = w2/area, l2 = w0/area as in xf_rows. */
     T.dl[0][0] = -(c[1] - b[1]) * T.inv_area;  T.dl[0][1] = (c[0] - b[0]) * T.inv_area;
