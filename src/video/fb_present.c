@@ -160,6 +160,32 @@ int xbox_FramebufferOverlayState(void)
     return held;
 }
 
+/* A 16-bit picture is X1R5G5B5 when the executor drew it so (surface formats
+ * 1 and 2, Fable's front buffer), otherwise R5G6B5. */
+extern uint32_t nv2a_pb_exec_shown_format(void);   /* nv2a_pb_exec.c */
+
+static int fb_x555(void)
+{
+    uint32_t f = nv2a_pb_exec_shown_format();
+
+    return f == 1 || f == 2;
+}
+
+static uint32_t fb_rgb16(uint16_t v, int x555)
+{
+    uint32_t r, g, b;
+
+    if (x555) {
+        r = (uint32_t)((v >> 10) & 0x1F) * 255u / 31u;
+        g = (uint32_t)((v >>  5) & 0x1F) * 255u / 31u;
+    } else {
+        r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
+        g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
+    }
+    b = (uint32_t)(v & 0x1F) * 255u / 31u;
+    return (r << 16) | (g << 8) | b;
+}
+
 void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch)
 {
     /* RECOMP_FB_VA pins the window to one guest address instead of following
@@ -221,13 +247,9 @@ void xbox_FramebufferWindowPresent(uint32_t fb_va, uint32_t pitch)
                 dst[x] = p[x * 2];
         } else if (bpp == 2) {
             const uint16_t *p = (const uint16_t *)row;
-            for (x = 0; x < s_fb_width; x++) {
-                uint16_t v = p[x];
-                uint32_t r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
-                uint32_t g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
-                uint32_t b = (uint32_t)( v        & 0x1F) * 255u / 31u;
-                dst[x] = (r << 16) | (g << 8) | b;
-            }
+            int x555 = fb_x555();
+            for (x = 0; x < s_fb_width; x++)
+                dst[x] = fb_rgb16(p[x], x555);
         } else {
             memset(dst, 0, (size_t)s_fb_width * 4);
         }
@@ -448,13 +470,9 @@ static void fb_convert(const uint8_t *src, uint32_t bpp)
                 dst[x] = p[x * 2];
         } else if (bpp == 2) {
             const uint16_t *p = (const uint16_t *)row;
-            for (x = 0; x < s_fb_width; x++) {
-                uint16_t v = p[x];
-                uint32_t r = (uint32_t)((v >> 11) & 0x1F) * 255u / 31u;
-                uint32_t g = (uint32_t)((v >>  5) & 0x3F) * 255u / 63u;
-                uint32_t b = (uint32_t)( v        & 0x1F) * 255u / 31u;
-                dst[x] = (r << 16) | (g << 8) | b;
-            }
+            int x555 = fb_x555();
+            for (x = 0; x < s_fb_width; x++)
+                dst[x] = fb_rgb16(p[x], x555);
         } else {
             memset(dst, 0, (size_t)s_fb_width * 4);
         }

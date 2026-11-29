@@ -718,6 +718,9 @@ static uint32_t surface_bpp(void)
     return s_gpu.pitch / s_gpu.clip_w;
 }
 
+/* nv2a_pb_exec_shown_format(), below with the flip count. */
+static void nv2a_pb_exec_shown_is(uint32_t format);
+
 /* A 16-bit colour surface's pixels by its SET_SURFACE_FORMAT colour field:
  * 1 X1R5G5B5 with the top bit 0, 2 the same with it 1, otherwise R5G6B5.
  * Every 16-bit pixel used to be 5:6:5, so Fable's X1R5G5B5 front buffer came
@@ -1099,6 +1102,7 @@ static void show_cleared_surface(void)
      * shows the buffer being written right now, half a frame at a time; past
      * the first flip the window is repointed at the finished one instead. */
     if (s_gpu.flips == 0) {
+        nv2a_pb_exec_shown_is(s_gpu.format & 0xF);
         xbox_FramebufferWindowSet(dma_resolve(s_gpu.color_offset), s_gpu.pitch);
         xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
     }
@@ -5031,6 +5035,21 @@ uint32_t nv2a_pb_flip_count(void)
     return *(volatile uint32_t *)&s_gpu.flips;
 }
 
+/* The colour format (SET_SURFACE_FORMAT's field) of the picture handed to the
+ * window last, for its 16-bit pixels: 1 and 2 are X1R5G5B5, the rest R5G6B5.
+ * Any thread. */
+static volatile uint32_t s_shown_format;
+
+uint32_t nv2a_pb_exec_shown_format(void)
+{
+    return s_shown_format;
+}
+
+static void nv2a_pb_exec_shown_is(uint32_t format)
+{
+    s_shown_format = format;
+}
+
 /* The hold's line in the periodic [GPU] report, then reset. */
 static void flip_hold_report(void)
 {
@@ -5724,6 +5743,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (done) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
 
+            nv2a_pb_exec_shown_is(s_gpu.drawn_offset ? s_gpu.drawn_format
+                                                     : s_gpu.format & 0xF);
             xbox_FramebufferWindowSet(dma_resolve(done), done_pitch);
             xbox_FramebufferWindowSetAA(aa_sy);
             if (!shown)

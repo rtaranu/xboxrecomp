@@ -148,6 +148,21 @@ static void present_copy(uint32_t fb_va, uint32_t pitch)
     for (y = 0; y < FB_H; y++)
         memcpy(s->px + (size_t)y * FB_W * bpp, src + (size_t)y * pitch,
                (size_t)FB_W * bpp);
+    {
+        /* The texture is R5G6B5: an X1R5G5B5 picture (surface formats 1
+         * and 2) is widened to it, green's low bit copied from its top. */
+        extern uint32_t nv2a_pb_exec_shown_format(void);   /* nv2a_pb_exec.c */
+        uint32_t f = nv2a_pb_exec_shown_format();
+
+        if (bpp == 2 && (f == 1 || f == 2)) {
+            uint16_t *p = (uint16_t *)s->px;
+            size_t i;
+
+            for (i = 0; i < (size_t)FB_W * FB_H; i++)
+                p[i] = (uint16_t)(((p[i] & 0x7FE0u) << 1) | ((p[i] >> 4) & 0x20u)
+                                  | (p[i] & 0x1Fu));
+        }
+    }
     publish(bpp);
 }
 
