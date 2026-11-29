@@ -48,7 +48,7 @@ extern int xbox_mem2_arena_has(uint32_t va, uint32_t bytes);
 #define STREAM_BYTES (128u << 20)
 #define FRAME_SUBMITS 16u
 #define COUNTS     4096u        /* visibility queries, a power of two */
-#define ANSWERS    1024u        /* reports in flight, a power of two */
+#define ANSWERS    8192u        /* reports in flight, a power of two: two to a query */
 
 /* ---- the shaders' view of a batch (shaders/draw.glsl) ------------------- */
 
@@ -584,7 +584,7 @@ static void flush(void);
 
 static DWORD WINAPI answer_thread(LPVOID unused)
 {
-    uint64_t total = 0, base = 0;
+    uint64_t total = 0, base = 0, past = 0;     /* past: the GPU is past it */
     uint32_t read = 0;
 
     (void)unused;
@@ -594,10 +594,15 @@ static DWORD WINAPI answer_thread(LPVOID unused)
 
         WaitForSingleObject(s_answer_ready, INFINITE);  /* one for each */
         a = &s_answers[(uint32_t)s_answer_tail % ANSWERS];
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &g.timeline;
-        wi.pValues = &a->at;
-        vkWaitSemaphores(g.dev, &wi, UINT64_MAX);
+        /* A wait costs microseconds even when it is over, and a frame can
+         * hold thousands of answers: wait once for each submission. */
+        if (a->at > past) {
+            wi.semaphoreCount = 1;
+            wi.pSemaphores = &g.timeline;
+            wi.pValues = &a->at;
+            if (vkWaitSemaphores(g.dev, &wi, UINT64_MAX) == VK_SUCCESS)
+                past = a->at;
+        }
         while (read != a->upto) {
             uint64_t v[64] = {0};
             uint32_t first = read % COUNTS, n = COUNTS - first, i;
