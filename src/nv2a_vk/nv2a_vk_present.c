@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_settings.h"
 
 Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide)
 {
@@ -97,6 +98,10 @@ int nv2a_vk_present_filter_is(void)
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "../video/video_player.h"
+#if defined(XBOXRECOMP_IMGUI)
+#include "nv2a_vk_menu.h"
+#include "nv2a_vk_panel.h"
+#endif
 
 #define PICTURES 6
 #define SLOTS    2              /* of the thread's, in flight */
@@ -105,6 +110,8 @@ int nv2a_vk_present_filter_is(void)
 #define QUIET_MS 8u             /* looks for the video overlay's frames */
 #define OVER_W   640u           /* what that is drawn over */
 #define OVER_H   480u
+#define PANEL_MS 500u           /* the panel is drawn again, with no new picture */
+#define MENU_MS  15u            /* and the menu */
 
 #define CHAIN_INSTANCE(F) \
     F(vkCreateWin32SurfaceKHR) F(vkDestroySurfaceKHR) F(vkGetPhysicalDeviceSurfaceSupportKHR) \
@@ -160,6 +167,7 @@ static struct {
     VkSwapchainKHR chain;
     VkExtent2D size;
     VkImage image[IMAGES];
+    VkImageView view[IMAGES];   /* for the panel */
     VkSemaphore done[IMAGES];   /* the picture is in that image */
     uint32_t images;
     int can_read;               /* its images, for watch */
@@ -312,6 +320,7 @@ static int chain_make(void)
 {
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     VkSurfaceCapabilitiesKHR c;
     VkSwapchainKHR old = p.chain;
     VkExtent2D size;
@@ -327,6 +336,11 @@ static int chain_make(void)
         vkQueueWaitIdle(p.queue);       /* past the presents' waits too */
         nv2a_vk_present_unlock(1);
     }
+    for (i = 0; i < IMAGES; i++) {
+        if (p.view[i])
+            vkDestroyImageView(p.dev, p.view[i], NULL);
+        p.view[i] = VK_NULL_HANDLE;
+    }
     ci.surface = p.surface;
     ci.minImageCount = c.minImageCount < 3 ? 3 : c.minImageCount;
     if (c.maxImageCount && ci.minImageCount > c.maxImageCount)
@@ -335,7 +349,7 @@ static int chain_make(void)
     ci.imageColorSpace = p.format.colorSpace;
     ci.imageExtent = size;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     p.can_read = (c.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     if (p.can_read)
         ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -355,9 +369,16 @@ static int chain_make(void)
     if (vkGetSwapchainImagesKHR(p.dev, p.chain, &n, p.image) != VK_SUCCESS)
         return -1;                      /* more than IMAGES, too */
     p.images = n;
-    for (i = 0; i < n; i++)
-        if (!p.done[i] && vkCreateSemaphore(p.dev, &si, NULL, &p.done[i]) != VK_SUCCESS)
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = p.format.format;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    for (i = 0; i < n; i++) {
+        vi.image = p.image[i];
+        if (vkCreateImageView(p.dev, &vi, NULL, &p.view[i]) != VK_SUCCESS
+            || (!p.done[i] && vkCreateSemaphore(p.dev, &si, NULL, &p.done[i]) != VK_SUCCESS))
             return -1;
+    }
     p.size = size;
     AcquireSRWLockExclusive(&s_lock);
     s_stats.chains++;
@@ -394,6 +415,60 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
     d.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &d);
 }
+
+#if defined(XBOXRECOMP_IMGUI)
+#define DRAWN (VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT)
+
+#define MENU 0x100
+
+static int panel_mode(void) { return nv2a_vk_panel_mode() | (nv2a_vk_menu_open() ? MENU : 0); }
+
+/* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */
+static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
+{
+    VkRenderingAttachmentInfo a = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    Nv2aVkPanel panel;
+
+    panel.instance = p.instance;
+    panel.phys = p.phys;
+    panel.dev = p.dev;
+    panel.family = p.family;
+    panel.queue = p.queue;
+    panel.format = p.format.format;
+    panel.in_flight = SLOTS;
+    barrier(cmd, p.image[i], now, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, wrote, DRAWN);
+    a.imageView = p.view[i];
+    a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ri.renderArea.extent = p.size;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &ri);
+    nv2a_vk_panel_draw(&panel, cmd, p.size.width, p.size.height);
+    vkCmdEndRendering(cmd);
+}
+
+static void panel_stop(void)
+{
+    nv2a_vk_present_lock(1);
+    vkQueueWaitIdle(p.queue);
+    nv2a_vk_present_unlock(1);
+    nv2a_vk_panel_stop();
+}
+#else
+#define DRAWN 0
+#define MENU  0
+
+static int panel_mode(void) { return 0; }
+static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
+{
+    (void)cmd; (void)i; (void)now; (void)wrote;
+}
+static void panel_stop(void) {}
+#endif
 
 /* What the window gets, for watch. */
 typedef struct { VkBuffer buffer; VkDeviceMemory mem; void *map; } Read;
@@ -591,7 +666,7 @@ static void note_fill(void)
                                                       (uint32_t)(to[1].y - to[0].y)));
 }
 
-static void record(Slot *s, const Picture *pic, uint32_t image, Read *read)
+static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read)
 {
     VkImage to = p.image[image];
     static const VkClearColorValue black = { { 0, 0, 0, 1 } };
@@ -628,6 +703,11 @@ static void record(Slot *s, const Picture *pic, uint32_t image, Read *read)
     if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
         vkCmdBlitImage(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
                        nv2a_vk_present_filter_is() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    if (panel) {
+        panel_record(s->cmd, image, now, wrote);
+        now = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        wrote = DRAWN;
+    }
     if (read) {
         VkBufferImageCopy c = {0};
 
@@ -646,9 +726,9 @@ static void record(Slot *s, const Picture *pic, uint32_t image, Read *read)
     vkEndCommandBuffer(s->cmd);
 }
 
-/* Puts a picture in the window, with the video overlay or not; with that, it
- * may be none. 0: not now. -1: never again. */
-static int show(Picture *pic, int overlay, int watched)
+/* Puts a picture in the window, with the panel or not and the video overlay or
+ * not; with that, it may be none. 0: not now. -1: never again. */
+static int show(Picture *pic, int panel, int overlay, int watched)
 {
     Slot *s = &p.slot[p.next_slot];
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -687,7 +767,7 @@ static int show(Picture *pic, int overlay, int watched)
     note_fill();
     reading = watched && s_watch && p.can_read && read_make(&read);
     vkResetFences(p.dev, 1, &s->fence);
-    record(s, from, i, reading ? &read : NULL);
+    record(s, from, i, panel, reading ? &read : NULL);
     waits[0] = s->acquired;
     waits[1] = p.timeline;
     ti.waitSemaphoreValueCount = 2;
@@ -809,6 +889,8 @@ static DWORD WINAPI present_thread(LPVOID unused)
 {
     Picture *shown = NULL;
     unsigned count = 0;
+    ULONGLONG at = 0;                   /* of the last show() */
+    int was = 0;                        /* and the panel's mode then */
     Nv2aVkAspect aspect = NV2A_VK_ASPECT_AUTO;   /* and what was asked for */
     int filter = 0;
 
@@ -817,7 +899,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         Picture *pic;
         VkSurfaceCapabilitiesKHR c;
         VkExtent2D size;
-        int ok, quiet, overlay, again;
+        int ok, quiet, panel, overlay, again;
 
         AcquireSRWLockExclusive(&s_lock);
         quiet = !oldest();
@@ -828,10 +910,13 @@ static DWORD WINAPI present_thread(LPVOID unused)
         }
         pic = next_picture();
         ok = xbox_FramebufferWindowHandle() ? window_size(&c, &size) : -1;
+        panel = panel_mode();
         overlay = xbox_FramebufferOverlayState();
-        /* The last one again, with the overlay, or in a new size or shape. */
-        again = overlay == 2
+        /* The last one again, with another panel or overlay or in a new size. */
+        again = panel != was || overlay == 2
+             || (panel && GetTickCount64() - at >= (panel & MENU ? MENU_MS : PANEL_MS))
              || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is();
+        nv2a_vk_settings_poll();
         if (p.vsync != nv2a_vk_present_vsync_is()) {
             VkPresentModeKHR now = p.mode;
 
@@ -848,7 +933,9 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (!pic && (shown || overlay) && again && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
-            ok = show(shown, overlay, s_watch && s_watch_every == 1);
+            ok = show(shown, panel, overlay, s_watch && s_watch_every == 1);
+            at = GetTickCount64();
+            was = panel;
             AcquireSRWLockExclusive(&s_lock);
             s_stats.redrawn += ok > 0;
             ReleaseSRWLockExclusive(&s_lock);
@@ -856,9 +943,11 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (pic && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
-            ok = show(pic, overlay, s_watch && count++ % s_watch_every == 0);
+            ok = show(pic, panel, overlay, s_watch && count++ % s_watch_every == 0);
             if (ok > 0)
                 nv2a_perf_shown(pic->frame);
+            at = GetTickCount64();
+            was = panel;
         }
         if (pic) {
             AcquireSRWLockExclusive(&s_lock);
@@ -877,6 +966,12 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (ok < 0) {
             if (xbox_FramebufferWindowHandle())
                 stop("the window or the card is lost");
+            panel_stop();               /* closed, and the title goes on */
+            xbox_FramebufferWindowOnKey(NULL);
+#if defined(XBOXRECOMP_IMGUI)
+            xbox_FramebufferWindowOnInput(NULL);
+            nv2a_vk_menu_show(0);
+#endif
             InterlockedExchange(&p.closed, 1);
             SetEvent(p.idle);
             return 0;
@@ -988,6 +1083,23 @@ static const char *slot_make(Slot *s)
     return NULL;
 }
 
+/* F1: the menu. F10: the performance panel. */
+static int key_pressed(unsigned key)
+{
+#if defined(XBOXRECOMP_IMGUI)
+    if (key == VK_F10) {
+        nv2a_vk_panel_next();
+        return 1;
+    }
+    if (key == VK_F1) {
+        nv2a_vk_menu_show(!nv2a_vk_menu_open());
+        return 1;
+    }
+#endif
+    (void)key;
+    return 0;
+}
+
 static const char *open_window(void)
 {
     VkWin32SurfaceCreateInfoKHR wi = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
@@ -1033,6 +1145,11 @@ static const char *open_window(void)
         return "no thread";
     CloseHandle(th);
     xbox_FramebufferWindowSetExternal(3);       /* with the video overlay */
+    xbox_FramebufferWindowOnKey(key_pressed);
+#if defined(XBOXRECOMP_IMGUI)
+    xbox_FramebufferWindowOnInput(nv2a_vk_menu_message);
+#endif
+    nv2a_vk_settings_window();
     fprintf(stderr, "[NV2A-VK] presenting with Vulkan: %ux%u, %s, %s queue\n", p.size.width,
             p.size.height, mode_name(p.mode), p.shared ? "the only" : "its own");
     return NULL;

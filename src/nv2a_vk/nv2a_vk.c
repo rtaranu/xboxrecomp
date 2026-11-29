@@ -34,6 +34,7 @@
 #include "nv2a_vk_api.h"
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_settings.h"
 #include "nv2a_vk_tex.h"
 #include "nv2a_vk_vtx.h"
 #include "nv2a_vk_spirv.h"
@@ -264,6 +265,7 @@ static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
+static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
 
 static Nv2aVkStats s_stats;
@@ -5018,6 +5020,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     picture = nv2a_vk_present_take(s_classes[cls].format, w, h, &image);
     if (picture < 0)
         return -1;
+    InterlockedExchange(&s_picture, (LONG)(*scale << 28 | w / *scale << 14 | h / *scale));
     end_rendering();
     begin_recording();
     if (s)
@@ -5209,6 +5212,17 @@ void nv2a_vk_anisotropy(int most)
 }
 
 int nv2a_vk_anisotropy_is(void) { return (int)s_aniso; }
+
+const char *nv2a_vk_card(void) { return g.props.deviceName; }
+
+uint32_t nv2a_vk_picture(uint32_t *w, uint32_t *h)
+{
+    uint32_t v = (uint32_t)s_picture;
+
+    *w = v >> 14 & 0x3FFF;
+    *h = v & 0x3FFF;
+    return v >> 28;
+}
 
 void nv2a_vk_aspect(Nv2aVkAspect aspect)
 {
@@ -6007,8 +6021,8 @@ void nv2a_vk_init_from_env(void)
         return;
     if (!nv2a_vk_present_possible())
         fprintf(stderr, "[NV2A-VK] not used: no window output on this host\n");
-    else
-        nv2a_vk_init();
+    else if (nv2a_vk_init())
+        nv2a_vk_settings_load();
 }
 
 void nv2a_vk_cpu_vertices(int on) { g.cpu_vertices = on; }

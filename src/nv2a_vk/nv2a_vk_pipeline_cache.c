@@ -27,14 +27,14 @@ const char *nv2a_vk_pipeline_cache_path(void)
 {
     static char path[1024];
     static int known;
-    const char *e = getenv("RECOMP_NV2A_VK_PIPELINE_CACHE");
+    const char *e = getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"), *s = getenv("RECOMP_NV2A_VK_SETTINGS");
 
     if (known)
         return path;
     known = 1;
     if (e && *e)
         snprintf(path, sizeof path, "%s", strcmp(e, "0") ? e : "");
-    else {
+    else if (!s || strcmp(s, "0")) {    /* a run that keeps nothing */
 #if defined(_WIN32)
         DWORD n = GetModuleFileNameA(NULL, path, sizeof path - sizeof "nv2a.cache");
         char *end;

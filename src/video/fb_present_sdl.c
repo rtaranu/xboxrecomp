@@ -469,6 +469,12 @@ void *xbox_FramebufferWindowHandle(void)
     return NULL;
 }
 
+void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { (void)fn; }
+void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l))
+{
+    (void)fn;
+}
+
 void xbox_FramebufferWindowSetExternal(int on)
 {
     (void)on;

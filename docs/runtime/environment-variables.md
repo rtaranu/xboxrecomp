@@ -126,12 +126,14 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_SHADER_COMPILE=off\|async\|sync` | async | With the above: pipelines with the title's state compiled in, many times as fast on the GPU ([why](../technical/nv2a-vulkan.md#shaders)). `async`: compiled by other threads; pipelines that read the state draw until then. `sync`: each compiled before its first draw, to compare. `off`: none. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_ANISO=title\|2\|4\|8\|16` | title | With the above: at least this anisotropy, for textures with mip levels that the title filters. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_ASPECT=auto\|4:3\|16:9\|stretch` | auto | With the above: the picture's aspect ratio in the window. `auto`: 16:9 when the title sets a widescreen display mode, else 4:3. | `nv2a_vk.c` |
-| `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere. | `nv2a_vk_pipeline_cache.c` |
+| `RECOMP_NV2A_VK_SETTINGS=<path>` | `nv2a.ini` beside the executable | With the above: where what is chosen in the window (F1 menu, F10, F11) is kept. `0`: nowhere, and none is read, for scripted runs ([what is kept](../technical/nv2a-vulkan.md#settings)). | `nv2a_vk_settings.c` |
+| `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere, as with `RECOMP_NV2A_VK_SETTINGS=0` when this is not set. | `nv2a_vk_pipeline_cache.c` |
 | `RECOMP_NV2A_VK_PRESENT_DUMP=<prefix>` | off | With the above: every 120th picture, as the window gets it, to `<prefix>NNNN.bmp`. | `nv2a_vk_present.c` |
 | `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1-3` | 2 | With `touch` or `never`: frames recorded while the GPU works on earlier ones. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
 | `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
 | `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames per capture. | `nv2a_capture.c` |
+| `RECOMP_NV2A_VK_PANEL=off\|line\|graph\|full` | off | Starts with the performance panel off, as a line, with the frame graph, or with all graphs; F10 changes it. With `RECOMP_NV2A_VK`, on Windows, in a build with `XBOXRECOMP_IMGUI` ([what it shows](../technical/nv2a-vulkan.md#the-panel)). | `nv2a_vk_panel.cpp` |
 | `RECOMP_PERF_LOG=<s>` | off | A `[PERF]` line every s seconds: where the frames' time went ([what it says](../technical/nv2a-vulkan.md#where-a-frames-time-goes)). Any rasteriser. | `nv2a_perf.c` |
 | `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |
 | `RECOMP_FIND_QUAD` | off | Scans once for quad vertices. | `nv2a_pb_exec.c` |

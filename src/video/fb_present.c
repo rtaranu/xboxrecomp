@@ -48,6 +48,8 @@
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 
 static volatile LONG s_fb_running;
+static int (*s_fb_on_key)(unsigned key);    /* its keys */
+static int (*s_fb_on_input)(unsigned message, uintptr_t w, intptr_t l);
 static volatile LONG s_fb_external;   /* a host renderer presents (video_player.h) */
 static HWND volatile s_fb_hwnd;
 static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
@@ -313,6 +315,17 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == WM_SYSKEYDOWN && w == VK_RETURN)
         return 0;                       /* auto-repeat of Alt+Enter */
+    /* F10 comes as a system key; let through, it opens the window's menu. */
+    if ((m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) && w == VK_F10 && s_fb_on_key) {
+        if (m == WM_SYSKEYDOWN && !(l & (1 << 30)))
+            s_fb_on_key(VK_F10);
+        return 0;
+    }
+    if (m == WM_KEYDOWN && w >= VK_F1 && w <= VK_F12 && !(l & (1 << 30)) && s_fb_on_key
+        && s_fb_on_key((unsigned)w))
+        return 0;
+    if (s_fb_on_input && s_fb_on_input(m, w, l))
+        return 0;
     if (m == WM_FB_FULLSCREEN) {
         if ((w != 0) != (s_full != 0))
             fb_toggle_fullscreen(h);
@@ -691,6 +704,13 @@ void *xbox_FramebufferWindowHandle(void)
 void xbox_FramebufferWindowSetExternal(int on)
 {
     InterlockedExchange(&s_fb_external, on);
+}
+
+void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { s_fb_on_key = fn; }
+
+void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l))
+{
+    s_fb_on_input = fn;
 }
 
 int xbox_FramebufferWindowFullscreen(int on)

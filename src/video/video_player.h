@@ -74,6 +74,12 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws);
  * keep it for itself; then 3, and it draws the video overlay too. */
 void *xbox_FramebufferWindowHandle(void);
 void  xbox_FramebufferWindowSetExternal(int on);
+/* A function key pressed in the window, on its thread: nonzero if it was the
+ * renderer's. Its number is Windows's (VK_F1 is 0x70). */
+void  xbox_FramebufferWindowOnKey(int (*fn)(unsigned key));
+/* And the window's other input, with Windows' numbers: nonzero, it is taken and
+ * the title does not get it. */
+void  xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l));
 /* For 3. Whether the video overlay is to be drawn: 0 no, 1 as it was, 2 there is
  * a new frame, or it is no longer there. And draws it, over 640x480 pixels,
  * 0xAARRGGBB; its new frame's memory is the title's again then. One thread. */
