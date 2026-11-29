@@ -353,6 +353,7 @@ static struct {
      * those and read it with the framebuffer's pitch: horizontal noise. The
      * biggest surface drawn since the last flip is the one being presented. */
     uint32_t drawn_pitch, drawn_x, drawn_y, drawn_w, drawn_h, drawn_bpp;
+    uint32_t drawn_format;              /* its SET_SURFACE_FORMAT colour field */
     int drawn_stale;      /* set at a flip: the next draw starts a new frame */
     uint64_t pixels;
     uint32_t pixel_max;   /* brightest value any pixel write carried */
@@ -686,6 +687,7 @@ static void note_drawn(void)
     s_gpu.drawn_offset = s_gpu.color_offset;
     s_gpu.drawn_pitch = s_gpu.pitch;
     s_gpu.drawn_bpp = surface_bpp();
+    s_gpu.drawn_format = s_gpu.format & 0xF;
     s_gpu.drawn_x = s_gpu.clip_x; s_gpu.drawn_y = s_gpu.clip_y;
     s_gpu.drawn_w = s_gpu.clip_w; s_gpu.drawn_h = s_gpu.clip_h;
 }
@@ -714,6 +716,30 @@ static uint32_t surface_bpp(void)
     if (!s_gpu.clip_w)
         return 0;
     return s_gpu.pitch / s_gpu.clip_w;
+}
+
+/* nv2a_pb_exec_shown_format(), below with the flip count. */
+static void nv2a_pb_exec_shown_is(uint32_t format);
+
+/* A 16-bit colour surface's pixels by its SET_SURFACE_FORMAT colour field:
+ * 1 X1R5G5B5 with the top bit 0, 2 the same with it 1, otherwise R5G6B5.
+ * Every 16-bit pixel used to be 5:6:5, so Fable's X1R5G5B5 front buffer came
+ * out in the wrong colours from the CPU rasteriser. */
+static uint16_t pack16(uint32_t argb, uint32_t format)
+{
+    if (format == 1 || format == 2)
+        return (uint16_t)((format == 2 ? 0x8000u : 0u) | ((argb >> 9) & 0x7C00)
+                          | ((argb >> 6) & 0x03E0) | ((argb >> 3) & 0x001F));
+    return (uint16_t)(((argb >> 8) & 0xF800) | ((argb >> 5) & 0x07E0)
+                      | ((argb >> 3) & 0x001F));
+}
+
+/* As 0x00RRGGBB, each part's low bits zero. */
+static uint32_t unpack16(uint32_t t, uint32_t format)
+{
+    if (format == 1 || format == 2)
+        return ((t & 0x7C00u) << 9) | ((t & 0x03E0u) << 6) | ((t & 0x001Fu) << 3);
+    return ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5) | ((t & 0x001Fu) << 3);
 }
 
 
@@ -748,6 +774,7 @@ static void dump_surface_bmp(void)
     uint32_t w = drawn ? s_gpu.drawn_w : s_gpu.clip_w;
     uint32_t h = drawn ? s_gpu.drawn_h : s_gpu.clip_h, y, x;
     uint32_t bpp = drawn ? s_gpu.drawn_bpp : surface_bpp();
+    uint32_t format = drawn ? s_gpu.drawn_format : s_gpu.format & 0xF;
     uint32_t row_bytes, pad, filesz;
     uint8_t hdr[54];
     FILE *f;
@@ -789,10 +816,10 @@ static void dump_surface_bmp(void)
                 bgr[1] = (uint8_t)(v >> 8);
                 bgr[2] = (uint8_t)(v >> 16);
             } else {
-                uint16_t v = ((const uint16_t *)row)[cx + x];
-                bgr[0] = (uint8_t)(( v        & 0x1F) << 3);
-                bgr[1] = (uint8_t)(((v >>  5) & 0x3F) << 2);
-                bgr[2] = (uint8_t)(((v >> 11) & 0x1F) << 3);
+                uint32_t v = unpack16(((const uint16_t *)row)[cx + x], format);
+                bgr[0] = (uint8_t)(v);
+                bgr[1] = (uint8_t)(v >> 8);
+                bgr[2] = (uint8_t)(v >> 16);
             }
             fwrite(bgr, 1, 3, f);
         }
@@ -1075,6 +1102,7 @@ static void show_cleared_surface(void)
      * shows the buffer being written right now, half a frame at a time; past
      * the first flip the window is repointed at the finished one instead. */
     if (s_gpu.flips == 0) {
+        nv2a_pb_exec_shown_is(s_gpu.format & 0xF);
         xbox_FramebufferWindowSet(dma_resolve(s_gpu.color_offset), s_gpu.pitch);
         xbox_FramebufferWindowSetAA(s_gpu.aa_sy > 1.5f ? 2 : 1);
     }
@@ -1149,9 +1177,7 @@ static void clear_surface(uint32_t param)
         uint32_t sh = 1u << ((s_gpu.format >> 24) & 0xF);
         uint32_t x0 = s_gpu.clip_x, x1 = s_gpu.clip_x + s_gpu.clip_w;
         uint32_t y0 = s_gpu.clip_y, y1 = s_gpu.clip_y + s_gpu.clip_h;
-        uint16_t v16 = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
-                                | ((s_gpu.clear_color >> 5) & 0x07E0)
-                                | ((s_gpu.clear_color >> 3) & 0x001F));
+        uint16_t v16 = pack16(s_gpu.clear_color, s_gpu.format & 0xF);
         if ((s_gpu.clear_rect_set & 3) == 3) {
             x0 = s_gpu.clear_rect_h & 0xFFFF; x1 = (s_gpu.clear_rect_h >> 16) + 1;
             y0 = s_gpu.clear_rect_v & 0xFFFF; y1 = (s_gpu.clear_rect_v >> 16) + 1;
@@ -1176,10 +1202,8 @@ static void clear_surface(uint32_t param)
                 p[x] = s_gpu.clear_color;
         } else if (bpp == 2) {
             /* The clear value is always given as A8R8G8B8; a 16-bit surface
-             * takes the same colour reduced to 5:6:5. */
-            uint16_t v = (uint16_t)(((s_gpu.clear_color >> 8) & 0xF800)
-                                  | ((s_gpu.clear_color >> 5) & 0x07E0)
-                                  | ((s_gpu.clear_color >> 3) & 0x001F));
+             * takes the same colour reduced to its own format. */
+            uint16_t v = pack16(s_gpu.clear_color, s_gpu.format & 0xF);
             uint16_t *p = (uint16_t *)row + s_gpu.clip_x;
             for (x = 0; x < s_gpu.clip_w; x++)
                 p[x] = v;
@@ -1714,9 +1738,7 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
         if (bpp == 4) {
             dst = ((const uint32_t *)row)[xi];
         } else if (bpp == 2) {
-            uint32_t t = ((const uint16_t *)row)[xi];
-            dst = 0xFF000000u | ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5)
-                | ((t & 0x001Fu) << 3);
+            dst = 0xFF000000u | unpack16(((const uint16_t *)row)[xi], s_gpu.format & 0xF);
         }
         for (k = 0; k < 4; k++) {           /* r g b a, 0..1 */
             int sh = k == 3 ? 24 : 16 - 8 * k;
@@ -1749,17 +1771,14 @@ static void put_pixel(uint8_t *mem, uint32_t bpp, int x, int y, uint32_t argb)
         if (bpp == 4) {
             old = ((const uint32_t *)row)[xi];
         } else {
-            uint32_t t = ((const uint16_t *)row)[xi];
-            old = ((t & 0xF800u) << 8) | ((t & 0x07E0u) << 5) | ((t & 0x001Fu) << 3);
+            old = unpack16(((const uint16_t *)row)[xi], s_gpu.format & 0xF);
         }
         argb = (argb & ~keep) | (old & keep);
     }
     if (bpp == 4) {
         ((uint32_t *)row)[xi] = argb;
     } else if (bpp == 2) {
-        ((uint16_t *)row)[xi] = (uint16_t)(((argb >> 8) & 0xF800)
-                                        | ((argb >> 5) & 0x07E0)
-                                        | ((argb >> 3) & 0x001F));
+        ((uint16_t *)row)[xi] = pack16(argb, s_gpu.format & 0xF);
     }
 }
 
@@ -5043,6 +5062,21 @@ uint32_t nv2a_pb_flip_count(void)
     return *(volatile uint32_t *)&s_gpu.flips;
 }
 
+/* The colour format (SET_SURFACE_FORMAT's field) of the picture handed to the
+ * window last, for its 16-bit pixels: 1 and 2 are X1R5G5B5, the rest R5G6B5.
+ * Any thread. */
+static volatile uint32_t s_shown_format;
+
+uint32_t nv2a_pb_exec_shown_format(void)
+{
+    return s_shown_format;
+}
+
+static void nv2a_pb_exec_shown_is(uint32_t format)
+{
+    s_shown_format = format;
+}
+
 /* The hold's line in the periodic [GPU] report, then reset. */
 static void flip_hold_report(void)
 {
@@ -5736,6 +5770,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (done) {
             extern void xbox_FramebufferWindowPresent(uint32_t, uint32_t);
 
+            nv2a_pb_exec_shown_is(s_gpu.drawn_offset ? s_gpu.drawn_format
+                                                     : s_gpu.format & 0xF);
             xbox_FramebufferWindowSet(dma_resolve(done), done_pitch);
             xbox_FramebufferWindowSetAA(aa_sy);
             if (!shown)
