@@ -63,8 +63,10 @@ static size_t host_free_run(uintptr_t host, size_t limit)
  * layout maps, so right after them is when a fixed host address is most likely
  * to still be free; asked for lazily, deep into boot, the range was taken by
  * something else nearly every run. MEM_RESERVE only: commits happen where a
- * title commits, as on the console. */
-int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top)
+ * title commits, as on the console. `held`: bytes from the start of the range
+ * the layout has already reserved for it, out of its own hold on the guest
+ * window, so nothing else in the process could take them; 0: none. */
+int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top, size_t held)
 {
     size_t bytes;
     void *host;
@@ -83,13 +85,20 @@ int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top)
     s_lo = (uint32_t)mirror_top;
     host = (void *)((uintptr_t)s_lo + (uintptr_t)offset);
 
-    bytes = host_free_run((uintptr_t)host, GUEST_VMEM_TOP - s_lo) & ~(size_t)0xFFFF;
-    if (bytes && !VirtualAlloc(host, bytes, MEM_RESERVE, PAGE_NOACCESS))
-        bytes = 0;
-    if (!bytes) {
-        fprintf(stderr, "  Extended VMA: could not reserve host memory at %p (error %lu);"
-                        " the tracker stays off\n", host, GetLastError());
-        return 0;
+    if (held) {
+        bytes = held;
+    } else {
+        bytes = host_free_run((uintptr_t)host, GUEST_VMEM_TOP - s_lo) & ~(size_t)0xFFFF;
+        if (!bytes) {
+            fprintf(stderr, "  Extended VMA: host memory at %p is taken; the tracker stays off\n",
+                    host);
+            return 0;
+        }
+        if (!VirtualAlloc(host, bytes, MEM_RESERVE, PAGE_NOACCESS)) {
+            fprintf(stderr, "  Extended VMA: could not reserve host memory at %p (error %lu);"
+                            " the tracker stays off\n", host, GetLastError());
+            return 0;
+        }
     }
     s_top = s_lo + (uint32_t)bytes;
     s_pages = calloc(bytes / VMEM_PAGE, sizeof s_pages[0]);

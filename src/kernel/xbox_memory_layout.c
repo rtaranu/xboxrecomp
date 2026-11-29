@@ -169,11 +169,9 @@ static HANDLE g_contig_mapping = NULL;
  * it: split the placeholder (VirtualFree MEM_RELEASE|MEM_PRESERVE_PLACEHOLDER)
  * and replace that piece with a view (MapViewOfFile3) or with private memory
  * (VirtualAlloc2), both with MEM_REPLACE_PLACEHOLDER. Nothing else in the
- * process can be placed inside the window in between. One exception, opt-in:
- * under RECOMP_EXT_VMA the range above the mirrors is released outright for
- * guest_vmem, which reserves it with a plain VirtualAlloc. Another
- * thread could take it in that gap; guest_vmem then reports the reservation
- * failed and stays off, which is detectable, not corrupting.
+ * process can be placed inside the window in between. Under RECOMP_EXT_VMA
+ * the range above the mirrors (or the arena) becomes guest_vmem's reservation
+ * the same way, with MEM_RESERVE | MEM_REPLACE_PLACEHOLDER.
  *
  * Both functions are resolved at run time from kernelbase.dll: they need
  * Windows 10 1803 or later, and Wine has them too. Without them, the fallback
@@ -3897,6 +3895,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         uint64_t mirror_top = (uint64_t)g_memory_size * (1u + XBOX_NUM_MIRRORS);
         uint64_t mirror_lo = g_memory_size;
         uint64_t ext;
+        size_t held = 0;
 
         if (xbox_mem2_on()) {       /* mem2: the tracker starts above the arena */
             mirror_lo = g_xbox_arena_top;
@@ -3905,17 +3904,24 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         }
         ext = ext_vma_span(mirror_top);
 
-        /* guest_vmem reserves its range itself, with a plain fixed-address
-         * reservation, and only where the host reports it free. Our own hold
-         * on that range has to go first: on Windows the 4 GB placeholder
-         * window covers it, on POSIX the span above. Nothing happens here
-         * with the switch off. */
+        /* The range is the title's, as on the console, where nothing else
+         * lives in its address space. On Windows the 4 GB placeholder window
+         * covers it: that piece becomes the tracker's reservation in one call,
+         * never free in between, so nothing else in the process (a GPU driver
+         * starting meanwhile) can land there. On POSIX the span above holds
+         * it and is released for guest_vmem's own fixed reservation. Nothing
+         * happens here with the switch off. */
         if (ext) {
             uintptr_t host = (uintptr_t)(mirror_top + (uint64_t)g_memory_offset);
 #if defined(_WIN32)
             if (win_in_window(host, (size_t)ext)) {
                 win_split_placeholder(host, (size_t)ext);
-                VirtualFree((LPVOID)host, 0, MEM_RELEASE);
+                if (s_VirtualAlloc2(GetCurrentProcess(), (PVOID)host, (SIZE_T)ext,
+                                    MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                                    PAGE_NOACCESS, NULL, 0))
+                    held = (size_t)ext;
+                else            /* guest_vmem then reserves what is still free */
+                    VirtualFree((LPVOID)host, 0, MEM_RELEASE);
             }
 #else
             if (g_span_base && host >= (uintptr_t)g_span_base
@@ -3923,7 +3929,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                 VirtualFree((LPVOID)host, (SIZE_T)ext, MEM_RELEASE);
 #endif
         }
-        guest_vmem_init(g_memory_offset, mirror_lo, mirror_top);
+        guest_vmem_init(g_memory_offset, mirror_lo, mirror_top, held);
     }
 
     /*

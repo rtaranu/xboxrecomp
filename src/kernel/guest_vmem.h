@@ -30,8 +30,10 @@
  * host address minus guest address; the mirrors occupy [mirror_lo, mirror_top).
  * Does nothing unless RECOMP_EXT_VMA is set, or when the mirrors already reach
  * the top of user space (a 128 MB map), where there is nothing above them to
- * track. Returns 1 when the tracker is live. */
-int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top);
+ * track. `held`: bytes at the start of the range the caller already reserved
+ * for the tracker (MEM_RESERVE), or 0 to have it reserve what the host has free.
+ * Returns 1 when the tracker is live. */
+int guest_vmem_init(ptrdiff_t offset, uint64_t mirror_lo, uint64_t mirror_top, size_t held);
 void guest_vmem_shutdown(void);
 
 /* True once guest_vmem_init has succeeded. */
