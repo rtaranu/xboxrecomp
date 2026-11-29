@@ -109,6 +109,11 @@ void nv2a_vk_wait(void);
 /* Everything drawn, into guest memory. On the executor's thread. */
 void nv2a_vk_store(void);
 
+/* The card, and the title's size of the last picture shown and how many times as
+ * wide and high it was drawn; 0: none yet. For the menu; any thread. */
+const char *nv2a_vk_card(void);
+uint32_t nv2a_vk_picture(uint32_t *w, uint32_t *h);
+
 /* Totals since the start, for tools. */
 typedef struct {
     unsigned draws, vertices, refused;

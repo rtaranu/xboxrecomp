@@ -17,9 +17,14 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_pipeline_cache.h"
 #include "nv2a_vk_present.h"
+#include "nv2a_vk_settings.h"
 #include "../d3d/d3d8_swizzle.h"
 #if defined(_WIN32)
 #include <windows.h>
+#if defined(XBOXRECOMP_IMGUI)
+#include "nv2a_vk_panel.h"
+#include "nv2a_vk_menu.h"
+#endif
 #else
 #include <sys/mman.h>
 #include <unistd.h>
@@ -4819,6 +4824,153 @@ static void test_aspects(void)
     CHECK(nv2a_vk_present_fill(1280, 960) == 2 && nv2a_vk_present_fill(3840, 2160) == 4);
 }
 
+static const char *s_ini = "nv2a-vk-draw-test.ini";
+
+static void ini_write(const char *text)
+{
+    FILE *f = fopen(s_ini, "wb");
+
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+static int ini_is(const char *want)
+{
+    char text[1024] = "", *at = text;
+    FILE *f = fopen(s_ini, "rb");
+
+    if (!f)
+        return 0;
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    while (*at == '#') {                        /* the heading */
+        at = strchr(at, '\n');
+        if (!at)
+            return 0;
+        at++;
+    }
+    return strcmp(at, want) == 0;
+}
+
+static int set_to(int which, const char *value)
+{
+    return strcmp(nv2a_vk_setting_value(which, nv2a_vk_setting_is(which)), value) == 0;
+}
+
+static void test_settings(void)
+{
+    int i, v;
+
+    remove(s_ini);
+    nv2a_vk_settings_load_from(s_ini);
+    for (i = 0; i < NV2A_VK_SETTINGS; i++)      /* the defaults */
+        CHECK(nv2a_vk_setting_name(i) && nv2a_vk_setting_is(i)
+              == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE
+                  || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC));
+    CHECK(s_console_wide == 0 && !ini_is(""));
+    CHECK(!nv2a_vk_setting_name(NV2A_VK_SETTINGS) && !nv2a_vk_setting_name(-1));
+    for (v = 0; nv2a_vk_setting_value(NV2A_VK_SET_SCALE, v); v++)
+        ;
+    CHECK(v == NV2A_VK_SCALES + 1 && !nv2a_vk_setting_value(NV2A_VK_SET_SCALE, -1));
+
+    /* What is chosen is done, and kept; what is not, is not written. */
+    nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 3);
+    nv2a_vk_setting_choose(NV2A_VK_SET_ASPECT, 2);
+    nv2a_vk_setting_choose(NV2A_VK_SET_ASPECT, 4);
+    nv2a_vk_setting_choose(NV2A_VK_SETTINGS, 0);
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_16_9);
+    CHECK(ini_is("scale=3\naspect=16:9\n"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_ANISO, 0);
+    CHECK(nv2a_vk_anisotropy_is() == 1 && ini_is("scale=3\nanisotropy=title\naspect=16:9\n"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_ANISO, 1);
+    CHECK(nv2a_vk_anisotropy_is() == 2);
+    nv2a_vk_scale(1);                           /* the program's own is not kept */
+    nv2a_vk_aspect(NV2A_VK_ASPECT_AUTO);
+    nv2a_vk_anisotropy(1);
+    nv2a_vk_settings_load_from(s_ini);
+    CHECK(nv2a_vk_scale_is() == 3 && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_16_9
+          && nv2a_vk_anisotropy_is() == 2);
+
+    nv2a_vk_setting_choose(NV2A_VK_SET_AA, 5);
+    CHECK(nv2a_vk_samples_is() == 4 && nv2a_vk_shade_samples_is() && set_to(NV2A_VK_SET_AA, "ssaa4"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_AA, 3);
+    CHECK(nv2a_vk_samples_is() == 8 && !nv2a_vk_shade_samples_is());
+    nv2a_vk_shade_samples(1);
+    CHECK(set_to(NV2A_VK_SET_AA, "ssaa8"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_AA, 0);
+    CHECK(nv2a_vk_samples_is() == 1 && !nv2a_vk_shade_samples_is() && set_to(NV2A_VK_SET_AA, "off"));
+
+    /* All of them, with what is not known left out. */
+    ini_write("# a line\r\nscale=fit\r\nantialiasing=msaa4\r\nalpha_test_aa=soft\r\n"
+              "anisotropy=16\r\naspect=stretch\r\nwidescreen=on\r\n"
+              "filter=point\r\nvsync=fifo\r\nfullscreen=on\r\npanel=3\r\nother=1\r\nscale=9\r\n"
+              "nonsense");
+    nv2a_vk_settings_load_from(s_ini);
+    CHECK(nv2a_vk_samples_is() == 4);
+    CHECK(nv2a_vk_alpha_test_aa_is() == NV2A_VK_ALPHA_TEST_AA_SOFT);
+    CHECK(set_to(NV2A_VK_SET_AA, "msaa4") && set_to(NV2A_VK_SET_ALPHA_TEST_AA, "soft"));
+    CHECK(set_to(NV2A_VK_SET_SCALE, "fit") && set_to(NV2A_VK_SET_ANISO, "16")
+          && set_to(NV2A_VK_SET_ASPECT, "stretch") && set_to(NV2A_VK_SET_WIDESCREEN, "on")
+          && set_to(NV2A_VK_SET_FILTER, "point") && set_to(NV2A_VK_SET_VSYNC, "fifo")
+          && set_to(NV2A_VK_SET_PANEL, "off"));
+    CHECK(s_console_wide == 1 && s_full == 0);  /* that when there is a window */
+    nv2a_vk_settings_poll();
+    nv2a_vk_settings_window();
+    CHECK(s_full == 1);
+    /* The console's setting is the next start's. */
+    nv2a_vk_setting_choose(NV2A_VK_SET_WIDESCREEN, 0);
+    CHECK(s_console_wide == 1 && set_to(NV2A_VK_SET_WIDESCREEN, "off"));
+    CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+                 "aspect=stretch\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=on\n"));
+    s_full = 0;                                 /* by the window's own key */
+    nv2a_vk_settings_poll();
+    CHECK(ini_is("scale=fit\nantialiasing=msaa4\nalpha_test_aa=soft\nanisotropy=16\n"
+                 "aspect=stretch\nwidescreen=off\nfilter=point\nvsync=fifo\nfullscreen=off\n"));
+
+    /* The environment wins, and is not written. */
+#if defined(_WIN32)
+    _putenv_s("RECOMP_NV2A_VK_SCALE", "2");
+    _putenv_s("RECOMP_VIDEO", "p");
+    ini_write("scale=4\nwidescreen=on\nfullscreen=on\n");
+    s_console_wide = -1;
+    nv2a_vk_scale(2);
+    nv2a_vk_settings_load_from(s_ini);
+    CHECK(nv2a_vk_scale_is() == 2 && s_console_wide == -1);
+    CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_SCALE), "RECOMP_NV2A_VK_SCALE"));
+    CHECK(!strcmp(nv2a_vk_setting_forced(NV2A_VK_SET_WIDESCREEN), "RECOMP_VIDEO"));
+    CHECK(!nv2a_vk_setting_forced(NV2A_VK_SET_ASPECT));
+    nv2a_vk_setting_choose(NV2A_VK_SET_FILTER, 1);
+    CHECK(ini_is("scale=4\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
+    nv2a_vk_setting_choose(NV2A_VK_SET_SCALE, 1);
+    CHECK(nv2a_vk_scale_is() == 1);
+    CHECK(ini_is("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
+    _putenv_s("RECOMP_NV2A_VK_SCALE", "");
+    _putenv_s("RECOMP_VIDEO", "");
+    /* RECOMP_NV2A_VK_SETTINGS: another file, or none. */
+    _putenv_s("RECOMP_NV2A_VK_SETTINGS", s_ini);
+    nv2a_vk_settings_load();
+    CHECK(s_console_wide == 1);
+    _putenv_s("RECOMP_NV2A_VK_SETTINGS", "0");
+    nv2a_vk_settings_load();
+    CHECK(s_console_wide == 0);
+    nv2a_vk_setting_choose(NV2A_VK_SET_FILTER, 0);
+    CHECK(ini_is("scale=1\nwidescreen=on\nfilter=linear\nfullscreen=on\n"));
+    _putenv_s("RECOMP_NV2A_VK_SETTINGS", "");
+#endif
+    nv2a_vk_settings_load_from(NULL);
+    remove(s_ini);
+    s_full = 0;
+    nv2a_vk_scale(1);
+    nv2a_vk_aspect(NV2A_VK_ASPECT_AUTO);
+    nv2a_vk_anisotropy(1);
+    nv2a_vk_samples(1);
+    nv2a_vk_alpha_test_aa(NV2A_VK_ALPHA_TEST_AA_SHARP);
+    nv2a_vk_present_filter(0);
+    nv2a_vk_present_vsync(1);
+}
+
 static void test_modes(void)
 {
     static const VkPresentModeKHR all[] = {
@@ -4870,6 +5022,406 @@ static int redrawn_since(unsigned n)
         Sleep(5);
     return shown_stats().redrawn != n;
 }
+
+#if defined(XBOXRECOMP_IMGUI)
+/* What is drawn on the black in this part. */
+static unsigned drawn(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    unsigned n = 0;
+    uint32_t x, y;
+
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+            n += at(x, y) != 0;
+    return n;
+}
+
+static int seen_after(LONG count, unsigned ms)
+{
+    unsigned i;
+
+    for (i = 0; i < ms / 5 && s_seen_count == count; i++)
+        Sleep(5);
+    return s_seen_count != count;
+}
+
+#define GW 1280u
+#define GH 960u
+#define GROUND 0x406080u                        /* the picture's one colour */
+
+static unsigned count_of(uint32_t color)
+{
+    unsigned n = 0, i;
+
+    for (i = 0; i < GW * GH; i++)
+        n += (s_seen[i] & 0xFFFFFFu) == color;
+    return n;
+}
+
+/* The most pixels of a colour in a column, and how many columns have that many. */
+static unsigned tallest(uint32_t color, unsigned *columns, uint32_t y0, uint32_t y1)
+{
+    unsigned best = 0, n;
+    uint32_t x, y;
+
+    *columns = 0;
+    for (x = 0; x < GW; x++) {
+        for (n = 0, y = y0; y < y1; y++)
+            n += at(x, y) == color;
+        if (n > best) {
+            best = n;
+            *columns = 0;
+        }
+        *columns += n == best && n;
+    }
+    return best;
+}
+
+/* Pixels of them, in a part of the graph with no text. */
+static unsigned ticks(uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1)
+{
+    unsigned n = 0;
+    uint32_t x, y;
+
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+            n += at(x, y) == 0xF0F0F0u;
+    return n;
+}
+
+static void panel_box(uint32_t *x0, uint32_t *y0, uint32_t *x1, uint32_t *y1)
+{
+    uint32_t x, y;
+
+    *x0 = GW, *y0 = GH, *x1 = *y1 = 0;
+    for (y = 0; y < GH; y++)
+        for (x = 0; x < GW; x++)
+            if (at(x, y) != GROUND) {
+                *x0 = x < *x0 ? x : *x0;
+                *y0 = y < *y0 ? y : *y0;
+                *x1 = x > *x1 ? x : *x1;
+                *y1 = y > *y1 ? y : *y1;
+            }
+}
+
+static void in_phase(int phase, double ms)
+{
+    int was = nv2a_perf_phase(phase);
+
+    s_clock += (uint64_t)(ms * 1e6);
+    nv2a_perf_phase(was);
+}
+
+static void sample(int part, int n)
+{
+    int was = nv2a_perf_part(part), phase = nv2a_perf_phase(NV2A_PERF_WORK);
+
+    while (n--)
+        nv2a_perf_sample();
+    nv2a_perf_phase(phase);
+    nv2a_perf_part(was);
+}
+
+/* A frame made up, in milliseconds. */
+static void frame(double title, double hold, double work, double gpu_wait, double once, double gpu)
+{
+    uint32_t id = nv2a_perf_frame_open();
+
+    in_phase(NV2A_PERF_TITLE, title);
+    in_phase(NV2A_PERF_HOLD, hold);
+    sample(NV2A_PERF_COMMANDS, 4);
+    sample(NV2A_PERF_DRAWS, 2);
+    sample(NV2A_PERF_VERTICES, 1);
+    sample(NV2A_PERF_TEXTURES, 1);
+    in_phase(NV2A_PERF_WORK, work);
+    in_phase(NV2A_PERF_GPU, gpu_wait);
+    in_phase(NV2A_PERF_NEW_TEXTURES, once);
+    in_phase(NV2A_PERF_PIPELINES, once * 2);
+    nv2a_perf_gpu(id, gpu);
+    nv2a_perf_frame();
+}
+
+/* A flip late or early, its picture on time. */
+static void even_frame(double ms)
+{
+    static uint64_t shown;
+    uint32_t id = nv2a_perf_frame_open();
+    uint64_t now;
+
+    frame(0, 0, ms, 0, 0, 0);
+    now = s_clock;
+    s_clock = shown += 16666667u;
+    nv2a_perf_shown(id);
+    s_clock = now;
+}
+
+/* With the numbers of now, which are kept half a second. */
+static void panel_settled(void)
+{
+    LONG count;
+
+    Sleep(600);
+    count = s_seen_count;
+    CHECK(seen_after(count, 900));
+    count = s_seen_count;
+    CHECK(seen_after(count, 900));
+}
+
+/* What the graphs say of made-up frames. The plot is 4.5 lines of 14 pixels high
+ * and 24 wide: 63 and 336. 16.67 ms is what the frames take; the scale is two of
+ * it. */
+static void test_panel_graphs(void)
+{
+    static const uint32_t blue = 0x3987E5u, orange = 0xD95926u, aqua = 0x199E70u;
+    static const uint32_t yellow = 0xC98500u, violet = 0x9085E9u, magenta = 0xD55181u;
+    uint32_t x0, y0, x1, y1, bx0, by0, bx1, by1;
+    unsigned n, columns;
+    int i;
+
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF000000u | GROUND);
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, GW, GH, SWP_NOACTIVATE | SWP_NOZORDER);
+    for (i = 0; i < 200 && s_seen_w != GW; i++)
+        Sleep(5);
+    flip();
+    nv2a_vk_wait();
+    nv2a_perf_phase(NV2A_PERF_WORK);
+    CHECK(s_seen_w == GW && s_seen_h == GH && count_of(GROUND) == GW * GH);
+    CHECK(nv2a_perf_frame_open() == 0);
+
+    nv2a_vk_panel_set(NV2A_VK_PANEL_LINE);
+    nv2a_perf_frame();
+    CHECK(nv2a_perf_frame_open() != 0);         /* the panel turns the timing on */
+    for (i = 0; i < 400; i++)
+        frame(2, 2, 8, 2, 0, 5);                /* 14 ms */
+    panel_settled();
+    panel_box(&x0, &y0, &x1, &y1);
+    CHECK(x1 < GW - 1 && x1 > GW - 40 && y0 < 40 && y1 - y0 < 60);  /* at the top right */
+    CHECK(count_of(blue) == 0 && count_of(orange) == 0);
+
+    nv2a_vk_panel_set(NV2A_VK_PANEL_GRAPH);
+    nv2a_perf_frame();
+    for (i = 0; i < 400; i++)
+        frame(2, 2, 8, 4.6667, 0, 5);
+    panel_settled();
+    panel_box(&bx0, &by0, &bx1, &by1);
+    CHECK(by1 - by0 > 100 && by1 - by0 < 220);
+    n = tallest(blue, &columns, 0, by1 - 26);
+    CHECK(n == 15 && columns == 336);           /* 63 * 8 / 33.33 */
+    n = tallest(orange, &columns, 0, by1 - 26);
+    CHECK(n >= 9 && n <= 10 && columns == 336);         /* 63 * 5 / 33.33, to a pixel */
+    CHECK(count_of(aqua) == 0 && count_of(magenta) == 0);
+
+    /* Everything: the work on a scale of one frame, waits on two. */
+    nv2a_vk_panel_set(NV2A_VK_PANEL_FULL);
+    for (i = 0; i < 400; i++)
+        frame(3, 4, 8, 1.0667, 0.2, 5);
+    panel_settled();
+    panel_box(&x0, &y0, &x1, &y1);
+    CHECK(x0 == bx0 && y0 == by0 && x1 == bx1 && y1 > by1 + 260 && y1 < GH);
+    n = tallest(violet, &columns, y0 + 149, y0 + 245);
+    CHECK(n >= 3 && n <= 5 && columns > 320);   /* vertices: 63 * 1 / 16.67 */
+    n = tallest(aqua, &columns, y0 + 149, y0 + 245);
+    CHECK(n >= 15 && n <= 16);                  /* commands: 4 of 8 ms */
+    n = tallest(violet, &columns, y1 - 112, y1 - 47);
+    CHECK(n >= 7 && n <= 8 && columns == 336);  /* the hold: 4 of 33.33 */
+    CHECK(count_of(yellow) > 1000 && count_of(magenta) > 336);
+
+    /* A frame higher than the scale fills it, and is marked; one is all. */
+    nv2a_vk_panel_set(NV2A_VK_PANEL_GRAPH);
+    frame(0, 0, 70, 0, 0, 0);
+    panel_settled();
+    n = tallest(blue, &columns, 0, GH);
+    CHECK(at(x1 - 8, y0 + 88) == blue);         /* at the right */
+    CHECK(n >= 57 && n <= 59 && columns == 1);  /* 63, less the tick's 4 and the line */
+
+    /* Hitches are those of the pictures shown, where that is known. */
+    for (i = 0; i < 400; i++)
+        frame(0, 0, i % 3 ? 5 : 40, 0, 0, 0);
+    panel_settled();
+    CHECK(ticks(x1 - 150, x1, y0 + 61, y0 + 88) > 300);
+    for (i = 0; i < 1200; i++)
+        even_frame(i % 3 ? 5 : 30);
+    panel_settled();
+    CHECK(ticks(x1 - 150, x1, y0 + 61, y0 + 88) == 0);
+
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    flip();
+    nv2a_vk_wait();
+    CHECK(count_of(GROUND) == GW * GH && nv2a_perf_frame_open() == 0);
+    nv2a_perf_phase(NV2A_PERF_TITLE);
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 400, 600, SWP_NOACTIVATE | SWP_NOZORDER);
+    for (i = 0; i < 200 && s_seen_w != 400; i++)
+        Sleep(5);
+}
+
+/* The performance panel, drawn over what the window gets: 400x600 here, so
+ * the picture is the rows from 150 on. */
+static void test_panel(void)
+{
+    Nv2aVkPresentStats was;
+    unsigned i, line, graph;
+    LONG count;
+
+    main_surface();
+    clear(0xFF665544u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF && drawn(0, 0, 400, 150) == 0);
+    count = s_seen_count;
+    CHECK(!seen_after(count, 700));             /* nothing new, nothing drawn */
+
+    flip();
+    nv2a_vk_wait();
+    was = shown_stats();
+    count = s_seen_count;
+    CHECK(s_on_key(VK_F10));                    /* at once, with no new picture */
+    CHECK(seen_after(count, 300));
+    line = drawn(0, 0, 400, 150);
+    CHECK(line > 100 && drawn(0, 60, 400, 150) == 0 && at(200, 160) == 0x665544);
+    CHECK(redrawn_since(was.redrawn) && shown_stats().shown == was.shown);
+    count = s_seen_count;
+    CHECK(seen_after(count, 900));              /* and from time to time */
+
+    nv2a_vk_panel_next();
+    for (i = 0; i < 3; i++)                     /* not "measuring" any more */
+        flip();
+    nv2a_vk_wait();
+    for (i = 0; i < 12; i++) {                  /* all the images, the commands */
+        clear(0xFF665544u);
+        flip();
+        nv2a_vk_wait();
+        graph = drawn(0, 0, 400, 150);
+        CHECK(graph > 4 * line && drawn(0, 0, 40, 150) == 0 && drawn(393, 0, 400, 150) == 0);
+        CHECK(at(20, 160) == 0x665544 && s_seen_w == 400);
+    }
+    count = s_seen_count;
+    SetWindowPos((HWND)s_window, NULL, AWAY, AWAY, 800, 480, SWP_NOACTIVATE | SWP_NOZORDER);
+    for (i = 0; i < 200 && s_seen_w != 800; i++)
+        Sleep(5);
+    CHECK(seen_after(count, 300) && s_seen_w == 800 && s_seen_h == 480);
+    CHECK(drawn(720, 60, 790, 120) > 1000 && drawn(0, 0, 80, 480) == 0 && at(82, 10) == 0x665544);
+
+    nv2a_vk_panel_next();                       /* all graphs, then none */
+    nv2a_vk_panel_next();
+    CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
+    clear(0xFF665544u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(drawn(720, 0, 800, 480) == 0 && at(700, 20) == 0x665544);
+    nv2a_vk_panel_next();                       /* on when the output is stopped */
+}
+
+static void press(unsigned key)
+{
+    s_on_input(WM_KEYDOWN, key, 0);
+    Sleep(80);                                  /* a frame or more apart */
+    s_on_input(WM_KEYUP, key, 0);
+    Sleep(80);
+}
+
+static void click(int x, int y)
+{
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+    Sleep(80);
+    s_on_input(WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
+    Sleep(80);
+    s_on_input(WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+    Sleep(80);
+}
+
+/* On the first setting of the tab that is open. */
+static void pick_next(void)
+{
+    click(390, 125);
+    press(VK_DOWN);
+    press(VK_RETURN);
+}
+
+/* The menu: opened, worked by the keyboard and the mouse, closed. */
+static void test_menu(void)
+{
+    unsigned i, n;
+    LONG count;
+
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    nv2a_vk_settings_load_from(NULL);
+    clear(0xFF665544u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(s_on_input && !s_on_input(WM_KEYDOWN, VK_RETURN, 0) && !s_on_input(WM_MOUSEMOVE, 0, 0));
+    CHECK(drawn(0, 100, 800, 400) == 0 && s_keys_cleared == 0);
+    CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_keys_cleared == 1);
+    Sleep(150);                                 /* with no new picture */
+    n = drawn(0, 100, 800, 400);
+    CHECK(n > 10000 && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
+    CHECK(s_on_input(WM_KEYDOWN, 'W', 0) && s_on_input(WM_KEYUP, 'W', 0));
+    CHECK(!s_on_input(WM_SYSKEYDOWN, VK_F4, 0) && !s_on_input(WM_CLOSE, 0, 0));
+    CHECK(!s_on_input(WM_KILLFOCUS, 0, 0));
+    for (i = 0; i < 4; i++) {                   /* under new ones too */
+        flip();
+        nv2a_vk_wait();
+        CHECK(drawn(0, 100, 800, 400) > 10000);
+    }
+
+    /* The first setting, the one after its value. */
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO);
+    press(VK_RETURN);
+    press(VK_DOWN);
+    press(VK_RETURN);
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3);
+
+    /* With the mouse, fullscreen's box and nothing beside it; the other tabs. */
+    CHECK(s_full == 0);
+    click(220, 226);
+    CHECK(s_full == 0);
+    click(41, 226);
+    CHECK(s_full == 1);
+    click(124, 91);
+    pick_next();
+    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3);
+    click(190, 91);
+    pick_next();
+    CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    click(54, 91);
+
+    /* What a setting is for, by itself after a while. */
+    CHECK(drawn(66, 252, 386, 256) == 0);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 157));
+    for (i = 0; i < 20; i++) {
+        Sleep(30);
+        clear(0xFF665544u);
+        flip();
+    }
+    nv2a_vk_wait();
+    CHECK(drawn(66, 252, 386, 256) > 1000);
+
+    CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
+    CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
+    Sleep(150);
+    CHECK(drawn(0, 100, 800, 400) == 0);
+    count = s_seen_count;
+    Sleep(200);
+    CHECK(s_seen_count == count);               /* and is not drawn again */
+    CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_on_key(VK_F1) && s_input_overlay == 0);
+    CHECK(s_on_key(VK_F1));                     /* open when the output is stopped */
+    s_full = 0;
+    nv2a_vk_scale(1);
+    nv2a_vk_anisotropy(1);
+    nv2a_vk_aspect(NV2A_VK_ASPECT_AUTO);
+    nv2a_vk_present_filter(0);
+    nv2a_vk_present_vsync(1);
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    nv2a_vk_settings_load_from(NULL);
+    s_on_key(VK_F1);
+    flip();
+    clear(0xFF665544u);                         /* at the scale from that flip on */
+    flip();
+    nv2a_vk_wait();
+}
+#endif
 
 static int overlaid_after(unsigned n)
 {
@@ -5026,6 +5578,7 @@ static void test_present(void)
     fits(640, 480, 960, 960, 0, 0, 640, 480, 960);
     fits(1, 1, 480, 480, 0, 0, 1, 1, 480);
     test_aspects();
+    test_settings();
     test_modes();
 
     /* Four thirds of the window's height, centred; the surface's 32 rows are
@@ -5090,7 +5643,10 @@ static void test_present(void)
     CHECK(i == 0xFF00FFFFu);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);
 
-    /* Each scale from one flip to the next. */
+    /* The renderer's keys are F1 and F10; each scale from one flip to the next. */
+    CHECK(s_on_key);
+    for (i = VK_F1 + 1; i <= VK_F1 + 11; i++)
+        CHECK(i == VK_F10 || !s_on_key(i));
     CHECK(nv2a_vk_anisotropy_is() == 1 && nv2a_vk_scale_is() == 1);
     for (i = 0; i <= NV2A_VK_SCALES; i++) {
         nv2a_vk_scale(((int)i + 2) % (NV2A_VK_SCALES + 1));
@@ -5194,6 +5750,12 @@ static void test_present(void)
     nv2a_vk_wait();
     CHECK(at(200, 160) == 0xAA);
 
+#if defined(XBOXRECOMP_IMGUI)
+    test_panel_graphs();
+    test_panel();
+    test_menu();
+#endif
+
     /* When each is shown is told. */
     nv2a_perf_set(0);
     flip();
@@ -5232,12 +5794,15 @@ static void test_present(void)
 
     /* Its window closed, the title goes on. */
     CHECK(nv2a_vk_present_on() && s_external == 3);
+#if defined(XBOXRECOMP_IMGUI)
+    CHECK(s_on_key(VK_F1) && s_input_overlay == 1);
+#endif
     window = (HWND)s_window;
     s_window = NULL;
     PostMessageA(window, WM_CLOSE, 0, 0);
     for (i = 0; i < 400 && nv2a_vk_present_on(); i++)
         Sleep(5);
-    CHECK(!nv2a_vk_present_on());
+    CHECK(!nv2a_vk_present_on() && s_input_overlay <= 0 && !s_on_input && !s_on_key);
     count = s_seen_count;
     for (i = 0; i < 10; i++)
         flip();
@@ -5251,6 +5816,12 @@ static int present_main(void)
     HANDLE opened = CreateEventA(NULL, TRUE, FALSE, NULL);
 
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
+#if defined(XBOXRECOMP_IMGUI)
+    _putenv_s("RECOMP_NV2A_VK_PANEL", "graph");
+    CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_GRAPH);
+    nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
+    _putenv_s("RECOMP_NV2A_VK_PANEL", "");
+#endif
     _putenv_s("RECOMP_FLIP_PACING", "1");
     if (!memory_init() || !nv2a_vk_init() || s_external != 2) {
         puts("no Vulkan window output here: skipped");

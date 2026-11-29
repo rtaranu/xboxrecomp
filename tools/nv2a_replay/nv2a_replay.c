@@ -161,8 +161,11 @@ void xbox_Nv2aFrameCounterFlip(void) { s_flips++; }
 int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
 int xbox_DisplayIsWide(void) { return 0; }
+void xbox_SetVideoWidescreen(int on) { (void)on; }
+int xbox_FramebufferWindowFullscreen(int on) { (void)on; return 0; }
 void *xbox_FramebufferWindowHandle(void) { return NULL; }
 void xbox_FramebufferWindowSetExternal(int on) { (void)on; }
+void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { (void)fn; }
 void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }

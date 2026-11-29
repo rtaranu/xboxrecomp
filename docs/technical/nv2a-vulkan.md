@@ -541,6 +541,32 @@ w-buffer, depths of less than 1, the polygon offset's slope by the host's rule, 
 other draws' depths exact only where flat, without their range. The software
 renderer has no w-buffer.
 
+## Settings
+
+`src/nv2a_vk/nv2a_vk_settings.c`: scale, antialiasing, cut-outs, anisotropy,
+the picture's aspect ratio, the console's widescreen setting, the window's filter
+and vsync, fullscreen, and the performance panel's mode, in `nv2a.ini` beside
+the executable. Only what was chosen is written. A setting's environment variable
+wins over the file; what is chosen while the title runs wins over both, and is
+saved. Tools and tests, which call
+`nv2a_vk_init()` themselves, read none; scripted runs set `RECOMP_NV2A_VK_SETTINGS=0`.
+Widescreen is what the title is told when it starts, so it is the next start's.
+
+- **Anisotropy** is the title's, or at least the chosen one for a texture with
+  mip levels, linear in and between texels, whose levels the title does not
+  clamp to the first. What is nearest (text, pixel art, depths) stays so.
+- **The menu** (`nv2a_vk_menu.cpp`, F1, in a build with `XBOXRECOMP_IMGUI`) is
+  drawn in the panel's Dear ImGui context, by the thread that presents. The
+  window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the
+  title sees no key or mouse meanwhile (`xbox_InputSetOverlay()`), its pads stay
+  its own.
+  What a setting does is its tooltip; a `*` is an environment variable that is set.
+- **Text** is 14 pixels high whatever the window's size, and more only on displays
+  higher than 1440: the menu and the panel cover a part of the picture.
+
+`tests/nv2a_vk` does all of it, the menu by key and mouse messages, in a window
+off the screen.
+
 ## The window
 
 `src/nv2a_vk/nv2a_vk_present.c`, the only way these pictures are shown, on
@@ -581,6 +607,9 @@ tools and the tests draw without a window.
   window for itself. If Vulkan cannot use it, then or later, that is said and the
   process ends. A window closed with `RECOMP_CLOSE_KEEPS_RUNNING=1` only ends the
   pictures.
+- **The performance panel** ([below](#the-panel)) is drawn over the picture by the
+  same thread. It is drawn again twice a second when no
+  picture comes, and at once when F10 changes it.
 - **The video overlay** (PVIDEO): while there is one, the picture is copied to
   host memory at 640x480, the window's code draws the overlay over it, and that is
   shown (`SetExternal(3)`). The thread looks for its frames every 8 ms, so it
@@ -600,7 +629,8 @@ presents as RTSS measures it (2026-11-23):
 
 `nv2a-vk-draw-test present` (`nv2a-vk-present` in ctest) opens a window and reads
 back what it is given: size, bars, aspect ratios, formats, the video overlay,
-overload, resizing, minimising, the wait for the vblank, and a closed window.
+overload, resizing, minimising, the wait for the vblank, a closed window and,
+with `XBOXRECOMP_IMGUI`, the panel.
 
 ## Where a frame's time goes
 
@@ -637,11 +667,41 @@ the time between two submissions.
 Not done: the software rasteriser's work is under "draws" whole, and a
 title that spins, waiting, is not told from one that works.
 
+### The panel
+
+`nv2a_vk_panel.cpp`: the same numbers over the picture in the [Vulkan
+window](#the-window). F10 goes from off to a line, the frame graph, and all four
+graphs; `RECOMP_NV2A_VK_PANEL` starts in one. The log does not need it, nor it the log.
+
+It is drawn with Dear ImGui, which the toolkit does not carry:
+`-DXBOXRECOMP_IMGUI=<its folder>` (1.92 or later; tried with 1.93.0) builds it,
+on Windows, and the project must have C++ enabled. The thread that presents does
+all of it, so it costs the renderer a copy of the kept frames, locked, at each
+picture.
+
+| | |
+|---|---|
+| FRAME | CPU (work, once only, copying back) and GPU. They overlap in time, so their sum is not the frame's. The line is what most frames take, a tick a hitch |
+| WORK | its four parts |
+| FIRST USE | pipelines and textures made; the numbers are the worst frame of ten seconds |
+| WAITS | for the title, the held flip, the GPU, copying back |
+
+The rate, its range, the jitter, the hitches and the ticks are those of the
+pictures in the window (`nv2a_perf_shown`), which are more even than the flips;
+"+2" after the hitches is two frames never shown. The bars are the executor's
+frames, from one flip to the next. At the same time, RTSS and the panel agree:
+15.8 - 17.5 ms (1st - 99th percentile) against 15.2 - 18.1 (least and most).
+
+"limit" is what keeps frames from coming faster: pacing if flips are held over
+5% of the time, else the GPU if it is waited for over 10%, else the title, else
+the renderer.
+
 ### Tested
 
 `tests/nv2a_perf`: with a clock set by hand. `tests/nv2a_vk`: that the GPU's time
 reaches the right frame, all submissions of it, and what is made, copied and
-waited for; and, in its window, that each picture shown is told.
+waited for; and, in its window, that each picture shown is told, and the panel's
+bars and ticks.
 
 ## Measured
 

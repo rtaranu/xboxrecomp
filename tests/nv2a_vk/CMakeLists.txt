@@ -11,7 +11,8 @@ target_include_directories(nv2a-vk-tex-test PRIVATE ${K} ${V})
 add_test(NAME nv2a-vk-tex COMMAND nv2a-vk-tex-test)
 
 # Draws through the executor, read back (-DXBOXRECOMP_NV2A_VK=ON): 77, skipped,
-# where there is no Vulkan 1.3 device.
+# where there is no Vulkan 1.3 device. The window output's test has the
+# performance panel with -DXBOXRECOMP_IMGUI=<Dear ImGui's folder>.
 include(${V}/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
     add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${K}/nv2a_pb_exec.c
@@ -19,6 +20,7 @@ if(XBOXRECOMP_NV2A_VK)
         ${K}/guest_guard.c)
     nv2a_vk_add_to(nv2a-vk-draw-test)
     target_include_directories(nv2a-vk-draw-test PRIVATE ${K} ${K}/..)
+    target_compile_definitions(nv2a-vk-draw-test PRIVATE NV2A_PERF_NO_SAMPLER)
     if(NOT WIN32)
         target_link_libraries(nv2a-vk-draw-test PRIVATE m pthread dl)
     endif()
