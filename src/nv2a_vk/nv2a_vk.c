@@ -156,6 +156,7 @@ typedef struct Texture {
                                  * surface's as depths */
     Nv2aVkTexInfo info;
     uint64_t hash, frame;       /* of the contents, and when last compared */
+    LONG     written;           /* s_textures_written then */
     uint64_t last_use;
     Image    img;
     uint32_t kind, slot;
@@ -267,6 +268,7 @@ static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
+static volatile LONG s_textures_written;    /* nv2a_vk_textures_written() calls */
 
 static Nv2aVkStats s_stats;
 
@@ -2544,7 +2546,7 @@ static int texture_compose(Texture *t, const Nv2aVkTexNative *n, uint32_t color,
                            const Source *src)
 {
     const Nv2aVkTexInfo *i = &t->info;
-    uint32_t face, level, p = 0, look = t->frame != g.frame;
+    uint32_t face, level, p = 0, look = t->frame != g.frame || t->written != s_textures_written;
     int moved = 0;
 
     if (!t->img.image) {
@@ -2563,6 +2565,7 @@ static int texture_compose(Texture *t, const Nv2aVkTexNative *n, uint32_t color,
         }
     }
     t->frame = t->last_use = g.frame;
+    t->written = s_textures_written;
     for (face = 0; face < i->faces; face++)
         for (level = 0; level < i->levels; level++, p++) {
             Part *part = &t->parts[p];
@@ -3012,10 +3015,11 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
     t = texture_entry(&key);
     if (!t)
         return 0;
-    if (t->frame != g.frame) {
+    if (t->frame != g.frame || t->written != s_textures_written) {
         double from = draw_ms();
 
         t->frame = g.frame;
+        t->written = s_textures_written;
         h = texture_hash(t);
         if (!t->img.image || h != t->hash) {
             int phase = nv2a_perf_phase(t->img.image ? nv2a_perf_phase_is
@@ -6027,6 +6031,7 @@ void nv2a_vk_init_from_env(void)
 
 void nv2a_vk_cpu_vertices(int on) { g.cpu_vertices = on; }
 void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
+void nv2a_vk_textures_written(void) { InterlockedIncrement(&s_textures_written); }
 
 void nv2a_vk_copyback(Nv2aVkCopyback mode) { g.copyback = mode; }
 
