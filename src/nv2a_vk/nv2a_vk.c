@@ -235,7 +235,7 @@ static struct {
     int counting;               /* the last of them is open */
     uint64_t answer_at;         /* the submission the last report needs */
     VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, rearrange_frag, cutout_frag;
-    VkShaderModule depths_frag, w_vert, w_prog;
+    VkShaderModule depths_frag, w_vert, w_prog, fixed, w_fixed;
     VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
     int cpu_vertices, textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
@@ -3250,6 +3250,7 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_EACH   (1ull << 42)                 /* the fragment's program runs for each */
 #define KEY_NOTHING (1ull << 43)                /* no colour surface */
 #define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
+#define KEY_FIXED  (1ull << 45)                 /* with bit 25: fixed.vert, not program.vert */
 static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
                              uint32_t dst, uint32_t eq, int zeta, int depth_clamp,
                              int program, uint32_t cls, int two_sided)
@@ -3390,6 +3391,7 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
         st[i].module = i ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag
                             : k & KEY_DEPTH_REPLACE ? g.depth_frag
                             : k & KEY_CUTOUT ? g.cutout_frag : g.frag)
+                         : k & KEY_FIXED ? k & KEY_RECIPROCAL ? g.w_fixed : g.fixed
                          : k & KEY_RECIPROCAL ? (k >> 25) & 1 ? g.w_prog : g.w_vert
                          : (k >> 25) & 1 ? g.prog : g.vert;
         st[i].pName = "main";
@@ -4124,23 +4126,79 @@ static const uint8_t *vertices_memory(const Nv2aVkVertices *v)
 
 /* How the batch's vertices get transformed: 1 on the GPU, 0 on the CPU, -1 not
  * at all. */
+/* RECOMP_NV2A_VK_FIXED=0: fixed-function vertices on the CPU, as before
+ * fixed.vert, to compare with. */
+static int fixed_shader_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_NV2A_VK_FIXED");
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
+/* fixed.vert's word 6 of the header: the attributes nv2a_pb_exec.c's
+ * color_attr() and texcoord_attr() pick, RECOMP_FFP_FLIP_NORMALS, and whether
+ * attribute 2 has a size (lit_color() asks). */
+static uint32_t fixed_misc(const Nv2aRawBatch *b)
+{
+    static int flip = -1;
+    const Nv2aBatchAttr *a = b->attrs;
+    uint32_t colour = 3, tex = 9, i;
+
+    if (flip < 0)
+        flip = getenv("RECOMP_FFP_FLIP_NORMALS") != NULL;
+    if (!(a[3].offset && a[3].stride))
+        for (i = 0; i < 16; i++)
+            if (a[i].type == 0 && a[i].size == 4 && a[i].offset && a[i].stride) {
+                colour = i;
+                break;
+            }
+    if (!(a[9].offset && a[9].stride))
+        for (i = 0; i < 16; i++)
+            if (a[i].type == 2 && a[i].size == 2 && a[i].offset && a[i].stride) {
+                tex = i;
+                break;
+            }
+    return colour | tex << 8 | (uint32_t)flip << 16 | (a[2].size ? 1u << 17 : 0u);
+}
+
+/* How the batch's vertices get transformed: 1 on the GPU by its program, 2 on
+ * the GPU by fixed.vert, 0 on the CPU, -1 not at all. */
 static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
 {
     uint32_t i;
+    int how = 1;
 
-    if (b->transform != NV2A_TRANSFORM_PROGRAM || g.cpu_vertices)
+    if (g.cpu_vertices)
         return 0;
-    if (!s_program.known || s_program.revision != b->program_revision) {
-        nv2a_vk_program_scan(b->program, b->program_start, &s_program.info);
-        s_program.revision = b->program_revision;
-        s_program.known = 1;
-        s_program.round = g.stream_round - 1;
+    if (b->transform == NV2A_TRANSFORM_FIXED) {
+        uint32_t misc = fixed_misc(b);
+
+        how = 2;
+        if (!fixed_shader_on()
+            || !nv2a_vk_vertices_plan(b, 0x1E3Fu | 1u << (misc & 0xFFu)
+                                         | 1u << (misc >> 8 & 0xFFu), v))
+            return 0;
+        v->header[6] = misc;
+    } else if (b->transform != NV2A_TRANSFORM_PROGRAM) {
+        return 0;
+    } else {
+        if (!s_program.known || s_program.revision != b->program_revision) {
+            nv2a_vk_program_scan(b->program, b->program_start, &s_program.info);
+            s_program.revision = b->program_revision;
+            s_program.known = 1;
+            s_program.round = g.stream_round - 1;
+        }
+        if (!s_program.info.complete)
+            return -1;
+        /* Every vertex reads the constants the one before left. */
+        if (s_program.info.writes_constants
+            || !nv2a_vk_vertices_plan(b, s_program.info.inputs, v))
+            return 0;
     }
-    if (!s_program.info.complete)
-        return -1;
-    /* Every vertex reads the constants the one before left. */
-    if (s_program.info.writes_constants || !nv2a_vk_vertices_plan(b, s_program.info.inputs, v))
-        return 0;
     if (!b->inline_data)
         for (i = 0; i < v->ranges; i++)
             if (!guest_span_ok(v->range[i].from, v->range[i].bytes))
@@ -4154,7 +4212,7 @@ static int vertices_on_gpu(const Nv2aRawBatch *b, Nv2aVkVertices *v)
             else
                 memory_read(v->range[i].from, v->range[i].bytes);
     }
-    return 1;
+    return how;
 }
 
 /* What batch.vert places a fixed-function batch's vertices with: the composite
@@ -4218,13 +4276,64 @@ static uint32_t stream_fixed(const Fixed *f)
 
 /* Into the buffer, where there is room: the caller has seen to that. Returns
  * the header's place in words, UINT32_MAX if there was none. */
-static uint32_t stream_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *v)
+/* fixed.vert's two blocks of the title's registers: the matrices, and the
+ * ranges its reg() maps, in that order. */
+#define FIXED_MATRICES ((0x07C0u - 0x0440u) / 4u)
+#define FIXED_REST     532u
+static const struct { uint32_t from, to; } s_fixed_ranges[] = {
+    { 0x0280, 0x0440 }, { 0x09C0, 0x0A20 }, { 0x0C00, 0x0E00 }, { 0x1000, 0x1400 },
+    { 0x17A0, 0x17D0 },
+};
+static struct {
+    uint32_t words[FIXED_REST], count, round, at;
+} s_fixed_block[2];
+
+/* A block where the GPU reads it: the last one again if it has not changed
+ * since. UINT32_MAX if there was no room. */
+static uint32_t stream_block(int which, const uint32_t *words, uint32_t count)
+{
+    VkDeviceSize at;
+    uint8_t *map;
+
+    if (s_fixed_block[which].round == g.stream_round && s_fixed_block[which].count == count
+        && memcmp(s_fixed_block[which].words, words, count * 4u) == 0)
+        return s_fixed_block[which].at;
+    map = stream(count * 4u, 16, &at);
+    if (!map)
+        return UINT32_MAX;
+    memcpy(map, words, count * 4u);
+    memcpy(s_fixed_block[which].words, words, count * 4u);
+    s_fixed_block[which].count = count;
+    s_fixed_block[which].round = g.stream_round;
+    s_fixed_block[which].at = (uint32_t)(at / 4);
+    return s_fixed_block[which].at;
+}
+
+static int stream_fixed_blocks(const Nv2aRawBatch *b, Nv2aVkVertices *v)
+{
+    uint32_t rest[FIXED_REST], n = 0, i;
+
+    for (i = 0; i < sizeof s_fixed_ranges / sizeof s_fixed_ranges[0]; i++) {
+        uint32_t words = (s_fixed_ranges[i].to - s_fixed_ranges[i].from) / 4u;
+
+        memcpy(rest + n, b->regs + s_fixed_ranges[i].from / 4u, words * 4u);
+        n += words;
+    }
+    v->header[0] = stream_block(0, b->regs + 0x0440 / 4, FIXED_MATRICES);
+    v->header[1] = stream_block(1, rest, n);
+    return v->header[0] != UINT32_MAX && v->header[1] != UINT32_MAX;
+}
+
+static uint32_t stream_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *v, int fixed)
 {
     VkDeviceSize at;
     uint8_t *map;
     uint32_t i, data;
 
-    if (s_program.round != g.stream_round) {
+    if (fixed) {
+        if (!stream_fixed_blocks(b, v))
+            return UINT32_MAX;
+    } else if (s_program.round != g.stream_round) {
         map = stream((VkDeviceSize)s_program.info.count * 16, 16, &at);
         if (!map)
             return UINT32_MAX;
@@ -4245,8 +4354,10 @@ static uint32_t stream_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *v)
     if (!map)
         return UINT32_MAX;
     data = (uint32_t)(at + sizeof v->header);
-    v->header[0] = s_program.at;
-    v->header[1] = s_program.info.count;
+    if (!fixed) {
+        v->header[0] = s_program.at;
+        v->header[1] = s_program.info.count;
+    }
     v->header[2] = s_constants.at;
     {
         float aa[2];
@@ -4715,6 +4826,8 @@ static int draw(const Nv2aRawBatch *b)
                        r->blend_dst, r->blend_eq, zeta_used() != NULL,
                        clamp, gpu, g.surf->cls,
                        topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
+    if (gpu == 2)
+        key |= KEY_FIXED;
     if (reciprocal)
         key |= KEY_RECIPROCAL;
     if (g.surf == &s_nothing)
@@ -4753,6 +4866,7 @@ static int draw(const Nv2aRawBatch *b)
     {
         VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof d + 4096
             + (gpu ? plan.bytes + sizeof plan.header + PROGRAM_BYTES + CONSTANT_BYTES
+                     + (FIXED_MATRICES + FIXED_REST) * 4u + 32u
                    : (VkDeviceSize)n * sizeof(Nv2aVshOutput) + sizeof place);
 
         if (fill[0] != fill[1])
@@ -4779,12 +4893,13 @@ static int draw(const Nv2aRawBatch *b)
     if (gpu) {
         nv2a_perf_part(NV2A_PERF_VERTICES);
         from = draw_ms();
-        vertex = stream_vertices(b, &plan);
+        vertex = stream_vertices(b, &plan, gpu == 2);
         s_stats.vertex_ms += draw_ms() - from;
         nv2a_perf_part(part);
         if (vertex == UINT32_MAX)
             return 1;
-        s_stats.programs++;
+        if (gpu == 1)
+            s_stats.programs++;
     } else if (fixed) {
         vertex = stream_fixed(&place);
         if (vertex == UINT32_MAX)
@@ -5873,6 +5988,14 @@ static int create_shaders(void)
     ci.codeSize = sizeof nv2a_vk_w_prog_spv;
     ci.pCode = nv2a_vk_w_prog_spv;
     if (vkCreateShaderModule(g.dev, &ci, NULL, &g.w_prog) != VK_SUCCESS)
+        return 0;
+    ci.codeSize = sizeof nv2a_vk_fixed_spv;
+    ci.pCode = nv2a_vk_fixed_spv;
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.fixed) != VK_SUCCESS)
+        return 0;
+    ci.codeSize = sizeof nv2a_vk_w_fixed_spv;
+    ci.pCode = nv2a_vk_w_fixed_spv;
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.w_fixed) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_frag_spv;
     ci.pCode = nv2a_vk_frag_spv;

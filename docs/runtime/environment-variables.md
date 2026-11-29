@@ -131,6 +131,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_SETTINGS=<path>` | `nv2a.ini` beside the executable | With the above: where what is chosen in the window (F1 menu, F10, F11) is kept. `0`: nowhere, and none is read, for scripted runs ([what is kept](../technical/nv2a-vulkan.md#settings)). | `nv2a_vk_settings.c` |
 | `RECOMP_NV2A_VK_PIPELINE_CACHE=<path>` | `nv2a.cache` beside the executable | With the above: where compiled pipelines are kept. `0`: nowhere, as with `RECOMP_NV2A_VK_SETTINGS=0` when this is not set. | `nv2a_vk_pipeline_cache.c` |
 | `RECOMP_NV2A_VK_PRESENT_DUMP=<prefix>` | off | With the above: every 120th picture, as the window gets it, to `<prefix>NNNN.bmp`. | `nv2a_vk_present.c` |
+| `RECOMP_NV2A_VK_FIXED=0` | on | With the above: fixed-function vertices (transform, skinning, lighting, texture coordinates, fog) on the CPU, as the executor transforms them, instead of on the GPU, to compare with. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1-3` | 2 | With `touch` or `never`: frames recorded while the GPU works on earlier ones. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
 | `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, or after F8 in the Vulkan renderer's window, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
