@@ -9,6 +9,7 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
+#include "nv2a_capture.h"
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #endif
@@ -61,6 +62,31 @@ static int  panel_is(void)       { return 0; }
 static void panel_set(int v)     { (void)v; }
 #endif
 
+static const char *const kCaptureFrames[] = { "1", "30", "60", "120", "240", "480", NULL };
+static const char *const kCaptureEvery[] = { "1", "5", "10", "30", NULL };
+
+/* The value's place in the list; one set otherwise (RECOMP_FRAME_CAPTURE_FRAMES)
+ * shows as the largest below it. */
+static int listed(const char *const *values, int n)
+{
+    int i = 0;
+
+    while (values[i + 1] && atoi(values[i + 1]) <= n)
+        i++;
+    return i;
+}
+
+static int  capture_frames_is(void) { return listed(kCaptureFrames, nv2a_capture_frames()); }
+static void capture_frames_set(int v)
+{
+    nv2a_capture_span(atoi(kCaptureFrames[v]), nv2a_capture_every());
+}
+static int  capture_every_is(void) { return listed(kCaptureEvery, nv2a_capture_every()); }
+static void capture_every_set(int v)
+{
+    nv2a_capture_span(nv2a_capture_frames(), atoi(kCaptureEvery[v]));
+}
+
 static const char *const kScale[] = { "fit", "1", "2", "3", "4", NULL };
 static const char *const kAa[] = { "off", "msaa2", "msaa4", "msaa8", "ssaa2", "ssaa4", "ssaa8",
                                    NULL };
@@ -89,7 +115,11 @@ static const struct {
     { "vsync", { "RECOMP_PRESENT_VSYNC" }, kVsync, nv2a_vk_present_vsync_is,
       nv2a_vk_present_vsync },
     { "fullscreen", { "RECOMP_FULLSCREEN" }, kOff, full_is, full_set },
-    { "panel", { "RECOMP_NV2A_VK_PANEL" }, kPanel, panel_is, panel_set } };
+    { "panel", { "RECOMP_NV2A_VK_PANEL" }, kPanel, panel_is, panel_set },
+    { "capture_frames", { "RECOMP_FRAME_CAPTURE_FRAMES" }, kCaptureFrames, capture_frames_is,
+      capture_frames_set },
+    { "capture_every", { "RECOMP_FRAME_CAPTURE_EVERY" }, kCaptureEvery, capture_every_is,
+      capture_every_set } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];
