@@ -4087,6 +4087,47 @@ static Nv2aTransform batch_transform(void)
  * attribute table are not that batch's. */
 static int s_batch_handing_over;
 
+/* A mesh names most of its vertices several times in its index list, and a
+ * vertex comes out the same each time: transformed once, it is copied for
+ * the rest. Over a span of at most SEEN_SPAN index values.
+ *
+ * ponytail: likely wrong for a program that writes constants, whose repeated
+ * vertex would see what the ones between left; waiting for a title that has
+ * one on this path. */
+#define SEEN_SPAN 65536u
+
+static int transform_once_each(uint32_t first, uint32_t count, Nv2aVshOutput *out)
+{
+    static uint32_t stamp[SEEN_SPAN], at[SEEN_SPAN], now;
+    uint32_t i, lo = UINT32_MAX, hi = 0;
+
+    for (i = 0; i < count; i++) {
+        uint32_t v = s_gpu.idx[first + i];
+
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+    }
+    if (count && hi - lo >= SEEN_SPAN)
+        return -1;
+    if (++now == 0) {                   /* stamps from 2^32 calls ago */
+        memset(stamp, 0, sizeof stamp);
+        now = 1;
+    }
+    for (i = 0; i < count; i++) {
+        uint32_t k = s_gpu.idx[first + i] - lo;
+
+        if (stamp[k] == now) {
+            out[i] = out[at[k]];
+            continue;
+        }
+        if (!transform_vertex(s_gpu.idx[first + i], &out[i]))
+            return 0;
+        stamp[k] = now;
+        at[k] = i;
+    }
+    return 1;
+}
+
 int nv2a_batch_transform(uint32_t first, uint32_t count, Nv2aVshOutput *out)
 {
     Nv2aTransform how = batch_transform();
@@ -4095,6 +4136,12 @@ int nv2a_batch_transform(uint32_t first, uint32_t count, Nv2aVshOutput *out)
     if (!s_batch_handing_over || first > s_gpu.idx_count
         || count > s_gpu.idx_count - first)
         return 0;
+    if (how != NV2A_TRANSFORM_NONE) {
+        int done = transform_once_each(first, count, out);
+
+        if (done >= 0)
+            return done;
+    }
     for (i = 0; i < count; i++) {
         uint32_t index = s_gpu.idx[first + i];
         Nv2aVshOutput *o = &out[i];
