@@ -133,8 +133,9 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_NV2A_VK_PRESENT_DUMP=<prefix>` | off | With the above: every 120th picture, as the window gets it, to `<prefix>NNNN.bmp`. | `nv2a_vk_present.c` |
 | `RECOMP_NV2A_VK_FRAMES_IN_FLIGHT=1-3` | 2 | With `touch` or `never`: frames recorded while the GPU works on earlier ones. | `nv2a_vk.c` |
 | `RECOMP_NV2A_VK_VALIDATE=1` | off | With the above: asks for the Vulkan validation layer, where one is installed. | `nv2a_vk.c` |
-| `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
-| `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames per capture. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE=<path>` | off | While `<path>.go` exists at a flip, or after F8 in the Vulkan renderer's window, saves the next frame's commands and the memory they read to `<path>-<n>.nvcap`, for `tools/nv2a_replay`. Game data. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE_FRAMES=N` | 1 | Frames a capture covers, in one file; the renderer's menu (Debug) sets it too. | `nv2a_capture.c` |
+| `RECOMP_FRAME_CAPTURE_EVERY=K` | 1 | Of those, one in K is saved; each after a gap starts with the state again. The renderer's menu sets it too. | `nv2a_capture.c` |
 | `RECOMP_NV2A_VK_PANEL=off\|line\|graph\|full` | off | Starts with the performance panel off, as a line, with the frame graph, or with all graphs; F10 changes it. With `RECOMP_NV2A_VK`, on Windows, in a build with `XBOXRECOMP_IMGUI` ([what it shows](../technical/nv2a-vulkan.md#the-panel)). | `nv2a_vk_panel.cpp` |
 | `RECOMP_PERF_LOG=<s>` | off | A `[PERF]` line every s seconds: where the frames' time went ([what it says](../technical/nv2a-vulkan.md#where-a-frames-time-goes)). Any rasteriser. | `nv2a_perf.c` |
 | `RECOMP_FIND_NAN` | off | Scans for NaN matrices at every report. | `nv2a_pb_exec.c` |

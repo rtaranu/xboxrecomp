@@ -283,6 +283,36 @@ static int zeta_saved_first(const char *path)
     return found;
 }
 
+#if defined(CAPTURE_EVERY)
+/* How many records of `type` the file has. */
+static unsigned records(const char *path, uint32_t type)
+{
+    uint32_t r[3];
+    unsigned n = 0;
+    FILE *f = fopen(path, "rb");
+
+    if (!f || fseek(f, 8, SEEK_SET) != 0)
+        return 0;
+    while (fread(r, 4, 1, f) == 1) {
+        n += r[0] == type;
+        if (r[0] == NV2A_CAPTURE_WORD) {
+            if (fread(r, 4, 3, f) != 3)
+                break;
+        } else if (r[0] == NV2A_CAPTURE_RESOLVE) {
+            if (fread(r, 4, 2, f) != 2)
+                break;
+        } else if (r[0] == NV2A_CAPTURE_MEM || r[0] == NV2A_CAPTURE_REGS) {
+            if (fread(r, 4, 2, f) != 2 || fseek(f, (long)r[1], SEEK_CUR) != 0)
+                break;
+        } else if (r[0] != NV2A_CAPTURE_STATE_END && r[0] != NV2A_CAPTURE_STATE_BEGIN) {
+            break;
+        }
+    }
+    fclose(f);
+    return n;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static uint8_t drawn[W * H * 4];
@@ -338,6 +368,46 @@ int main(int argc, char **argv)
         return 2;
     fclose(f);
     printf("captured from the start\n");
+    return 0;
+#elif defined(CAPTURE_EVERY)
+    /* Three frames, one in two, asked for as the renderer's key does: the
+     * second one taken comes after a frame left out, which changed a texture
+     * and the filtering. */
+    {
+        static char frames[] = "RECOMP_FRAME_CAPTURE_FRAMES=3";
+        static char every[] = "RECOMP_FRAME_CAPTURE_EVERY=2";
+#if defined(_WIN32)
+        _putenv(frames);
+        _putenv(every);
+#else
+        putenv(frames);
+        putenv(every);
+#endif
+    }
+    nv2a_capture_init();
+    setup();
+    frame(0);
+    nv2a_capture_request();
+    frame(1);                                        /* sees the request at its end */
+    frame(2);                                        /* captured */
+    for (i = 0; i < 0x1000; i++)
+        s_mem[TEX_AT + i] = (uint8_t)(i * 53 + 7);
+    method(0x1B14, 0x01012000u);                     /* nearest, both ways */
+    frame(5);                                        /* left out */
+    frame(4);                                        /* captured */
+    memcpy(drawn, s_mem + COLOR_AT, sizeof drawn);
+    frame(3);                                        /* after the end */
+    snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
+    if (records(go, NV2A_CAPTURE_STATE_BEGIN) != 1 || records(go, NV2A_CAPTURE_STATE_END) != 2) {
+        fprintf(stderr, "FAIL: %s has not one gap\n", go);
+        return 1;
+    }
+    snprintf(env, sizeof env, "%s.raw", argv[1]);
+    f = fopen(env, "wb");
+    if (!f || fwrite(drawn, W * 4, H, f) != H)
+        return 2;
+    fclose(f);
+    printf("captured one in two\n");
     return 0;
 #endif
     nv2a_capture_init();
