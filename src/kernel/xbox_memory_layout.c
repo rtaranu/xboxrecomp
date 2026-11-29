@@ -3606,9 +3606,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                     || getenv("RECOMP_PB_SCAN") != NULL
                     || getenv("RECOMP_PB_EXEC") != NULL;
         nv2a_capture_init();
-#if defined(XBOXRECOMP_NV2A_VK)
-        nv2a_vk_init_from_env();
-#endif
         if (g_nv2a_memory) {
             fprintf(stderr, "  NV2A register aperture: %u MB at Xbox VA "
                     "0x%08X (zeroed, no register semantics)\n",
@@ -4020,6 +4017,12 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
 #if defined(_WIN32)
     if (g_win_window_size)
         win_settle_placeholders();
+#endif
+#if defined(XBOXRECOMP_NV2A_VK)
+    /* Last: the GPU driver allocates host memory as it comes up, and any of
+     * it could land on a guest range not yet mapped (Fable's extended VMA at
+     * 0x10000000 under memory model 2). */
+    nv2a_vk_init_from_env();
 #endif
     xbox_WatchInit();
     fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");
