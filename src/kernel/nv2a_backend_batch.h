@@ -164,7 +164,9 @@ int nv2a_backend_register_batches(const Nv2aBatchBackend *backend);
  * Returns 0 if a vertex could not be transformed. */
 int nv2a_batch_transform(uint32_t first, uint32_t count, Nv2aVshOutput *out);
 
-/* As above, for a fixed-function batch's positions before the transform. */
+/* As above, for a fixed-function batch's positions before the transform.
+ * Returns 0 for a skinned batch, which the composite matrix alone does not
+ * place: its nv2a_batch_transform() positions are the ones to draw. */
 int nv2a_batch_positions(uint32_t first, uint32_t count, float (*out)[4]);
 
 /* Writes a report: `to` is the host's address of it. */
