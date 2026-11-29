@@ -2707,7 +2707,7 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
  * the title does reads it back, so a float buffer per zeta offset is enough. */
 #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
 #define NV_ZBUF_H 1024
-static struct { uint32_t offset, bits; float *z; } s_zbufs[4];
+static struct { uint32_t offset, bits; float *z; uint8_t *s; } s_zbufs[4];  /* s: stencil, Z24S8 */
 static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
 static int s_zbuf_next;
 
@@ -2730,12 +2730,13 @@ static int zbuf_read(uint32_t addr, uint32_t x, uint32_t y, float *z, uint32_t *
 }
 
 /* Texel (x, y) of a 32-bit colour texture at `addr` when that is a D24S8
- * depth buffer: the word the hardware keeps, depth in the top 24 bits. The
- * stencil is not kept, so its byte reads 0. */
+ * depth buffer: the word the hardware keeps, depth in the top 24 bits and
+ * the stencil in the low byte (0 if nothing has used it). */
 static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word)
 {
     float z;
     uint32_t bits;
+    int i;
 
     if (!zbuf_read(addr, x, y, &z, &bits) || bits != 24)
         return 0;
@@ -2744,6 +2745,9 @@ static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word)
     z = rintf(z);
     z = z < 0.0f ? 0.0f : (z > 16777215.0f ? 16777215.0f : z);
     *word = (uint32_t)z << 8;
+    for (i = 0; i < 4; i++)
+        if (s_zbufs[i].s && dma_resolve(s_zbufs[i].offset) == addr)
+            *word |= s_zbufs[i].s[(size_t)y * NV_ZBUF_W + x];
     return 1;
 }
 
@@ -2774,7 +2778,27 @@ static float *zbuf_current(int create)
     s_zbufs[i].bits = ((s_gpu.format >> 4) & 0xF) == 1 ? 16 : 24;   /* Z16, else Z24S8 */
     for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
         s_zbufs[i].z[k] = 3.4e38f;
+    if (s_zbufs[i].s)
+        memset(s_zbufs[i].s, 0, (size_t)NV_ZBUF_W * NV_ZBUF_H);
     return s_zbufs[i].z;
+}
+
+/* The current zeta surface's stencil, made on first use; NULL for Z16. */
+static uint8_t *stencil_current(void)
+{
+    int i;
+
+    if (!zbuf_current(1))
+        return NULL;
+    for (i = 0; i < 4; i++)
+        if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset) {
+            if (s_zbufs[i].bits != 24)
+                return NULL;
+            if (!s_zbufs[i].s)
+                s_zbufs[i].s = (uint8_t *)calloc((size_t)NV_ZBUF_W * NV_ZBUF_H, 1);
+            return s_zbufs[i].s;
+        }
+    return NULL;
 }
 
 static void zbuf_clear(void)
@@ -2784,6 +2808,50 @@ static void zbuf_clear(void)
     if (z)
         for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
             z[k] = v;
+}
+
+static void stencil_clear(void)
+{
+    uint8_t *s = stencil_current();
+
+    if (s)
+        memset(s, (int)(s_gpu.zstencil_clear & 0xFF), (size_t)NV_ZBUF_W * NV_ZBUF_H);
+}
+
+/* SET_STENCIL_FUNC, _REF and _FUNC_MASK, GL's enums as the depth test's. */
+static int stencil_pass(uint8_t stored)
+{
+    uint32_t m = s_reg[0x036C / 4], r = s_reg[0x0368 / 4] & m, s = stored & m;
+
+    switch (s_reg[0x0364 / 4]) {
+    case 0x200: return 0;
+    case 0x201: return r <  s;
+    case 0x202: return r == s;
+    case 0x203: return r <= s;
+    case 0x204: return r >  s;
+    case 0x205: return r != s;
+    case 0x206: return r >= s;
+    default:    return 1;
+    }
+}
+
+/* The operation in register `op` (SET_STENCIL_OP_FAIL, _ZFAIL or _ZPASS),
+ * through SET_STENCIL_MASK. */
+static void stencil_apply(uint8_t *s, uint32_t op)
+{
+    uint32_t v = *s, wm = s_reg[0x0360 / 4] & 0xFF;
+
+    switch (s_reg[op / 4]) {
+    case 0x0000: v = 0; break;                                  /* ZERO */
+    case 0x1E01: v = s_reg[0x0368 / 4] & 0xFF; break;           /* REPLACE */
+    case 0x1E02: v = v < 255 ? v + 1 : 255; break;              /* INCR */
+    case 0x1E03: v = v ? v - 1 : 0; break;                      /* DECR */
+    case 0x150A: v = ~v & 0xFF; break;                          /* INVERT */
+    case 0x8507: v = (v + 1) & 0xFF; break;                     /* INCR_WRAP */
+    case 0x8508: v = (v - 1) & 0xFF; break;                     /* DECR_WRAP */
+    default:     return;                                        /* KEEP */
+    }
+    *s = (uint8_t)((*s & ~wm) | (v & wm));
 }
 
 static int depth_pass(float z, float stored)
@@ -3147,6 +3215,7 @@ typedef struct {
     int clip;                        /* 0 off, 1 cull past them, 2 clamp to them */
     float zmax;                      /* largest depth the zeta format holds */
     float *zb;
+    uint8_t *sb;                     /* the stencil, with its test on */
     int minx, maxx, miny, maxy, use_rc, textured;
     float zoff;                      /* polygon offset, kept inside 0..zmax */
 } XfTri;
@@ -3230,12 +3299,20 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             }
             {
                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
+                uint8_t *sp = T->sb ? &T->sb[(size_t)y * NV_ZBUF_W + x] : NULL;
                 int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
-                /* Depth test, then shade, then alpha test, and only then the
-                 * depth write: an alpha-tested texel that is cut away must
-                 * not leave its depth behind (foliage, fences). */
-                if (zp && s_gpu.depth_test && !depth_pass(z, *zp)) {
-                    cnt->depth_fail++;
+                int sfail = sp && !stencil_pass(*sp);
+                int zfail = !sfail && zp && s_gpu.depth_test && !depth_pass(z, *zp);
+                /* Stencil and depth tests, then shade, then alpha test, and
+                 * only then the writes: an alpha-tested texel that is cut
+                 * away must not leave its depth behind (foliage, fences). The
+                 * hardware tests alpha first, so with a stencil a failed pixel
+                 * is shaded to learn whether its stencil changes. */
+                if ((sfail || zfail) && !(sp && s_gpu.alpha_test)) {
+                    if (sp)
+                        stencil_apply(sp, sfail ? 0x0370 : 0x0374);
+                    if (zfail)
+                        cnt->depth_fail++;
                     continue;
                 }
                 argb = 0;
@@ -3315,6 +3392,14 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
                             continue;
                     }
                 }
+                if (sfail || zfail) {               /* stencil and alpha test on */
+                    stencil_apply(sp, sfail ? 0x0370 : 0x0374);
+                    if (zfail)
+                        cnt->depth_fail++;
+                    continue;
+                }
+                if (sp)
+                    stencil_apply(sp, 0x0378);
                 if (zp && s_gpu.depth_mask)
                     *zp = z;
                 if (s_gpu.zpass_enable)
@@ -3683,6 +3768,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
         return;
     if (s_gpu.depth_test || s_gpu.depth_mask)
         T.zb = zbuf_current(1);
+    if (s_reg[0x032C / 4])                          /* SET_STENCIL_TEST_ENABLE */
+        T.sb = stencil_current();
     if (tex_size_from_format(s_gpu.texs[0].color)) {
         su = (float)s_gpu.texs[0].width;
         sv = (float)s_gpu.texs[0].height;
@@ -5462,6 +5549,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         clear_surface(param);
         if (param & 0x01)                         /* Z */
             zbuf_clear();
+        if (param & 0x02)                         /* stencil */
+            stencil_clear();
         break;
 
     case NV097_SET_BEGIN_END:
