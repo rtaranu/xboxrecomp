@@ -17,7 +17,7 @@ include(${V}/nv2a_vk.cmake)
 if(XBOXRECOMP_NV2A_VK)
     add_executable(nv2a-vk-draw-test nv2a_vk_draw_test.c ${K}/nv2a_pb_exec.c
         ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c ${K}/nv2a_flip_hold.c ${K}/nv2a_perf.c
-        ${K}/guest_guard.c)
+        ${K}/guest_guard.c ${K}/nv2a_capture.c)
     nv2a_vk_add_to(nv2a-vk-draw-test)
     target_include_directories(nv2a-vk-draw-test PRIVATE ${K} ${K}/..)
     target_compile_definitions(nv2a-vk-draw-test PRIVATE NV2A_PERF_NO_SAMPLER)

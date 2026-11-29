@@ -3,6 +3,7 @@
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk.h"
 #include "nv2a_vk_settings.h"
+#include "nv2a_capture.h"
 #include "imgui.h"
 #include <cmath>
 #include <windows.h>
@@ -87,7 +88,13 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "Off: at once, and may tear.",
       { "Mailbox", "Fifo", "Adaptive", "Off" } },
     { "Fullscreen", "F11 or Alt+Enter.", {} },
-    { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } } };
+    { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } },
+    { "Capture covers",
+      "How many frames F8 covers, from the next flip on, into one file for nv2a-replay.",
+      { "1 frame", "30 frames", "60 frames", "120 frames", "240 frames", "480 frames" } },
+    { "Capture takes",
+      "Which of those frames are saved. Each one after a gap starts with the state again.",
+      { "Every frame", "One in 5", "One in 10", "One in 30" } } };
 
 const char *label(int which, int value)
 {
@@ -192,6 +199,29 @@ void status(void)
     ImGui::TextDisabled("%s%s", card, t);
 }
 
+void capture_status(void)
+{
+    char name[1024];
+    const char *base;
+    int busy;
+
+    if (!nv2a_capture_on()) {
+        ImGui::TextDisabled("F8 captures when RECOMP_FRAME_CAPTURE=<path> is set at the start.");
+        return;
+    }
+    busy = nv2a_capture_last(name, sizeof name);
+    base = std::strrchr(name, '\\');
+    if (!base || std::strrchr(name, '/') > base)
+        base = std::strrchr(name, '/');
+    base = base ? base + 1 : name;
+    if (busy)
+        ImGui::TextDisabled("Capturing into %s", base);
+    else if (*name)
+        ImGui::TextDisabled("F8: capture. Last: %s", base);
+    else
+        ImGui::TextDisabled("F8: capture");
+}
+
 void window(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
@@ -236,8 +266,13 @@ void window(void)
             if (ImGui::BeginTabItem("Debug")) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_PANEL, true);
+                    ImGui::BeginDisabled(!nv2a_capture_on());
+                    choice(NV2A_VK_SET_CAPTURE_FRAMES);
+                    choice(NV2A_VK_SET_CAPTURE_EVERY);
+                    ImGui::EndDisabled();
                     ImGui::EndTable();
                 }
+                capture_status();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

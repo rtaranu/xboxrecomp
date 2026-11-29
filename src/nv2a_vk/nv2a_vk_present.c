@@ -13,6 +13,7 @@
 
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
+#include "nv2a_capture.h"
 
 Nv2aVkAspect nv2a_vk_present_aspect(Nv2aVkAspect asked, int wide)
 {
@@ -1083,9 +1084,14 @@ static const char *slot_make(Slot *s)
     return NULL;
 }
 
-/* F1: the menu. F10: the performance panel. */
+/* F1: the menu. F10: the performance panel. F8: a frame capture, when
+ * RECOMP_FRAME_CAPTURE is set. */
 static int key_pressed(unsigned key)
 {
+    if (key == VK_F8 && nv2a_capture_on()) {
+        nv2a_capture_request();
+        return 1;
+    }
 #if defined(XBOXRECOMP_IMGUI)
     if (key == VK_F10) {
         nv2a_vk_panel_next();
