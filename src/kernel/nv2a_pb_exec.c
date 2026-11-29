@@ -2081,7 +2081,7 @@ static uint32_t vertex_color(uint32_t index)
  * texturing, combiners and depth buffer.
  *
  * ponytail: of the texture-coordinate generation no linear modes (the stream's
- * coordinates stay), no fog coordinate, no specular, no point sprites. */
+ * coordinates stay), no specular, no point sprites. */
 
 /* Is this batch transformed by the fixed-function unit? Where its vertices
  * come from (arrays, INLINE_ARRAY, SET_VERTEX) makes no difference. */
@@ -2375,6 +2375,37 @@ static void texture_matrix(uint32_t st, float tc[4])
               + reg_f(at + 16 * i + 8) * in[2] + reg_f(at + 16 * i + 12) * in[3];
 }
 
+/* SET_FOG_GEN_MODE: the distance the fog unit takes from a fixed-function
+ * vertex, in place of a program's oFog.x. 1 is the eye distance, 2 the fog
+ * plane (SET_FOG_PLANE, c[57]) against the eye position -- XDK D3D sends
+ * (0, 0, 1, 0), the eye depth -- 3 the same without its sign, 6 the fog
+ * attribute (5) and 0 the specular colour's alpha (attribute 4). eye is
+ * the vertex in eye space, w kept. */
+static float ffp_fog(uint32_t index, const float eye[4])
+{
+    const float *plane = nv2a_vsh_constant(57);
+    float a[4], d;
+
+    switch (s_reg[0x02A0 / 4]) {
+    case 1:
+        return sqrtf(eye[0] * eye[0] + eye[1] * eye[1] + eye[2] * eye[2]);
+    case 2:
+    case 3:
+        d = plane[0] * eye[0] + plane[1] * eye[1] + plane[2] * eye[2] + plane[3] * eye[3];
+        return s_reg[0x02A0 / 4] == 3 ? fabsf(d) : d;
+    case 6:
+        fetch_attr(&s_gpu.attr[5], index, a);
+        return a[0];
+    default:
+        /* ponytail: likely wrong: fetch_attr() sets a[3] to 1 without a
+         * specular array, not the 0 meant here; waiting for a title that
+         * shows which is right. */
+        a[3] = 0.0f;
+        fetch_attr(&s_gpu.attr[4], index, a);
+        return a[3];
+    }
+}
+
 /* One fixed-function vertex, in the shape a vertex program produces. */
 static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
 {
@@ -2411,6 +2442,20 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
     out->pos[0] *= s_gpu.aa_sx;
     out->pos[1] *= s_gpu.aa_sy;
     out->pos[3] = w;
+    if (s_gpu.fog_enable) {
+        float eye[4];
+
+        if (skin_matrices())
+            memcpy(eye, in, sizeof eye);
+        else {
+            const float *mv = (const float *)&s_reg[0x0480 / 4];
+
+            for (i = 0; i < 4; i++)
+                eye[i] = mv[4 * i] * in[0] + mv[4 * i + 1] * in[1]
+                       + mv[4 * i + 2] * in[2] + mv[4 * i + 3] * in[3];
+        }
+        out->fog[0] = ffp_fog(index, eye);
+    }
 
     if (!lit_color(index, 0, c) && !fetch_attr(color_attr(), index, c))
         c[0] = c[1] = c[2] = c[3] = 1.0f;
