@@ -5053,7 +5053,7 @@ int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
     }
     if (!on || !s_exec_inited)
         return 0;
-    if (s_capture)
+    if (s_capture && s_capture->saving())
         s_capture->word(0, method, param);
     s_reg[(method & 0x1FFCu) / 4] = param;
     nv2a_vsh_constant_word(param);
@@ -5071,7 +5071,7 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
             || (method != NV097_ARRAY_ELEMENT16 && method != 0x1808
                 && method != NV097_INLINE_ARRAY))
         return 0;
-    if (s_capture)
+    if (s_capture && s_capture->saving())
         for (i = 0; i < n; i++)
             s_capture->word(0, method, p[i]);
     s_reg[method / 4] = p[n - 1];

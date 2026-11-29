@@ -1084,8 +1084,8 @@ static const char *slot_make(Slot *s)
     return NULL;
 }
 
-/* F1: the menu. F10: the performance panel. F8: a frame capture, when
- * RECOMP_FRAME_CAPTURE is set. */
+/* F1: the menu. F10: the performance panel. F8: a frame capture, when capture
+ * is on (RECOMP_FRAME_CAPTURE, or the menu). */
 static int key_pressed(unsigned key)
 {
     if (key == VK_F8 && nv2a_capture_on()) {

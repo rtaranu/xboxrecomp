@@ -294,7 +294,8 @@ Sections 3, 5 and 6 of the [design](nv2a-vulkan-sync.md), without `touch`
   cannot make, palettes, vertex arrays in a drawn surface, batches the CPU
   rasteriser draws, frame dumps. A capture (`RECOMP_FRAME_CAPTURE`) does not
   ask: what it saves of drawn surfaces is stale with `never` and zero with
-  `touch`, so `always` is the default while it is set.
+  `touch`, so `always` is the default while capture is on, from the start or
+  the menu.
 - **What the title's CPU writes** is found by comparing with stale memory, so
   a write of what was there already does not show. Three rules narrow it: a
   surface it rewrote more than half of is its, whole; so is a surface it wrote

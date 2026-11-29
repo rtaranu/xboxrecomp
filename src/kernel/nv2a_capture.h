@@ -35,20 +35,28 @@ typedef struct {
     /* Guest memory a command other than a draw is about to read (a 2D copy's
      * source). */
     void (*read)(uint32_t va, uint32_t bytes);
+    /* Whether this frame is being saved. When not, words that set no state
+     * (indices, inline vertices, vertex program constants) need not be
+     * passed. */
+    int (*saving)(void);
 } Nv2aCaptureHooks;
 
 /* NULL: no hooks. Before the title submits work. */
 void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
 
-/* Installs the hooks if RECOMP_FRAME_CAPTURE is set; with <path>.boot there,
+/* Installs the hooks, which follow the title's state from the start; capture
+ * is on if RECOMP_FRAME_CAPTURE is set, and then with <path>.boot there,
  * captures from the first command on (the frames after a self-relaunch). */
 void nv2a_capture_init(void);
 
-/* For the renderer's key and menu; any thread. Whether RECOMP_FRAME_CAPTURE is
- * set; a capture from the next flip, as <path>.go asks; what the next one
- * covers (`frames` frames, one in every `every`); and the last file, with
- * whether it is still being written. */
+/* For the renderer's key and menu; any thread. Whether capture is on, and
+ * switching it (a capture under way runs to its end); the files' path, before
+ * "-<n>.nvcap"; a capture from the next flip, as <path>.go asks; what the
+ * next one covers (`frames` frames, one in every `every`); and the last file,
+ * with whether it is still being written. */
 int  nv2a_capture_on(void);
+void nv2a_capture_switch(int on);
+const char *nv2a_capture_path(void);
 void nv2a_capture_request(void);
 void nv2a_capture_span(int frames, int every);
 int  nv2a_capture_frames(void);
