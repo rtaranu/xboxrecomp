@@ -241,7 +241,8 @@ static uint32_t record(size_t at, size_t *next)
     switch (type) {
     case NV2A_CAPTURE_WORD:      *next = at + 16; break;
     case NV2A_CAPTURE_RESOLVE:   *next = at + 12; break;
-    case NV2A_CAPTURE_STATE_END: *next = at + 4; break;
+    case NV2A_CAPTURE_STATE_END:
+    case NV2A_CAPTURE_STATE_BEGIN: *next = at + 4; break;
     case NV2A_CAPTURE_MEM:
     case NV2A_CAPTURE_REGS:
         if (at + 12 > s_size)
@@ -325,12 +326,14 @@ static uint32_t run(size_t at, uint32_t method, uint32_t *p, uint32_t most, size
 }
 
 /* One pass over the file. Returns the milliseconds its commands took, the
- * ones that only set the state up excluded. */
+ * ones that only set the state up excluded (at the start, and after each
+ * gap where frames were left out). */
 static double play(uint32_t *words)
 {
     size_t at, next;
     uint32_t type;
     double spent = 0.0, from = now_ms();
+    int setting_up = 0;
 
     *words = 0;
     for (at = 8; (type = record(at, &next)) != 0; at = next) {
@@ -342,15 +345,16 @@ static double play(uint32_t *words)
             if (subch == 0 && (method == 0x1800 || method == 0x1808 || method == 0x1818)
                 && (n = run(at, method, p, 128, &after)) > 1 && nv2a_pb_exec_run(method, p, n)) {
                 next = after;
-                *words += n;
+                *words += setting_up ? 0 : n;
                 continue;
             }
             if (!(subch == 0 && method >= 0x0B80u && method < 0x0C00u
                   && nv2a_pb_exec_constant_word(method, param)))
                 nv2a_pb_exec_method(subch, method, param);
-            ++*words;
+            *words += !setting_up;
         } else if (type == NV2A_CAPTURE_MEM) {
-            spent += now_ms() - from;
+            if (!setting_up)
+                spent += now_ms() - from;
             memcpy(s_mem + u32(at + 4), s_file + at + 12, u32(at + 8));
             from = now_ms();
         } else if (type == NV2A_CAPTURE_REGS) {
@@ -360,6 +364,12 @@ static double play(uint32_t *words)
                 s_regs = (uint32_t *)calloc(REG_BYTES / 4, 4);
             if (s_regs && off < REG_BYTES && n <= REG_BYTES - off)
                 memcpy((uint8_t *)s_regs + off, s_file + at + 12, n);
+        } else if (type == NV2A_CAPTURE_STATE_BEGIN) {
+            spent += now_ms() - from;
+            setting_up = 1;
+        } else if (type == NV2A_CAPTURE_STATE_END && setting_up) {
+            setting_up = 0;
+            from = now_ms();
         } else if (type == NV2A_CAPTURE_STATE_END) {
             spent = 0.0;
             *words = 0;

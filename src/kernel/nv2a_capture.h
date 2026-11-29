@@ -12,8 +12,13 @@
 #ifndef NV2A_CAPTURE_H
 #define NV2A_CAPTURE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "nv2a_backend_batch.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct {
     /* A command, before it is executed. */
@@ -39,6 +44,17 @@ void nv2a_pb_exec_set_capture(const Nv2aCaptureHooks *hooks);
  * captures from the first command on (the frames after a self-relaunch). */
 void nv2a_capture_init(void);
 
+/* For the renderer's key and menu; any thread. Whether RECOMP_FRAME_CAPTURE is
+ * set; a capture from the next flip, as <path>.go asks; what the next one
+ * covers (`frames` frames, one in every `every`); and the last file, with
+ * whether it is still being written. */
+int  nv2a_capture_on(void);
+void nv2a_capture_request(void);
+void nv2a_capture_span(int frames, int every);
+int  nv2a_capture_frames(void);
+int  nv2a_capture_every(void);
+int  nv2a_capture_last(char *name, size_t bytes);
+
 /* The file: these 8 bytes, then records, each a type word and its payload
  * (32-bit little-endian words). */
 #define NV2A_CAPTURE_MAGIC "NVCAP01"
@@ -48,10 +64,15 @@ enum {
     NV2A_CAPTURE_RESOLVE,       /* DMA offset, guest address */
     NV2A_CAPTURE_STATE_END,     /* what came before set up the state the
                                  * frame starts from */
-    NV2A_CAPTURE_REGS           /* NV2A register offset, bytes, then the bytes:
+    NV2A_CAPTURE_REGS,          /* NV2A register offset, bytes, then the bytes:
                                  * the object table (RAMHT's register, RAMIN),
                                  * which subchannels and DMA objects are
                                  * looked up in */
+    NV2A_CAPTURE_STATE_BEGIN    /* frames were left out: up to the next
+                                 * STATE_END, the state the next one starts from */
 };
 
+#ifdef __cplusplus
+}
+#endif
 #endif /* NV2A_CAPTURE_H */

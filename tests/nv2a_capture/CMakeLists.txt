@@ -32,6 +32,24 @@ set_tests_properties(nv2a-capture-boot PROPERTIES FIXTURES_SETUP captured-boot)
 add_test(NAME nv2a-replay-boot COMMAND nv2a-replay ${B}-1.nvcap --expect ${B}.raw)
 set_tests_properties(nv2a-replay-boot PROPERTIES FIXTURES_REQUIRED captured-boot)
 
+# One frame in two, asked for by a call: one file with a gap.
+add_executable(nv2a-capture-every-test nv2a_capture_test.c ${K}/nv2a_capture.c
+    ${K}/nv2a_pb_exec.c ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c
+    ${K}/nv2a_flip_hold.c
+    ${K}/nv2a_perf.c)
+target_include_directories(nv2a-capture-every-test PRIVATE ${K} ${K}/..)
+target_compile_definitions(nv2a-capture-every-test PRIVATE CAPTURE_EVERY)
+if(MSVC)
+    target_compile_definitions(nv2a-capture-every-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(NOT WIN32)
+    target_link_libraries(nv2a-capture-every-test PRIVATE m pthread)
+endif()
+set(E ${CMAKE_CURRENT_BINARY_DIR}/every)
+add_test(NAME nv2a-capture-every COMMAND nv2a-capture-every-test ${E})
+set_tests_properties(nv2a-capture-every PROPERTIES FIXTURES_SETUP captured-every)
+add_test(NAME nv2a-replay-every COMMAND nv2a-replay ${E}-0.nvcap --expect ${E}.raw)
+set_tests_properties(nv2a-replay-every PROPERTIES FIXTURES_REQUIRED captured-every)
+
 set(P ${CMAKE_CURRENT_BINARY_DIR}/frame)
 add_test(NAME nv2a-capture COMMAND nv2a-capture-test ${P})
 set_tests_properties(nv2a-capture PROPERTIES FIXTURES_SETUP captured)

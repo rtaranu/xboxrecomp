@@ -1,7 +1,11 @@
 /*
- * RECOMP_FRAME_CAPTURE=<path>: while <path>.go exists at a flip, the frame
- * that follows is written to <path>-<n>.nvcap and <path>.go is removed.
- * RECOMP_FRAME_CAPTURE_FRAMES=<n> captures n frames into one file.
+ * RECOMP_FRAME_CAPTURE=<path>: while <path>.go exists at a flip, or after
+ * nv2a_capture_request() (the renderer's key), the frame that follows is
+ * written to <path>-<n>.nvcap and <path>.go is removed.
+ * RECOMP_FRAME_CAPTURE_FRAMES=<n> covers n frames in one file, and
+ * RECOMP_FRAME_CAPTURE_EVERY=<k> takes one of every k of them: the commands
+ * between are not saved, so each frame taken after a gap starts with the
+ * state again (a STATE_BEGIN record).
  *
  * A frame starts from state earlier frames left, so the file opens with it:
  * the last value of every method the title has sent, the vertex program and
@@ -26,10 +30,15 @@
 #define REGS (0x2000 / 4)
 
 static const char *s_path;
-static int      s_frames;               /* per capture */
-static int      s_left;                 /* frames still to capture; 0: idle */
+static volatile int s_cover = 1, s_every = 1;   /* for the next capture */
+static int      s_frames, s_step;       /* of the one under way */
+static int      s_at;                   /* frames of it gone by */
+static int      s_left;                 /* this frame is saved */
+static volatile long s_asked;
 static FILE    *s_file;
 static unsigned s_count;
+static char     s_name[2][1024];        /* the last file, for the menu */
+static volatile int s_named = -1, s_busy;
 
 static uint32_t s_val[REGS];
 static uint8_t  s_set[REGS];
@@ -499,23 +508,65 @@ static void finish(void)
     bytes = ftell(s_file);
     fclose(s_file);
     s_file = NULL;
+    s_left = 0;
+    s_busy = 0;
     fprintf(stderr, "[CAPTURE] %s-%u.nvcap: %ld bytes, %u ranges\n",
             s_path, s_count - 1, bytes, s_ranges);
+}
+
+/* A frame after a gap. The replay's memory holds what its own frames drew,
+ * so what they drew into is saved again when read; and the state as it is. */
+static void resume(void)
+{
+    uint32_t i, k;
+
+    for (i = 0; i < RANGES; i++)
+        for (k = 0; s_range[i].bytes && k < s_targets; k++)
+            if (s_range[i].va < s_target[k].end
+                && s_range[i].va + (uint64_t)s_range[i].bytes > s_target[k].va) {
+                s_range[i].hash = ~s_range[i].hash;
+                break;
+            }
+    s_targets = s_zetas = 0;
+    put(NV2A_CAPTURE_STATE_BEGIN);
+    save_objects();
+    save_state();
+    s_left = 1;
 }
 
 static int taken(const char *what);
 static void start(void);
 
+static int asked(void)
+{
+#if defined(_WIN32)
+    return InterlockedExchange((volatile LONG *)&s_asked, 0) != 0;
+#else
+    return __atomic_exchange_n(&s_asked, 0, __ATOMIC_SEQ_CST) != 0;
+#endif
+}
+
 static void on_flip(void)
 {
-    if (s_left) {
-        if (--s_left == 0)
+    int go;
+
+    if (s_file) {
+        if (++s_at >= s_frames) {
             finish();
-        else
-            fflush(s_file);     /* a capture cut short keeps its whole frames */
+            return;
+        }
+        if (s_at % s_step == 0) {
+            if (!s_left)
+                resume();
+        } else if (s_left) {
+            flush_word();
+            s_left = 0;
+        }
+        fflush(s_file);         /* a capture cut short keeps its whole frames */
         return;
     }
-    if (taken("go"))
+    go = taken("go");
+    if (asked() || go)
         start();
 }
 
@@ -563,8 +614,14 @@ static void start(void)
     fwrite(NV2A_CAPTURE_MAGIC, 8, 1, s_file);
     save_objects();
     save_state();
-    s_left = s_frames;
-    fprintf(stderr, "[CAPTURE] %s: %d frame(s)\n", name, s_frames);
+    s_frames = s_cover;
+    s_step = s_every;
+    s_at = 0;
+    s_left = 1;
+    snprintf(s_name[s_named == 1 ? 0 : 1], sizeof s_name[0], "%s", name);
+    s_named = s_named == 1 ? 0 : 1;     /* the other one: the menu may be reading this */
+    s_busy = 1;
+    fprintf(stderr, "[CAPTURE] %s: %d frame(s), one in %d\n", name, s_frames, s_step);
 }
 
 void nv2a_capture_init(void)
@@ -573,14 +630,38 @@ void nv2a_capture_init(void)
         on_word, on_resolved, on_batch, on_clear, on_flip, on_read
     };
     const char *n = getenv("RECOMP_FRAME_CAPTURE_FRAMES");
+    const char *k = getenv("RECOMP_FRAME_CAPTURE_EVERY");
 
     s_path = getenv("RECOMP_FRAME_CAPTURE");
     if (!s_path || !*s_path)
         return;
-    s_frames = n && atoi(n) > 0 ? atoi(n) : 1;
+    nv2a_capture_span(n ? atoi(n) : 1, k ? atoi(k) : 1);
     nv2a_pb_exec_set_capture(&hooks);
-    fprintf(stderr, "[CAPTURE] on: create %s.go to capture %d frame(s), or %s.boot"
-            " before a relaunch to capture the next start\n", s_path, s_frames, s_path);
+    fprintf(stderr, "[CAPTURE] on: the renderer's key or %s.go captures %d frame(s), one in"
+            " %d; %s.boot before a relaunch captures the next start\n",
+            s_path, s_cover, s_every, s_path);
     if (taken("boot"))
         start();
+}
+
+int nv2a_capture_on(void) { return s_path && *s_path; }
+
+void nv2a_capture_request(void) { s_asked = 1; }
+
+void nv2a_capture_span(int frames, int every)
+{
+    s_cover = frames > 0 ? frames : 1;
+    s_every = every > 0 ? every : 1;
+}
+
+int nv2a_capture_frames(void) { return s_cover; }
+int nv2a_capture_every(void)  { return s_every; }
+
+int nv2a_capture_last(char *name, size_t bytes)
+{
+    int i = s_named;
+
+    if (bytes)
+        snprintf(name, bytes, "%s", i >= 0 ? s_name[i] : "");
+    return s_busy;
 }
