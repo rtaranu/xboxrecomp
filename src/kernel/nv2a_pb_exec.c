@@ -2423,10 +2423,10 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
     /* A vertex behind the camera (w < 0) is kept: the clipper cuts it at the
      * near plane, and rejecting it dropped every batch that reached behind
      * the eye -- X-Men Legends' street and sidewalk meshes, which extend past
-     * a top-down camera. Only w = 0 has no image. */
+     * a top-down camera. Neither is one near w = 0, which the clipper cuts
+     * as well: dropping it dropped its whole batch (a beach's sand). Only a w
+     * too small for RCC (0 among them) has no image; see below. */
     w = clip[3];
-    if (fabsf(w) <= 1e-6f)
-        return 0;
 
     /* Divided as D3D's vertex programs end (RCC of w, then a MAD with the
      * offset), not by w: a title may draw a light over a fixed-function pass
@@ -2442,6 +2442,10 @@ static int ffp_vertex(uint32_t index, Nv2aVshOutput *out)
     out->pos[0] *= s_gpu.aa_sx;
     out->pos[1] *= s_gpu.aa_sy;
     out->pos[3] = w;
+    /* Below this RCC clamps, and position times w no longer gives the clip
+     * position back: no image, which drops the triangles it is in. */
+    if (fabsf(w) < 1e-19f)
+        out->pos[0] = out->pos[1] = out->pos[2] = NAN;
     if (s_gpu.fog_enable) {
         float eye[4];
 

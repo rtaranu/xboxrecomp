@@ -223,8 +223,8 @@ void main()
     // As batch.vert: DP4s, RCC and MAD, so the depths are a program's.
     for (int i = 0; i < 4; i++)
         clip[i] = sum4(mul(in_, row(0x0680u + 16u * uint(i))));
-    if (!has(0u) || abs(clip.w) <= 1e-6) {
-        p = vec4(0.0);                                      // no image
+    if (!has(0u) || abs(clip.w) < 1e-19) {
+        p = vec4(0.0);                                      // no image, as ffp_vertex()
     } else {
         p = clip;
         p.xyz = mad(clip, vec4(rcc(clip.w)), constant(59)).xyz;
