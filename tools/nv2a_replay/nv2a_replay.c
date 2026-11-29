@@ -380,20 +380,21 @@ static double play(uint32_t *words)
     return spent + (now_ms() - from);
 }
 
-/* The surface last shown, as 0xAARRGGBB. The height is not part of a present:
- * the last clip sent says it, kept from the commands. */
-static uint32_t shown_height(void)
+/* The surface last shown, as 0xAARRGGBB. Its size is not part of a present:
+ * the largest clip sent says it (method 0x0200 across, 0x0204 down); a row
+ * can be longer than the picture. */
+static uint32_t shown_clip(uint32_t method)
 {
     size_t at, next;
-    uint32_t type, h = 0;
+    uint32_t type, n, most = 0;
 
     for (at = 8; (type = record(at, &next)) != 0; at = next)
-        if (type == NV2A_CAPTURE_WORD && u32(at + 4) == 0 && u32(at + 8) == 0x0204) {
-            uint32_t n = (u32(at + 12) & 0xFFFF) + (u32(at + 12) >> 16);
-            if (n > h)
-                h = n;
+        if (type == NV2A_CAPTURE_WORD && u32(at + 4) == 0 && u32(at + 8) == method) {
+            n = (u32(at + 12) & 0xFFFF) + (u32(at + 12) >> 16);
+            if (n > most)
+                most = n;
         }
-    return h;
+    return most;
 }
 
 static const uint8_t *shown_row(uint32_t y)
@@ -431,7 +432,7 @@ int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
     int repeat = 1, i, status = 0;
-    uint32_t words = 0, h;
+    uint32_t words = 0, w, h;
     double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
@@ -497,14 +498,17 @@ int main(int argc, char **argv)
     if (s_batches)
         printf(", %u batches, %u vertices", s_batches, s_vertices);
     printf("\n");
-    h = shown_height();
+    h = shown_clip(0x0204);
+    w = shown_clip(0x0200);
+    if (!w || w > s_shown_pitch / 4)
+        w = s_shown_pitch / 4;
     if (bmp || raw || expect)
-        printf("shown 0x%08X, %u bytes a row, %u rows\n", s_shown_va, s_shown_pitch, h);
+        printf("shown 0x%08X, %u bytes a row, %u x %u\n", s_shown_va, s_shown_pitch, w, h);
     if ((bmp || raw || expect) && (!s_shown_va || !h)) {
         fprintf(stderr, "nothing was shown\n");
         return 1;
     }
-    if (bmp && !write_bmp(bmp, s_shown_pitch / 4, h))
+    if (bmp && !write_bmp(bmp, w, h))
         status = 1;
     if (raw) {
         FILE *f = fopen(raw, "wb");
