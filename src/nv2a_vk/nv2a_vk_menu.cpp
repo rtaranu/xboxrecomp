@@ -199,6 +199,30 @@ void status(void)
     ImGui::TextDisabled("%s%s", card, t);
 }
 
+// Not kept in the settings file: on, it slows the game (copy-back always).
+void capture_switch(void)
+{
+    bool on = nv2a_capture_on() != 0;
+
+    if (ImGui::Checkbox("Frame capture", &on)) {
+        nv2a_capture_switch(on);
+        nv2a_vk_capture_copyback(on);
+    }
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+        ImGui::TextUnformatted(
+            "On: F8 saves frames for nv2a-replay, from the next one, into\n");
+        ImGui::TextDisabled("%s-<n>.nvcap", nv2a_capture_path());
+        ImGui::TextUnformatted(
+            "What the GPU draws is copied back to the game's memory at each flip while it "
+            "is on, which is slower; a picture drawn before it was switched on, and not "
+            "since, is not in the capture. Game data: never share the files.\n"
+            "Not kept for the next start.");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 void capture_status(void)
 {
     char name[1024];
@@ -206,7 +230,7 @@ void capture_status(void)
     int busy;
 
     if (!nv2a_capture_on()) {
-        ImGui::TextDisabled("F8 captures when RECOMP_FRAME_CAPTURE=<path> is set at the start.");
+        ImGui::TextDisabled("F8 captures once Frame capture is on.");
         return;
     }
     busy = nv2a_capture_last(name, sizeof name);
@@ -266,6 +290,10 @@ void window(void)
             if (ImGui::BeginTabItem("Debug")) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_PANEL, true);
+                    ImGui::EndTable();
+                }
+                capture_switch();
+                if (two("capture", left)) {
                     ImGui::BeginDisabled(!nv2a_capture_on());
                     choice(NV2A_VK_SET_CAPTURE_FRAMES);
                     choice(NV2A_VK_SET_CAPTURE_EVERY);

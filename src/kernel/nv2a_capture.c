@@ -1,7 +1,12 @@
 /*
- * RECOMP_FRAME_CAPTURE=<path>: while <path>.go exists at a flip, or after
- * nv2a_capture_request() (the renderer's key), the frame that follows is
- * written to <path>-<n>.nvcap and <path>.go is removed.
+ * While capture is on (RECOMP_FRAME_CAPTURE=<path> at the start, or
+ * nv2a_capture_switch(), the renderer's menu): while <path>.go exists at a
+ * flip, or after nv2a_capture_request() (the renderer's key), the frame that
+ * follows is written to <path>-<n>.nvcap and <path>.go is removed. Switched on
+ * from the menu, <path> is "capture" beside the executable. The hooks are in
+ * from the start either way: a capture opens with the state the title has set
+ * since boot, so that is followed all along.
+ *
  * RECOMP_FRAME_CAPTURE_FRAMES=<n> covers n frames in one file, and
  * RECOMP_FRAME_CAPTURE_EVERY=<k> takes one of every k of them: the commands
  * between are not saved, so each frame taken after a gap starts with the
@@ -29,7 +34,8 @@
 
 #define REGS (0x2000 / 4)
 
-static const char *s_path;
+static char     s_path[1024];
+static volatile int s_on;               /* F8 and <path>.go capture */
 static volatile int s_cover = 1, s_every = 1;   /* for the next capture */
 static int      s_frames, s_step;       /* of the one under way */
 static int      s_at;                   /* frames of it gone by */
@@ -565,6 +571,10 @@ static void on_flip(void)
         fflush(s_file);         /* a capture cut short keeps its whole frames */
         return;
     }
+    if (!s_on) {
+        asked();                /* a key pressed while off is not kept */
+        return;
+    }
     go = taken("go");
     if (asked() || go)
         start();
@@ -624,19 +634,47 @@ static void start(void)
     fprintf(stderr, "[CAPTURE] %s: %d frame(s), one in %d\n", name, s_frames, s_step);
 }
 
+static int saving(void) { return s_left; }
+
+/* "capture" beside the executable, or in the current folder. */
+static void path_default(void)
+{
+    snprintf(s_path, sizeof s_path, "capture");
+#if defined(_WIN32)
+    {
+        char exe[1024];
+        DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
+        char *end;
+
+        if (n && n < sizeof exe) {
+            exe[n] = 0;
+            end = strrchr(exe, '\\');
+            if (end) {
+                end[1] = 0;
+                snprintf(s_path, sizeof s_path, "%scapture", exe);
+            }
+        }
+    }
+#endif
+}
+
 void nv2a_capture_init(void)
 {
     static const Nv2aCaptureHooks hooks = {
-        on_word, on_resolved, on_batch, on_clear, on_flip, on_read
+        on_word, on_resolved, on_batch, on_clear, on_flip, on_read, saving
     };
     const char *n = getenv("RECOMP_FRAME_CAPTURE_FRAMES");
     const char *k = getenv("RECOMP_FRAME_CAPTURE_EVERY");
+    const char *e = getenv("RECOMP_FRAME_CAPTURE");
 
-    s_path = getenv("RECOMP_FRAME_CAPTURE");
-    if (!s_path || !*s_path)
-        return;
     nv2a_capture_span(n ? atoi(n) : 1, k ? atoi(k) : 1);
     nv2a_pb_exec_set_capture(&hooks);
+    if (!e || !*e || strlen(e) >= sizeof s_path) {
+        path_default();
+        return;
+    }
+    strcpy(s_path, e);
+    s_on = 1;
     fprintf(stderr, "[CAPTURE] on: the renderer's key or %s.go captures %d frame(s), one in"
             " %d; %s.boot before a relaunch captures the next start\n",
             s_path, s_cover, s_every, s_path);
@@ -644,7 +682,17 @@ void nv2a_capture_init(void)
         start();
 }
 
-int nv2a_capture_on(void) { return s_path && *s_path; }
+int nv2a_capture_on(void) { return s_on; }
+
+void nv2a_capture_switch(int on)
+{
+    if (!on == !s_on)
+        return;
+    s_on = on != 0;
+    fprintf(stderr, "[CAPTURE] %s: %s-<n>.nvcap\n", on ? "on" : "off", s_path);
+}
+
+const char *nv2a_capture_path(void) { return s_path; }
 
 void nv2a_capture_request(void) { s_asked = 1; }
 

@@ -27,6 +27,7 @@
 #include "guest_guard.h"
 #include "xbox_memory_layout.h"
 #include "nv2a_backend_batch.h"
+#include "nv2a_capture.h"
 #include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "../d3d/d3d8_swizzle.h"
@@ -6165,8 +6166,8 @@ int nv2a_vk_init(void)
         g.copyback = NV2A_VK_COPYBACK_TOUCH;
     else if (e)
         fprintf(stderr, "[NV2A-VK] no copy-back mode %s: always, touch or never\n", e);
-    else if (getenv("RECOMP_FRAME_CAPTURE"))    /* it saves guest memory as it is */
-        g.copyback = NV2A_VK_COPYBACK_ALWAYS;
+    else if (nv2a_capture_on())                 /* it saves guest memory as it is */
+        nv2a_vk_capture_copyback(1);
     nv2a_backend_register_with_present_sync(&s_rest, nv2a_vk_store);
     nv2a_backend_set_present(vk_present);
     fprintf(stderr, "[NV2A-VK] drawing on %s\n", g.props.deviceName);
@@ -6190,6 +6191,23 @@ void nv2a_vk_textures_via_ram(int on) { g.textures_via_ram = on; }
 void nv2a_vk_textures_written(void) { InterlockedIncrement(&s_textures_written); }
 
 void nv2a_vk_copyback(Nv2aVkCopyback mode) { g.copyback = mode; }
+
+/* The mode before capture asked for always, put back when it is off; -1: none
+ * kept. RECOMP_NV2A_VK_COPYBACK wins over capture. */
+static int s_copyback_before = -1;
+
+void nv2a_vk_capture_copyback(int on)
+{
+    if (getenv("RECOMP_NV2A_VK_COPYBACK"))
+        return;
+    if (on && s_copyback_before < 0) {
+        s_copyback_before = (int)g.copyback;
+        g.copyback = NV2A_VK_COPYBACK_ALWAYS;
+    } else if (!on && s_copyback_before >= 0) {
+        g.copyback = (Nv2aVkCopyback)s_copyback_before;
+        s_copyback_before = -1;
+    }
+}
 
 void nv2a_vk_stats(Nv2aVkStats *out)
 {
