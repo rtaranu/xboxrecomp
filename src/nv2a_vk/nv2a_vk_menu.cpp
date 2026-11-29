@@ -89,12 +89,14 @@ const Text kText[NV2A_VK_SETTINGS] = {
       { "Mailbox", "Fifo", "Adaptive", "Off" } },
     { "Fullscreen", "F11 or Alt+Enter.", {} },
     { "Performance panel", "F10 goes round them.", { "Off", "Line", "Frame graph", "All graphs" } },
-    { "Capture covers",
-      "How many frames F8 covers, from the next flip on, into one file for nv2a-replay.",
-      { "1 frame", "30 frames", "60 frames", "120 frames", "240 frames", "480 frames" } },
-    { "Capture takes",
-      "Which of those frames are saved. Each one after a gap starts with the state again.",
-      { "Every frame", "One in 5", "One in 10", "One in 30" } } };
+    { "Capture saves",
+      "How many frames F8 saves, from the next flip on, into one file for nv2a-replay.",
+      { "1 frame", "10 frames", "30 frames", "60 frames", "120 frames", "240 frames",
+        "480 frames" } },
+    { "One in every",
+      "The gap between the frames saved: 10 frames one in every 30 is 9 seconds of a game "
+      "at 30 fps. Each one after a gap starts with the state again.",
+      { "Frame", "2nd frame", "5th frame", "10th frame", "30th frame", "60th frame" } } };
 
 const char *label(int which, int value)
 {
@@ -238,12 +240,18 @@ void capture_status(void)
     if (!base || std::strrchr(name, '/') > base)
         base = std::strrchr(name, '/');
     base = base ? base + 1 : name;
-    if (busy)
+    if (busy) {
         ImGui::TextDisabled("Capturing into %s", base);
-    else if (*name)
-        ImGui::TextDisabled("F8: capture. Last: %s", base);
-    else
-        ImGui::TextDisabled("F8: capture");
+        return;
+    }
+    {
+        int n = nv2a_capture_frames(), k = nv2a_capture_every(), over = (n - 1) * k + 1;
+
+        ImGui::TextDisabled("F8: %d frame%s over %d (%.1f s at 30 fps, %.1f s at 60)", n,
+                            n == 1 ? "" : "s", over, over / 30.0, over / 60.0);
+    }
+    if (*name)
+        ImGui::TextDisabled("Last: %s", base);
 }
 
 void window(void)

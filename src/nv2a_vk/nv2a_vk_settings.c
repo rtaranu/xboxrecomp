@@ -62,8 +62,8 @@ static int  panel_is(void)       { return 0; }
 static void panel_set(int v)     { (void)v; }
 #endif
 
-static const char *const kCaptureFrames[] = { "1", "30", "60", "120", "240", "480", NULL };
-static const char *const kCaptureEvery[] = { "1", "5", "10", "30", NULL };
+static const char *const kCaptureFrames[] = { "1", "10", "30", "60", "120", "240", "480", NULL };
+static const char *const kCaptureEvery[] = { "1", "2", "5", "10", "30", "60", NULL };
 
 /* The value's place in the list; one set otherwise (RECOMP_FRAME_CAPTURE_FRAMES)
  * shows as the largest below it. */

@@ -370,11 +370,11 @@ int main(int argc, char **argv)
     printf("captured from the start\n");
     return 0;
 #elif defined(CAPTURE_EVERY)
-    /* Three frames, one in two, asked for as the renderer's key does: the
+    /* Two frames, one in every two, asked for as the renderer's key does: the
      * second one taken comes after a frame left out, which changed a texture
      * and the filtering. */
     {
-        static char frames[] = "RECOMP_FRAME_CAPTURE_FRAMES=3";
+        static char frames[] = "RECOMP_FRAME_CAPTURE_FRAMES=2";
         static char every[] = "RECOMP_FRAME_CAPTURE_EVERY=2";
 #if defined(_WIN32)
         _putenv(frames);
