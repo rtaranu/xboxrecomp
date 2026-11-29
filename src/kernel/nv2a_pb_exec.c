@@ -5038,6 +5038,11 @@ int nv2a_pb_exec_flip_poll(void)
     return xbox_FlipHoldPoll(&s_flip_hold, c, now, ok);
 }
 
+uint32_t nv2a_pb_flip_count(void)
+{
+    return *(volatile uint32_t *)&s_gpu.flips;
+}
+
 /* The hold's line in the periodic [GPU] report, then reset. */
 static void flip_hold_report(void)
 {

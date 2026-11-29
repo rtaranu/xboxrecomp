@@ -158,4 +158,8 @@ void nv2a_pb_set_semaphore_target(uint32_t guest_va);
  * address, as for the semaphore. */
 void nv2a_pb_set_wake_event(uint32_t guest_va);
 
+/* Flips the title has made so far (FLIP_INCREMENT_WRITE), readable from any
+ * thread: a hang watcher's sign that frames still come. */
+uint32_t nv2a_pb_flip_count(void);
+
 #endif /* NV2A_BACKEND_H */
