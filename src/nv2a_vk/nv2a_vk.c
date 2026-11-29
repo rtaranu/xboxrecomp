@@ -97,6 +97,9 @@ typedef struct Surface {
     int      valid;             /* its image has been given pixels */
     int      dirty;             /* and they are newer than guest memory's */
     uint32_t va, pitch, color, cls, swizzled, bpp, w, h;
+    uint32_t drawn_w;           /* the widest column drawn or written into it
+                                 * (0: none yet); w comes from the pitch,
+                                 * which may be padded past it */
     uint32_t bytes;             /* of guest memory, from va */
     GuestGuard guard;           /* of its pages, with TOUCH */
     int      seen;              /* guest memory cannot have changed since it was
@@ -1212,6 +1215,13 @@ static void surface_changed(Surface *s)
     s->drawn = ++g.drawn;
 }
 
+/* Pixels up to column `right` now hold a picture: the width shown grows to it. */
+static void surface_widen(Surface *s, uint32_t right)
+{
+    if (right > s->drawn_w)
+        s->drawn_w = right < s->w ? right : s->w;
+}
+
 /* Guest memory is as it was at the last copy either way. */
 static int unchanged(Surface *s)
 {
@@ -1383,6 +1393,20 @@ static void surface_upload(Surface *s)
     px = stream((VkDeviceSize)s->w * s->h * s->bpp, 16, &at);
     if (!px)
         return;
+    if (!s->swizzled) {                 /* the title's own pixels, past those drawn */
+        const uint8_t *mem = guest(s->va);
+        uint32_t y, x;
+
+        for (y = 0; y < s->h && s->drawn_w < s->w; y++)
+            for (x = s->w; x > s->drawn_w; x--) {
+                uint32_t at_px = y * s->pitch + (x - 1) * s->bpp;
+
+                if (memcmp(mem + at_px, s->shadow + at_px, s->bpp) != 0) {
+                    surface_widen(s, x);
+                    break;
+                }
+            }
+    }
     memcpy(s->shadow, guest(s->va), s->bytes);
     nv2a_vk_tex_raw(s->shadow, s->bpp, (int)s->swizzled, s->w, s->h, s->pitch, px);
     c.bufferOffset = at;
@@ -1440,6 +1464,7 @@ static void surface_patch(Surface *s)
             }
             if (x == from)
                 continue;
+            surface_widen(s, x);
             r = n ? &c[n - 1] : NULL;
             if (r && r->imageOffset.x == (int32_t)from && r->imageExtent.width == x - from
                 && (uint32_t)r->imageOffset.y + r->imageExtent.height == y) {
@@ -1700,6 +1725,7 @@ static Surface *surface_new(uint32_t va, uint32_t pitch, uint32_t color, uint32_
     s->bpp = s_classes[cls].bytes;
     s->w = w;
     s->h = h;
+    s->drawn_w = 0;
     s->bytes = swizzled ? w * h * s->bpp : pitch * h;
     s->serial = ++serial;
     s->last_use = g.frame;
@@ -2098,6 +2124,7 @@ static Surface *surface_for(const Nv2aTarget *t)
     }
     if (s && s == g.surf && (s->guard == GUEST_CLOSED || !tracked(s))) {
         s->color = color;
+        surface_widen(s, t->clip_x + t->clip_w);
         return s;                       /* still the one being drawn into */
     }
     if (!s) {
@@ -2108,6 +2135,7 @@ static Surface *surface_for(const Nv2aTarget *t)
             surface_grow(s, low);
     }
     s->color = color;
+    surface_widen(s, t->clip_x + t->clip_w);
     surface_current(s, 1);
     return s;
 }
@@ -5116,7 +5144,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
         surface_refresh(s);             /* with what the title wrote over it */
         if (!nv2a_vk_present_on())
             return -1;
-        w = s->w * g.scale;
+        w = (s->drawn_w ? s->drawn_w : s->w) * g.scale;     /* not the pitch's padding */
         h = (s->h < rows ? s->h : rows) * g.scale;
         cls = s->cls;
         *scale = g.scale;
