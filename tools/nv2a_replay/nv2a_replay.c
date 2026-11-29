@@ -14,8 +14,9 @@
  * RECOMP_NV2A_VK_COPYBACK=always, a vulkan pass ends before the GPU does: the mean, over
  * all but the first two, is the one to read.
  *
- * --bmp and --raw write the frame shown by the last flip; --expect compares it
- * with a --raw file and fails if a pixel differs.
+ * --bmp and --raw write the frame shown by the last flip, read in the colour
+ * format it was drawn in (16-bit ones too); --expect compares it with a --raw
+ * file and fails if a pixel differs.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -402,7 +403,111 @@ static const uint8_t *shown_row(uint32_t y)
     return s_mem + s_shown_va + (size_t)y * s_shown_pitch;
 }
 
-static int write_bmp(const char *path, uint32_t w, uint32_t h)
+/* The colour format of each surface drawn or cleared into, by its address,
+ * from the executor's capture hooks: what the shown one's pixels are read
+ * as. Installed only when a picture is asked for, so timings are as before. */
+static struct { uint32_t va, format, w, h; } s_drawn[64];
+static uint32_t s_drawn_n;
+
+/* Its format, and the widest and highest clip sent for it: its size. */
+static void note_target(const Nv2aTarget *t)
+{
+    uint32_t i, n = sizeof s_drawn / sizeof s_drawn[0], w, h;
+
+    if (!t || !t->color_va)
+        return;
+    w = t->clip_x + t->clip_w;          /* in memory's pixels, as the rows are */
+    h = t->clip_y + t->clip_h;
+    for (i = 0; i < s_drawn_n && i < n && s_drawn[i].va != t->color_va; i++)
+        ;
+    if (i == s_drawn_n || i == n) {
+        i = s_drawn_n++ % n;
+        s_drawn[i].va = t->color_va;
+        s_drawn[i].w = s_drawn[i].h = 0;
+    }
+    s_drawn[i].format = t->format & 0xF;
+    if (w > s_drawn[i].w)
+        s_drawn[i].w = w;
+    if (h > s_drawn[i].h)
+        s_drawn[i].h = h;
+}
+
+static void hook_word(uint32_t subch, uint32_t method, uint32_t param)
+{
+    (void)subch; (void)method; (void)param;
+}
+static void hook_resolved(uint32_t offset, uint32_t va) { (void)offset; (void)va; }
+static void hook_batch(const Nv2aRawBatch *b) { note_target(b->target); }
+static void hook_flip(void) {}
+static int  hook_saving(void) { return 0; }
+static const Nv2aCaptureHooks s_hooks = {
+    hook_word, hook_resolved, hook_batch, note_target, hook_flip, NULL, hook_saving
+};
+
+/* The shown surface's colour format, SET_SURFACE_FORMAT's field: 1-2
+ * X1R5G5B5, 3 R5G6B5, 4-8 32-bit (X8R8G8B8, X1A7R8G8B8, A8R8G8B8), 9 B8,
+ * 10 G8B8; and its size. 0: never drawn into here, taken as 32-bit. */
+static uint32_t shown_format(uint32_t *w, uint32_t *h)
+{
+    uint32_t i, n = sizeof s_drawn / sizeof s_drawn[0];
+
+    for (i = 0; i < s_drawn_n && i < n; i++)
+        if (s_drawn[i].va == s_shown_va) {
+            *w = s_drawn[i].w;
+            *h = s_drawn[i].h;
+            return s_drawn[i].format;
+        }
+    *w = *h = 0;
+    return 0;
+}
+
+static uint32_t format_bytes(uint32_t format)
+{
+    switch (format) {
+    case 1: case 2: case 3: case 10: return 2;
+    case 9:                          return 1;
+    default:                         return 4;
+    }
+}
+
+static uint8_t bits_up(uint32_t v, int bits)
+{
+    return (uint8_t)(bits == 5 ? (v << 3) | (v >> 2) : (v << 2) | (v >> 4));
+}
+
+/* Pixel x of a shown row as blue, green, red. */
+static void shown_bgr(const uint8_t *row, uint32_t x, uint32_t format, uint8_t *bgr)
+{
+    uint32_t v;
+
+    switch (format) {
+    case 1: case 2:
+        v = row[2 * x] | (uint32_t)row[2 * x + 1] << 8;
+        bgr[0] = bits_up(v & 0x1F, 5);
+        bgr[1] = bits_up((v >> 5) & 0x1F, 5);
+        bgr[2] = bits_up((v >> 10) & 0x1F, 5);
+        break;
+    case 3:
+        v = row[2 * x] | (uint32_t)row[2 * x + 1] << 8;
+        bgr[0] = bits_up(v & 0x1F, 5);
+        bgr[1] = bits_up((v >> 5) & 0x3F, 6);
+        bgr[2] = bits_up((v >> 11) & 0x1F, 5);
+        break;
+    case 9:                                     /* one channel: as grey */
+        bgr[0] = bgr[1] = bgr[2] = row[x];
+        break;
+    case 10:
+        bgr[0] = row[2 * x];
+        bgr[1] = row[2 * x + 1];
+        bgr[2] = 0;
+        break;
+    default:
+        memcpy(bgr, row + 4 * x, 3);
+        break;
+    }
+}
+
+static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
 {
     uint8_t head[54] = { 'B', 'M' };
     uint32_t row = (w * 3 + 3) & ~3u, size = 54 + row * h, v, x, y;
@@ -421,7 +526,7 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h)
     fwrite(head, 1, sizeof head, f);
     for (y = h; y-- > 0; ) {
         for (x = 0; x < w; x++)
-            memcpy(line + 3 * x, shown_row(y) + 4 * x, 3);
+            shown_bgr(shown_row(y), x, format, line + 3 * x);
         fwrite(line, 1, row, f);
     }
     free(line);
@@ -432,7 +537,7 @@ int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
     int repeat = 1, i, status = 0;
-    uint32_t words = 0, w, h;
+    uint32_t words = 0, w, h, format, bytes;
     double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
@@ -467,6 +572,8 @@ int main(int argc, char **argv)
         s_transform = !strcmp(mode, "transform");
         nv2a_backend_register_batches(&s_taker);
     }
+    if (bmp || raw || expect)
+        nv2a_pb_exec_set_capture(&s_hooks);     /* the shown surface's format */
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     for (i = 0; i < repeat; i++) {
         double ms = play(&words);
@@ -498,17 +605,22 @@ int main(int argc, char **argv)
     if (s_batches)
         printf(", %u batches, %u vertices", s_batches, s_vertices);
     printf("\n");
-    h = shown_clip(0x0204);
-    w = shown_clip(0x0200);
-    if (!w || w > s_shown_pitch / 4)
-        w = s_shown_pitch / 4;
+    format = shown_format(&w, &h);
+    bytes = format_bytes(format);
+    if (!h)                             /* not drawn here: the largest clip sent */
+        h = shown_clip(0x0204);
+    if (!w)
+        w = shown_clip(0x0200);
+    if (!w || w > s_shown_pitch / bytes)
+        w = s_shown_pitch / bytes;
     if (bmp || raw || expect)
-        printf("shown 0x%08X, %u bytes a row, %u x %u\n", s_shown_va, s_shown_pitch, w, h);
+        printf("shown 0x%08X, %u bytes a row, %u x %u, colour format %u (%u bytes a pixel)\n",
+               s_shown_va, s_shown_pitch, w, h, format, bytes);
     if ((bmp || raw || expect) && (!s_shown_va || !h)) {
         fprintf(stderr, "nothing was shown\n");
         return 1;
     }
-    if (bmp && !write_bmp(bmp, w, h))
+    if (bmp && !write_bmp(bmp, w, h, format))
         status = 1;
     if (raw) {
         FILE *f = fopen(raw, "wb");
@@ -530,9 +642,9 @@ int main(int argc, char **argv)
             return 2;
         }
         fclose(f);
-        for (k = 0; k + 4 <= n; k += 4)
+        for (k = 0; k + bytes <= n; k += bytes)
             bad += memcmp(want + k, shown_row((uint32_t)(k / s_shown_pitch))
-                          + k % s_shown_pitch, 4) != 0;
+                          + k % s_shown_pitch, bytes) != 0;
         printf("%zu pixels differ\n", bad);
         status |= bad != 0;
     }
