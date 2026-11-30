@@ -83,6 +83,10 @@ typedef struct {
 /* 0: no format has these texels as they are. */
 int nv2a_vk_tex_native(uint32_t color, uint32_t filter, Nv2aVkTexNative *out);
 
+/* The channels the filter reads as signed (A R G B from bit 0), which decode
+ * makes NV2A_VK_RGBA16S; 0: none. */
+uint32_t nv2a_vk_tex_signed(uint32_t color, uint32_t filter);
+
 /* Texels as they are, one picture, in tightly packed rows. */
 void nv2a_vk_tex_raw(const uint8_t *guest, uint32_t bytes, int swizzled,
                      uint32_t w, uint32_t h, uint32_t pitch, uint8_t *out);

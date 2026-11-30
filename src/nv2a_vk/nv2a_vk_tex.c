@@ -286,6 +286,13 @@ uint32_t nv2a_vk_tex_guest_offset(const Nv2aVkTexInfo *i, uint32_t color,
     return at;
 }
 
+uint32_t nv2a_vk_tex_signed(uint32_t color, uint32_t filter)
+{
+    Order order;
+
+    return signed_channels(texel_of(color, &order), filter);
+}
+
 int nv2a_vk_tex_native(uint32_t color, uint32_t filter, Nv2aVkTexNative *out)
 {
     Order order;

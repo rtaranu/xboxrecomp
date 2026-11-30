@@ -440,7 +440,8 @@ envytools' (`nv10_3d.xml`, `nv20_3d.xml`), the stage programs
   with different limits differ, where a title draws one where the other's are equal.
   The first draw after a clear of all of a buffer decides its kind.
 - *No colour surface:* depths and stencils alone, with no colour attachment.
-- *Texels of 32 bits as another kind* (`shaders/depths.frag`, at every scale): a
+- *Texels of 32 bits as another kind* (at every scale; `shaders/depths.frag` for
+  depths sampled as colours, `shaders/place.frag` for colours as depths): a
   Z24S8 buffer sampled as A8R8G8B8 or another order of those, its stencil in the
   lowest byte, and pixels that were drawn sampled as 24-bit depths. Splinter Cell
   finds how far a pixel is from its depth buffer's upper two bytes, and shrinks a

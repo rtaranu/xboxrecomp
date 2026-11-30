@@ -148,7 +148,11 @@ typedef struct {
 
 /* A face's level: the surface's picture it holds, or (serial 0) guest
  * memory's. */
-typedef struct { uint32_t serial, version, x, y, known; uint64_t hash; } Part;
+typedef struct {
+    uint32_t serial, version, x, y, known;
+    uint64_t hash;
+    uint64_t from;              /* placed (texture_place): of the owners, or 0 */
+} Part;
 
 #define MAX_PARTS (6 * 16)
 
@@ -156,8 +160,9 @@ typedef struct Texture {
     struct Texture *next;       /* in its hash bucket */
     uint32_t offset, palette, format_word, width, height, pitch, filter;
     uint32_t drawn;             /* put together from surfaces, on the card; or 2,
-                                 * a depth buffer's copy, 3, as colours, or 4, a
-                                 * surface's as depths */
+                                 * a depth buffer's copy, 3, as colours, 4, a
+                                 * surface's as depths, or 5, with signed
+                                 * channels */
     Nv2aVkTexInfo info;
     uint64_t hash, frame;       /* of the contents, and when last compared */
     LONG     written;           /* s_textures_written then */
@@ -210,6 +215,8 @@ static struct {
     int has_logic_ops;
     int has_sample_shading;
     int view_ok[NV2A_VK_VIEWS];
+    int draw_ok[NV2A_VK_VIEWS];         /* and drawn into */
+    int signed_ok;                      /* R16G16B16A16_SNORM drawn into, and sampled */
 
     Frame frames[MAX_FRAMES];
     Frame *f;                   /* being recorded */
@@ -238,7 +245,7 @@ static struct {
     uint32_t counted;           /* queries begun */
     int counting;               /* the last of them is open */
     uint64_t answer_at;         /* the submission the last report needs */
-    VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, rearrange_frag, cutout_frag;
+    VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, place_frag, cutout_frag;
     VkShaderModule depths_frag, w_vert, w_prog, fixed, w_fixed;
     VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
     int cpu_vertices, textures_via_ram;
@@ -1542,6 +1549,25 @@ static void surface_store(Surface *s, const uint8_t *px)
     memory_changed(s->va, s->bytes, kept ? NULL : s);
 }
 
+/* s was just copied back under newer surfaces that stay on the card: their copies
+ * of guest memory take what it wrote, which is not the title's. */
+static void newer_over(const Surface *s)
+{
+    uint32_t i;
+
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *q = &s_surfaces[i];
+        uint64_t from, to;
+
+        if (q == s || !q->dirty || q->drawn < s->drawn || !overlaps(q, s->va, s->bytes))
+            continue;
+        from = s->va > q->va ? s->va : q->va;
+        to = (uint64_t)s->va + s->bytes < (uint64_t)q->va + q->bytes
+           ? (uint64_t)s->va + s->bytes : (uint64_t)q->va + q->bytes;
+        memcpy(q->shadow + (from - q->va), guest((uint32_t)from), (size_t)(to - from));
+    }
+}
+
 /* A mapped buffer the GPU writes and the CPU reads. */
 static int create_readback(VkDeviceSize bytes, VkBuffer *buffer, VkDeviceMemory *mem,
                            uint8_t **map, int *coherent)
@@ -1590,34 +1616,12 @@ static int readback_room(VkDeviceSize bytes)
     return 1;
 }
 
-/* Copy every dirty surface that meets [va, va + bytes) into guest memory.
- * Returns how many there were. */
-static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except)
+/* What has been recorded into g.back, for the CPU to read. */
+static void back_wait(void)
 {
-    Surface *list[MAX_SURFACES];
-    VkDeviceSize at[MAX_SURFACES], total = 0;
     VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
     VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-    unsigned n = 0, i;
-    double from;
-    int phase;
 
-    for (i = 0; i < MAX_SURFACES; i++) {
-        Surface *s = &s_surfaces[i];
-        if (s != except && s->dirty && overlaps(s, va, bytes)) {
-            at[n] = total;
-            total += ((VkDeviceSize)s->w * s->h * s->bpp + 15) & ~(VkDeviceSize)15;
-            list[n++] = s;
-        }
-    }
-    if (!n || !readback_room(total))
-        return 0;
-    phase = nv2a_perf_phase(NV2A_PERF_BACK);
-    from = now_ms();
-    end_rendering();
-    begin_recording();
-    for (i = 0; i < n; i++)
-        surface_get(list[i], g.back, at[i]);
     mb.srcStageMask = TRANSFER;
     mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
@@ -1628,16 +1632,180 @@ static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except)
     flush();
     if (!g.back_coherent) {
         VkMappedMemoryRange r = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
+
         r.memory = g.back_mem;
         r.size = VK_WHOLE_SIZE;
         vkInvalidateMappedMemoryRanges(g.dev, 1, &r);
     }
+}
+
+const char *nv2a_vk_back_name(unsigned cause)
+{
+    static const char *const names[NV2A_VK_BACK_CAUSES] = {
+        "texture", "surface", "2D copy", "read", "CPU batch", "evicted", "shown", "asked" };
+
+    return cause < NV2A_VK_BACK_CAUSES ? names[cause] : "?";
+}
+
+/* With RECOMP_NV2A_VK_STATS, the first copies back for a texture or a surface,
+ * with the shapes of what went: how the next match nobody has seen shows. */
+static void back_said(uint32_t va, uint64_t bytes, Surface *const *list, unsigned n,
+                      int cause)
+{
+    static unsigned said;
+    unsigned i;
+
+    if (!s_draw_clock || said >= 32
+        || (cause != NV2A_VK_BACK_TEXTURE && cause != NV2A_VK_BACK_SURFACE))
+        return;
+    said++;
+    fprintf(stderr, "[NV2A-VK] back for a %s at %08X+%llX:", nv2a_vk_back_name((unsigned)cause),
+            va, (unsigned long long)bytes);
     for (i = 0; i < n; i++)
+        fprintf(stderr, " %08X %ux%u %s %u bytes;", list[i]->va, list[i]->w, list[i]->h,
+                list[i]->swizzled ? "swizzled" : "rows", list[i]->bpp);
+    fprintf(stderr, "\n");
+}
+
+/* Copy every dirty surface that meets [va, va + bytes) into guest memory, for
+ * `cause` (NV2A_VK_BACK_*). Returns how many there were. */
+static unsigned store_range(uint32_t va, uint64_t bytes, const Surface *except, int cause)
+{
+    Surface *list[MAX_SURFACES];
+    VkDeviceSize at[MAX_SURFACES], total = 0;
+    unsigned n = 0, i, j, more = 1;
+    uint8_t taken[MAX_SURFACES] = {0};
+    double from;
+    int phase;
+
+    while (more) {                      /* and older ones over those (surface_place): */
+        more = 0;                       /* none stays to be copied back over them later; */
+        for (i = 0; i < MAX_SURFACES; i++) {    /* newer ones stay (newer_over) */
+            Surface *s = &s_surfaces[i];
+
+            if (taken[i] || s == except || !s->dirty)
+                continue;
+            for (j = 0; j < n && !(list[j]->drawn > s->drawn
+                                   && overlaps(s, list[j]->va, list[j]->bytes)); j++)
+                ;
+            if (j == n && !overlaps(s, va, bytes))
+                continue;
+            for (j = n; j > 0 && list[j - 1]->drawn > s->drawn; j--)
+                list[j] = list[j - 1];  /* oldest first: newer pixels win */
+            list[j] = s;
+            n++;
+            taken[i] = 1;
+            more = 1;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        at[i] = total;
+        total += ((VkDeviceSize)list[i]->w * list[i]->h * list[i]->bpp + 15) & ~(VkDeviceSize)15;
+    }
+    if (!n || !readback_room(total))
+        return 0;
+    back_said(va, bytes, list, n, cause);
+    phase = nv2a_perf_phase(NV2A_PERF_BACK);
+    from = now_ms();
+    end_rendering();
+    begin_recording();
+    for (i = 0; i < n; i++)
+        surface_get(list[i], g.back, at[i]);
+    back_wait();
+    for (i = 0; i < n; i++) {
         surface_store(list[i], g.back_map + at[i]);
+        newer_over(list[i]);
+    }
     s_stats.readbacks += n;
+    s_stats.back_by[cause] += n;
     s_stats.readback_ms += now_ms() - from;
     nv2a_perf_phase(phase);
     return n;
+}
+
+static uint32_t owners(uint32_t va, uint64_t bytes, const Surface *except, Surface **list);
+
+/* Guest memory's [va, va + bytes) as a copy back of everything would leave it
+ * (store_range), into `out`, without one: the dirty surfaces' pixels over it,
+ * oldest first, but where the title wrote since. Waits for the GPU. Returns how
+ * many surfaces there were; ~0u: no room to read them, `out` is guest memory's. */
+static uint32_t overlay(uint32_t va, uint32_t bytes, uint8_t *out)
+{
+    Surface *list[MAX_SURFACES];
+    VkDeviceSize at[MAX_SURFACES], total = 0;
+    const uint8_t *mem = guest(va);
+    uint32_t n, i, x, y, offs[4096];
+
+    memcpy(out, mem, bytes);
+    n = owners(va, bytes, NULL, list);
+    for (i = 0; i < n; i++) {
+        at[i] = total;
+        total += ((VkDeviceSize)list[i]->w * list[i]->h * list[i]->bpp + 15) & ~(VkDeviceSize)15;
+    }
+    if (!n)
+        return 0;
+    if (!readback_room(total))
+        return ~0u;
+    end_rendering();
+    begin_recording();
+    for (i = 0; i < n; i++)
+        surface_get(list[i], g.back, at[i]);
+    back_wait();
+    for (i = 0; i < n; i++) {                   /* oldest first: newer pixels win */
+        const Surface *s = list[i];
+        const uint8_t *px = g.back_map + at[i];
+
+        for (y = 0; y < s->h; y++) {
+            row_offsets(s, y, offs);
+            for (x = 0; x < s->w; x++, px += s->bpp) {
+                uint64_t a = (uint64_t)s->va + offs[x];
+
+                if (a >= va && a + s->bpp <= (uint64_t)va + bytes
+                    && memcmp(mem + (a - va), s->shadow + offs[x], s->bpp) == 0)
+                    memcpy(out + (a - va), px, s->bpp);
+            }
+        }
+    }
+    return n;
+}
+
+/* RECOMP_NV2A_VK_CHECK: what the pass made is compared with the way through
+ * guest memory, at the title's own size. */
+static int s_check;
+
+static int checking(void) { return s_check && g.scale == 1; }
+
+/* A pass made `got` (w by h pixels of bpp, in rows) of what should be `want`,
+ * in guest memory's layout for `layout`. Counted, and the first said. */
+static void check_said(const char *what, const Surface *layout, uint32_t va, const uint8_t *want,
+                       const uint8_t *got)
+{
+    uint32_t x, y, offs[4096], wrong = 0;
+
+    s_stats.checked++;
+    for (y = 0; y < layout->h; y++) {
+        row_offsets(layout, y, offs);
+        for (x = 0; x < layout->w; x++, got += layout->bpp)
+            wrong += memcmp(want + offs[x], got, layout->bpp) != 0;
+    }
+    if (!wrong)
+        return;
+    if (!s_stats.check_differ++)
+        fprintf(stderr, "[NV2A-VK] check: %u pixels of %s %08X %ux%u %s differ from the way"
+                " through guest memory\n", wrong, what, va, layout->w, layout->h,
+                layout->swizzled ? "swizzled" : "rows");
+}
+
+/* s, just placed: its pixels against `want`, overlay() before the pass. */
+static void check_surface(Surface *s, const uint8_t *want)
+{
+    if (!readback_room((VkDeviceSize)s->w * s->h * s->bpp))
+        return;
+    end_rendering();
+    begin_recording();
+    surface_get(s, g.back, 0);
+    back_wait();
+    check_said("surface", s, s->va, want, g.back_map);
 }
 
 static void surface_drop(Surface *s)
@@ -1645,7 +1813,7 @@ static void surface_drop(Surface *s)
     uint32_t i;
 
     if (s->dirty)
-        store_range(s->va, s->bytes, NULL);
+        store_range(s->va, s->bytes, NULL, NV2A_VK_BACK_EVICT);
     end_rendering();
     for (i = 0; i < s->view_count; i++) {
         Image v;
@@ -1820,12 +1988,25 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     return *made;
 }
 
-static VkPipeline rearrange_pipeline(uint32_t cls, uint32_t samples)
+/* place.frag's, drawing into `format`: a surface's (with any count of samples),
+ * a texture view's, R16G16B16A16_SNORM or R32_SFLOAT, so the room never runs out. */
+static VkPipeline place_pipeline(VkFormat format, uint32_t samples)
 {
-    static VkPipeline all[CLASSES][NV2A_VK_SAMPLES + 1];
+    static struct { VkFormat format; uint32_t samples; VkPipeline pipe; }
+        made[(CLASSES + NV2A_VK_VIEWS + 2) * (NV2A_VK_SAMPLES + 1)];
+    static uint32_t n;
+    uint32_t i;
 
-    return picture_pipeline(&all[cls][samples], s_classes[cls].format, g.rearrange_frag,
-                            samples);
+    for (i = 0; i < n; i++)
+        if (made[i].format == format && made[i].samples == samples)
+            return made[i].pipe;
+    if (n == sizeof made / sizeof made[0])
+        return VK_NULL_HANDLE;
+    made[n].format = format;
+    made[n].samples = samples;
+    made[n].pipe = VK_NULL_HANDLE;
+    picture_pipeline(&made[n].pipe, format, g.place_frag, samples);
+    return made[n++].pipe;
 }
 
 static uint32_t log2_of(uint32_t v)
@@ -1846,9 +2027,10 @@ static int same_memory(const Surface *a, const Surface *b)
         && (b->swizzled || b->pitch == b->w * b->bpp);
 }
 
-/* `view`, so large without the scale, becomes what the push constants say. */
-static void picture_into(VkImageView view, uint32_t w, uint32_t h, VkPipeline pipe,
-                         const uint32_t push[5])
+/* `view`, w by h of the image's pixels, becomes what the push constants say
+ * (`words` of them); with `keep`, where the shader draws nothing it stays. */
+static void picture_draw(VkImageView view, uint32_t w, uint32_t h, VkPipeline pipe,
+                         const uint32_t *push, uint32_t words, int keep)
 {
     VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -1856,17 +2038,17 @@ static void picture_into(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
 
     ca.imageView = view;
     ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    ca.loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    ri.renderArea.extent.width = w * g.scale;
-    ri.renderArea.extent.height = h * g.scale;
+    ri.renderArea.extent.width = w;
+    ri.renderArea.extent.height = h;
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
     vkCmdBeginRendering(g.cmd, &ri);
     memset(&vp, 0, sizeof vp);
-    vp.width = (float)(w * g.scale);
-    vp.height = (float)(h * g.scale);
+    vp.width = (float)w;
+    vp.height = (float)h;
     vp.maxDepth = 1.0f;
     vkCmdSetViewport(g.cmd, 0, 1, &vp);
     vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
@@ -1875,9 +2057,147 @@ static void picture_into(VkImageView view, uint32_t w, uint32_t h, VkPipeline pi
                             0, NULL);
     vkCmdPushConstants(g.cmd, g.layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       5 * sizeof *push, push);
+                       words * sizeof *push, push);
     vkCmdDraw(g.cmd, 3, 1, 0, 0);
     vkCmdEndRendering(g.cmd);
+}
+
+/* `view`, so large without the scale, becomes what the push constants say. */
+static void picture_into(VkImageView view, uint32_t w, uint32_t h, VkPipeline pipe,
+                         const uint32_t push[5])
+{
+    picture_draw(view, w * g.scale, h * g.scale, pipe, push, 5, 0);
+}
+
+/* ---- one rule for overlapping surfaces ----------------------------------
+ * (docs/technical/nv2a-vulkan-overlaps.md) A surface with stamp t (`drawn`)
+ * held the right pixels for all of its bytes at t; of two dirty surfaces over
+ * the same byte, the later stamp is right. Whatever needs pixels in another
+ * shape takes them from the owners of its bytes, oldest first, by one pass on
+ * the card: each pixel of the target is an address, that address a pixel of
+ * the owner, if it has one, and that pixel a value as the target has it. */
+
+/* What the value step of place.frag makes of an owner's texel. */
+enum { PLACE_AS_IS, PLACE_SIGNED, PLACE_DEPTHS, PLACE_FLOAT_DEPTHS };
+
+/* Where the pass draws: guest memory from `va` as an image's pixels. */
+typedef struct {
+    Image *img;
+    VkImageLayout *layout;
+    VkImageView view;           /* of img */
+    VkFormat format;
+    uint32_t samples;
+    uint32_t va, bpp, swizzled, w, h;
+    uint32_t row;               /* texels from a row to the next, of rows */
+    uint32_t pw, ph;            /* of the image's pixels drawn */
+    uint32_t kind, mask;        /* PLACE_*, and the signed channels, A R G B from bit 0 */
+    Nv2aVkTexView read_as;      /* the owners' texels, */
+    const char *swizzle;        /* and their channels */
+} Place;
+
+const char *nv2a_vk_refusal_name(unsigned reason)
+{
+    static const char *const names[NV2A_VK_REFUSALS] = {
+        "pixel sizes", "a fraction of a pixel apart", "rows of part pixels",
+        "a format not drawn", "texels of no kind made", "a border or depth slices",
+        "a converted part not all drawn", "no view" };
+
+    return reason < NV2A_VK_REFUSALS ? names[reason] : "?";
+}
+
+/* Counted, and the first of each said with RECOMP_NV2A_VK_STATS. */
+static int refuse(unsigned reason, uint32_t va, uint32_t owner)
+{
+    static unsigned said;
+
+    s_stats.refused_by[reason]++;
+    if (s_draw_clock && !(said & 1u << reason)) {
+        said |= 1u << reason;
+        fprintf(stderr, "[NV2A-VK] overlapping surfaces through guest memory: %s"
+                " (%08X over %08X)\n", nv2a_vk_refusal_name(reason), owner, va);
+    }
+    return 0;
+}
+
+/* The surfaces newer than guest memory that meet [va, va + bytes), but
+ * `except`, oldest first. */
+static uint32_t owners(uint32_t va, uint64_t bytes, const Surface *except, Surface **list)
+{
+    uint32_t i, j, n = 0;
+
+    for (i = 0; i < MAX_SURFACES; i++) {
+        Surface *k = &s_surfaces[i];
+
+        if (k == except || !k->dirty || !overlaps(k, va, bytes))
+            continue;
+        for (j = n; j > 0 && list[j - 1]->drawn > k->drawn; j--)
+            list[j] = list[j - 1];
+        list[j] = k;
+        n++;
+    }
+    return n;
+}
+
+/* The pass can take k's pixels into t, and k has a view to read them by. */
+static int place_ok(const Place *t, Surface *k, uint32_t *slot)
+{
+    if (k->bpp != t->bpp)
+        return refuse(NV2A_VK_REFUSED_SIZE, t->va, k->va);
+    if ((k->va - t->va) % t->bpp)       /* bpp is a power of two: wraps right */
+        return refuse(NV2A_VK_REFUSED_FRACTION, t->va, k->va);
+    if (!k->swizzled && k->pitch % k->bpp)
+        return refuse(NV2A_VK_REFUSED_ROWS, t->va, k->va);
+    if (!surface_view(k, t->read_as, t->swizzle, slot))
+        return refuse(NV2A_VK_REFUSED_VIEW, t->va, k->va);
+    return 1;
+}
+
+/* k's pixels into t, where k has them. */
+static int place_pass(const Place *t, Surface *k)
+{
+    VkPipeline pipe = place_pipeline(t->format, t->samples);
+    uint32_t push[8] = {0};
+
+    if (!pipe || !place_ok(t, k, &push[0]))
+        return 0;
+    end_rendering();
+    begin_recording();
+    surface_layout(k, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    to_layout(t->img, COLOR_BIT, t->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    push[1] = t->swizzled | g.scale << 1 | log2_of(t->w) << 8 | log2_of(t->h) << 16
+            | t->kind << 24 | t->mask << 28;
+    push[2] = t->row;
+    push[3] = k->swizzled | log2_of(k->w) << 8 | log2_of(k->h) << 16;
+    push[4] = k->w;
+    push[5] = (uint32_t)((int32_t)(k->va - t->va) / (int32_t)t->bpp);
+    push[6] = k->bytes / k->bpp;
+    picture_draw(t->view, t->pw, t->ph, pipe, push, 8, 1);
+    s_stats.rearranged++;
+    return 1;
+}
+
+/* s's own image as a target, its owners read as they are. */
+static Place surface_target(Surface *s)
+{
+    Place t;
+
+    memset(&t, 0, sizeof t);
+    t.img = &s->img;
+    t.layout = &s->layout;
+    t.view = s->img.view;
+    t.format = s_classes[s->cls].format;
+    t.samples = 1;
+    t.va = s->va;
+    t.bpp = s->bpp;
+    t.swizzled = s->swizzled;
+    t.w = s->w;
+    t.h = s->h;
+    t.row = s->w;
+    t.pw = s->w * g.scale;
+    t.ph = s->h * g.scale;
+    t.read_as = s_classes[s->cls].view;
+    t.swizzle = "rgba";
+    return t;
 }
 
 /* The image for its samples. 0: none. */
@@ -1895,43 +2215,28 @@ static int surface_many(Surface *s)
 /* Its image's pixels for all samples of each. 0: not done. */
 static int surface_spread(Surface *s)
 {
-    VkPipeline pipe = rearrange_pipeline(s->cls, g.samples);
-    uint32_t push[5] = {0}, slot;
+    Place t = surface_target(s);
 
-    if (!pipe || !surface_view(s, s_classes[s->cls].view, "rgba", &slot))
+    t.img = &s->many;
+    t.layout = &s->many_layout;
+    t.view = s->many.view;
+    t.samples = g.samples;
+    if (!place_pass(&t, s))
         return 0;
-    end_rendering();
-    begin_recording();
-    surface_layout(s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    to_layout(&s->many, COLOR_BIT, &s->many_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    push[0] = slot;
-    push[1] = 1u << 1 | 1u << 4;
-    push[2] = push[4] = s->w * g.scale;
-    picture_into(s->many.view, s->w, s->h, pipe, push);
+    s_stats.rearranged--;               /* the same pixels, not placed */
     s->newest = IN_BOTH;
     s_stats.spread++;
     return 1;
 }
 
-/* `to` becomes what `from` is, on the card. */
+/* `to` becomes what `from`, of the same memory (same_memory), is, on the card. */
 static int rearrange(Surface *to, Surface *from)
 {
-    VkPipeline pipe = rearrange_pipeline(to->cls, 1);
-    uint32_t push[5], slot;
+    Place t = surface_target(to);
 
-    if (!pipe || !surface_view(from, s_classes[from->cls].view, "rgba", &slot))
+    to->newest = IN_ONE;                /* all of it is drawn */
+    if (!place_pass(&t, from))
         return 0;
-    end_rendering();
-    begin_recording();
-    surface_layout(from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    to->newest = IN_ONE;
-    to_layout(&to->img, COLOR_BIT, &to->layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    push[0] = slot;
-    push[1] = to->swizzled | g.scale << 1 | log2_of(to->w) << 8 | log2_of(to->h) << 16;
-    push[2] = to->w;
-    push[3] = from->swizzled | log2_of(from->w) << 8 | log2_of(from->h) << 16;
-    push[4] = from->w;
-    picture_into(to->img.view, to->w, to->h, pipe, push);
     memcpy(to->shadow, from->shadow, to->bytes);
     to->valid = 1;
     to->dirty = 0;
@@ -1940,7 +2245,6 @@ static int rearrange(Surface *to, Surface *from)
     to->version++;
     to->copy_of = from->serial;
     to->copy_version = from->version;
-    s_stats.rearranged++;
     return 1;
 }
 
@@ -1981,7 +2285,7 @@ static void title_owns(uint32_t va, uint64_t bytes, const Surface *except)
 static void memory_read(uint32_t va, uint64_t bytes)
 {
     if (va < g.drawn_hi && va + bytes > g.drawn_lo)
-        s_stats.mid_frame += store_range(va, bytes, NULL);
+        s_stats.mid_frame += store_range(va, bytes, NULL, NV2A_VK_BACK_READ);
 }
 
 /* [va, va + bytes) as the title's CPU, or the executor, may use it: what was
@@ -1992,7 +2296,7 @@ static void pages_open(uint32_t va, uint64_t bytes, int write)
     GuestGuard most = write ? GUEST_OPEN : GUEST_READ_ONLY;
     uint32_t i;
 
-    s_stats.mid_frame += store_range((uint32_t)lo, end - lo, NULL);
+    s_stats.mid_frame += store_range((uint32_t)lo, end - lo, NULL, NV2A_VK_BACK_READ);
     for (i = 0; i < MAX_SURFACES; i++) {
         Surface *s = &s_surfaces[i];
 
@@ -2011,38 +2315,129 @@ static void memory_open(uint32_t va, uint64_t bytes)
         pages_open(va, bytes, 0);
 }
 
+static void surface_memory(Surface *s, int draw);
+
+/* What the title wrote over an owner, onto the card before the pass reads it,
+ * once a frame. With `never`, title_owns() has already taken every owner it
+ * wrote over, where it matters, as the title's. */
+static void owner_refresh(Surface *k)
+{
+    if (k->checked != g.frame && g.mode != NV2A_VK_COPYBACK_NEVER)
+        surface_refresh(k);
+}
+
+/* s, about to be used, from the owners of its memory (`list`, oldest first):
+ * guest memory's changes first, then each owner newer than s by the pass, and s
+ * takes the newest stamp. `draw`: it is about to be drawn into, so an owner
+ * wholly inside it is s's now and forgotten; one that sticks out stays, older,
+ * for its other bytes. 0: one cannot be placed; s is as it was, or not valid. */
+static int surface_place(Surface *s, Surface **list, uint32_t n, int draw)
+{
+    Place t = surface_target(s);
+    uint64_t before = s->drawn, newest = s->drawn;
+    uint32_t i, slot, todo = 0;
+    int was_dirty = s->dirty, covered = 0;
+    uint8_t *want;
+
+    if (g.textures_via_ram)
+        return 0;
+    if (!s->swizzled && s->pitch % s->bpp)
+        return refuse(NV2A_VK_REFUSED_ROWS, s->va, s->va);
+    if (!place_pipeline(t.format, 1))
+        return refuse(NV2A_VK_REFUSED_FORMAT, s->va, list[0]->va);
+    for (i = 0; i < n; i++) {
+        Surface *k = list[i];
+
+        if (was_dirty && k->drawn <= before)
+            continue;                   /* s's pixels there are newer */
+        if (!place_ok(&t, k, &slot))
+            return 0;
+        covered |= k->va <= s->va && (uint64_t)k->va + k->bytes >= (uint64_t)s->va + s->bytes;
+        todo++;
+    }
+    want = todo && checking() ? (uint8_t *)malloc(s->bytes) : NULL;
+    if (want && overlay(s->va, s->bytes, want) == ~0u) {
+        free(want);                     /* nothing to check against */
+        want = NULL;
+    }
+    if (covered && !was_dirty) {        /* guest memory is not needed */
+        memcpy(s->shadow, guest(s->va), s->bytes);
+        s->valid = 1;
+        s->seen = 0;
+        s->checked = g.frame;
+    } else {
+        surface_memory(s, draw);
+    }
+    if (todo) {
+        surface_one(s);                 /* the pass leaves the rest as it is */
+        for (i = 0; i < n; i++) {
+            Surface *k = list[i];
+
+            if (was_dirty && k->drawn <= before)
+                continue;
+            owner_refresh(k);
+            if (!place_pass(&t, k)) {   /* though place_ok() said it can: s, part */
+                s->valid = 0;           /* placed, through guest memory (the caller) */
+                free(want);
+                return 0;
+            }
+            if (k->drawn > newest)
+                newest = k->drawn;
+        }
+        surface_drawn(s);
+        s->version++;
+        s->drawn = newest;
+        s->copy_of = 0;
+    }
+    if (want) {
+        check_surface(s, want);
+        free(want);
+    }
+    if (draw)
+        for (i = 0; i < n; i++) {
+            Surface *k = list[i];
+
+            if (k->va >= s->va && (uint64_t)k->va + k->bytes <= (uint64_t)s->va + s->bytes) {
+                k->dirty = k->valid = 0;
+                surface_guard(k, GUEST_OPEN);       /* s has its pages */
+            }
+        }
+    return 1;
+}
+
 /* Its newest pixels on the card, wherever they are now. `draw`: it is about to
- * be drawn into, so a newer one over the same memory hands over. */
+ * be drawn into. */
 static void surface_current(Surface *s, int draw)
 {
-    uint32_t i;
+    Surface *list[MAX_SURFACES];
+    uint32_t i, n;
 
     s->last_use = g.frame;
     if (draw && tracked(s))             /* its memory is about to be stale */
         surface_guard(s, GUEST_CLOSED);
     else
         surface_watch(s);
-    for (i = 0; i < MAX_SURFACES; i++) {
-        Surface *k = &s_surfaces[i];
-
-        if (k == s || !k->dirty || !overlaps(k, s->va, s->bytes))
-            continue;
-        if (same_memory(k, s)) {
-            surface_refresh(k);
-            if ((s->valid && s->copy_of == k->serial && s->copy_version == k->version)
-                || rearrange(s, k)) {
-                if (draw) {
-                    s->dirty = 1;
-                    k->dirty = k->valid = 0;
-                    surface_guard(k, GUEST_OPEN);       /* s has its pages */
-                }
-                return;                 /* it was all of it */
-            }
-        }
+    n = owners(s->va, s->bytes, s, list);
+    if (n) {
         title_owns(s->va, s->bytes, s);
-        s_stats.mid_frame += store_range(s->va, s->bytes, s);
-        break;
+        n = owners(s->va, s->bytes, s, list);
     }
+    if (n) {
+        if (surface_place(s, list, n, draw))
+            return;
+        for (i = 0; i < n && !(s->dirty && list[i]->drawn > s->drawn); i++)
+            ;                           /* older than what is over it: back with the rest */
+        s_stats.mid_frame += store_range(s->va, s->bytes, i < n ? NULL : s,
+                                         NV2A_VK_BACK_SURFACE);
+    }
+    surface_memory(s, draw);
+}
+
+/* Guest memory's changes to it onto the card, once a frame unless drawn into. */
+static void surface_memory(Surface *s, int draw)
+{
+    uint32_t i;
+
     if (s->valid && !draw && s->checked == g.frame && (s->seen || !tracked(s)))
         return;
     if (!s->valid || (!s->dirty && !unchanged(s)))
@@ -2061,30 +2456,6 @@ static void surface_current(Surface *s, int draw)
     } else {
         surface_refresh(s);
     }
-}
-
-/* The same surface with more rows: what is drawn so far moves over. */
-static void surface_grow(Surface *to, Surface *from)
-{
-    VkImageCopy c = {0};
-
-    if (from->dirty)
-        surface_refresh(from);
-    surface_upload(to);
-    if (from->dirty) {
-        surface_resolve(from);
-        to_layout(&from->img, COLOR_BIT, &from->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = COLOR_BIT;
-        c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
-        c.extent.width = from->w * g.scale;
-        c.extent.height = from->h * g.scale;
-        c.extent.depth = 1;
-        vkCmdCopyImage(g.cmd, from->img.image, from->layout, to->img.image, to->layout, 1, &c);
-        surface_drawn(to);
-        from->dirty = 0;
-        s_stats.card_copies++;
-    }
-    surface_drop(from);
 }
 
 /* The surface a batch draws into, its pixels current. NULL: not one this can
@@ -2132,12 +2503,18 @@ static Surface *surface_for(const Nv2aTarget *t)
         s = surface_new(t->color_va, t->color_pitch, color, swizzled, w, h);
         if (!s)
             return NULL;
-        if (low && low != s)            /* not evicted for it */
-            surface_grow(s, low);
+        if (low == s)                   /* evicted for it */
+            low = NULL;
+    } else {
+        low = NULL;
     }
     s->color = color;
     surface_widen(s, t->clip_x + t->clip_w);
-    surface_current(s, 1);
+    if (low)                            /* the same surface with fewer rows: */
+        surface_widen(s, low->drawn_w);
+    surface_current(s, 1);              /* an owner of it, if newer than memory, */
+    if (low)                            /* and s's now */
+        surface_drop(low);
     return s;
 }
 
@@ -2145,25 +2522,34 @@ static Surface *surface_for(const Nv2aTarget *t)
  * that a title which then writes pixels itself writes over the clear. */
 static void surface_fill_guest(Surface *s, const VkRect2D *r, uint32_t v)
 {
-    uint32_t offs[4096], x, y;
+    uint32_t offs[4096], x, y, i, n = 0;
     uint8_t *mem = guest(s->va);
+    Surface *under[MAX_SURFACES];
 
+    for (i = 0; i < MAX_SURFACES; i++)  /* older pixels over its memory */
+        if (&s_surfaces[i] != s && s_surfaces[i].dirty
+            && overlaps(&s_surfaces[i], s->va, s->bytes))
+            under[n++] = &s_surfaces[i];
     for (y = 0; y < r->extent.height; y++) {
         row_offsets(s, (uint32_t)r->offset.y + y, offs);
         for (x = 0; x < r->extent.width; x++) {
             uint32_t at = offs[(uint32_t)r->offset.x + x];
             put(mem + at, s->bpp, v);
             put(s->shadow + at, s->bpp, v);
+            for (i = 0; i < n; i++)     /* theirs too, not the title's: s stays */
+                if (s->va + at >= under[i]->va      /* newer, copied back after */
+                    && s->va + at + s->bpp <= (uint64_t)under[i]->va + under[i]->bytes)
+                    put(under[i]->shadow + (s->va + at - under[i]->va), s->bpp, v);
         }
-        if (!s->swizzled && r->extent.width) {      /* the other rows alike */
-            uint32_t at = offs[r->offset.x], n = r->extent.width * s->bpp;
+        if (!s->swizzled && r->extent.width && !n) {        /* the other rows alike */
+            uint32_t at = offs[r->offset.x], w = r->extent.width * s->bpp;
             for (y = 1; y < r->extent.height; y++) {
-                memcpy(mem + at + (size_t)y * s->pitch, mem + at, n);
-                memcpy(s->shadow + at + (size_t)y * s->pitch, mem + at, n);
+                memcpy(mem + at + (size_t)y * s->pitch, mem + at, w);
+                memcpy(s->shadow + at + (size_t)y * s->pitch, mem + at, w);
             }
         }
     }
-    if (r->extent.width == s->w && r->extent.height == s->h)
+    if (r->extent.width == s->w && r->extent.height == s->h && !n)
         s->dirty = 0;
     memory_changed(s->va, s->bytes, s);
 }
@@ -2510,11 +2896,12 @@ static Texture *texture_entry(const Texture *key)
 
 /* ---- textures the GPU drew ---------------------------------------------- */
 
-/* Part of a texture: the surface it is in, and where. */
-typedef struct { Surface *s; uint32_t x, y, serial; } Source;
+/* Part of a texture: the surface it is in, and where; or, `placed`, made from
+ * the owners of its bytes (owners()). */
+typedef struct { Surface *s; uint32_t x, y, placed; } Source;
 
-/* 1: found. 0: no surface has newer pixels than guest memory, or any. -1: one
- * does, and not in a way that can be copied on the card. */
+/* 1: found, one surface the part is a copy of. 0: no surface has newer pixels
+ * than guest memory, or any. -1: one does, and the part is made by the pass. */
 static int source_find(uint32_t va, const Nv2aVkTexNative *n, uint32_t w, uint32_t h,
                        uint32_t pitch, Source *out)
 {
@@ -2546,26 +2933,11 @@ static int source_find(uint32_t va, const Nv2aVkTexNative *n, uint32_t w, uint32
     }
     if (out->s) {
         out->s->last_use = g.frame;
-        out->serial = out->s->serial;
         return 1;
     }
     if (!dirty)
         return 0;
-    for (i = 0; i < MAX_SURFACES; i++) {        /* the same bytes, the other layout */
-        Surface *s = &s_surfaces[i];
-        uint32_t tight = n->swizzled ? w * n->bytes : pitch;
-
-        if (s->used && s->dirty && s->va == va && s->bpp == n->bytes
-            && s->bytes == tight * h && tight % s->bpp == 0
-            && (s->swizzled || s->pitch == s->w * s->bpp)) {
-            /* Making room can evict what is looked at here. */
-            uint32_t color = s->color, serial = s->serial;
-
-            out->s = surface_new(va, tight, color, (uint32_t)n->swizzled, tight / n->bytes, h);
-            out->serial = out->s ? out->s->serial : 0;
-            return out->s && s->used && s->serial == serial ? 1 : -1;
-        }
-    }
+    out->placed = 1;
     return -1;
 }
 
@@ -2574,116 +2946,103 @@ static void barrier_parts(Texture *t, VkImageLayout want)
     to_layout(&t->img, COLOR_BIT, &t->layout, want);
 }
 
-/* A texture made of surfaces, and of guest memory where none is: its own image,
- * in the title's texel format, brought up to date on the card. */
-static int texture_compose(Texture *t, const Nv2aVkTexNative *n, uint32_t color,
-                           const Source *src)
+/* A face's level, w by h texels, to_w by to_h in the image. */
+typedef struct {
+    uint32_t face, level, w, h, to_w, to_h;
+    uint32_t va, bytes;         /* of guest memory */
+} Level;
+
+static Level level_of(const Texture *t, const Nv2aVkTexNative *n, uint32_t color, uint32_t face,
+                      uint32_t level)
 {
     const Nv2aVkTexInfo *i = &t->info;
-    uint32_t face, level, p = 0, look = t->frame != g.frame || t->written != s_textures_written;
-    int moved = 0;
+    Level l;
 
-    if (!t->img.image) {
-        if (!g.view_ok[n->view]
-            || !image_create(&t->img, view_format(n->view),
-                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                             COLOR_BIT, i->width * g.scale, i->height * g.scale, 1, i->faces,
-                             i->levels, i->faces == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
-                             n->swizzle))
-            return 0;
-        t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        t->parts = (Part *)calloc(i->faces * i->levels, sizeof *t->parts);
-        if (!t->parts || !texture_slot(t)) {
-            image_destroy(&t->img);
-            return 0;
-        }
+    l.face = face;
+    l.level = level;
+    l.w = i->width >> level ? i->width >> level : 1;
+    l.h = i->height >> level ? i->height >> level : 1;
+    l.to_w = (i->width * g.scale) >> level;     /* where a level one texel wide */
+    l.to_h = (i->height * g.scale) >> level;    /* may be fewer than the scale */
+    l.to_w = l.to_w ? l.to_w : 1;
+    l.to_h = l.to_h ? l.to_h : 1;
+    l.va = t->offset + nv2a_vk_tex_guest_offset(i, color, face, level);
+    l.bytes = n->swizzled ? l.w * l.h * n->bytes : t->pitch * (l.h - 1) + l.w * n->bytes;
+    return l;
+}
+
+/* The part a copy of surface s at (x, y), on the card. */
+static void part_from_surface(Texture *t, const Level *l, Surface *s, uint32_t x, uint32_t y)
+{
+    VkImageCopy c = {0};
+
+    surface_layout(s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    end_rendering();
+    begin_recording();
+    barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = COLOR_BIT;
+    c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+    c.dstSubresource.mipLevel = l->level;
+    c.dstSubresource.baseArrayLayer = l->face;
+    c.srcOffset.x = (int32_t)(x * g.scale);
+    c.srcOffset.y = (int32_t)(y * g.scale);
+    c.extent.width = l->to_w;
+    c.extent.height = l->to_h;
+    c.extent.depth = 1;
+    vkCmdCopyImage(g.cmd, s->img.image, s->layout, t->img.image, t->layout, 1, &c);
+    s_stats.card_copies++;
+}
+
+/* The part guest memory's texels, as they are. 0: no room. */
+static int part_from_memory(Texture *t, const Nv2aVkTexNative *n, const Level *l)
+{
+    const uint8_t *mem = guest(l->va);
+    VkDeviceSize room = (VkDeviceSize)l->w * l->h * n->bytes, at;
+    VkBufferImageCopy c;
+    uint8_t *map;
+
+    end_rendering();
+    begin_recording();
+    if (g.scale > 1)
+        room += (VkDeviceSize)l->to_w * l->to_h * n->bytes + 15;
+    map = stream(room, 16, &at);
+    if (!map)
+        return 0;
+    nv2a_vk_tex_raw(mem, n->bytes, n->swizzled, l->w, l->h, t->pitch, map);
+    part_copy(&c, &t->info, l->face, l->level, at);
+    if (g.scale > 1) {                  /* larger, texel by texel */
+        uint32_t x, y, from = l->w * l->h * n->bytes, to = (from + 15) & ~15u;
+
+        for (y = 0; y < l->to_h; y++)
+            for (x = 0; x < l->to_w; x++)
+                memcpy(map + to + (y * l->to_w + x) * n->bytes,
+                       map + (y * l->h / l->to_h * l->w + x * l->w / l->to_w) * n->bytes,
+                       n->bytes);
+        c.bufferOffset = at + to;
+        c.imageExtent.width = l->to_w;
+        c.imageExtent.height = l->to_h;
     }
-    t->frame = t->last_use = g.frame;
-    t->written = s_textures_written;
-    for (face = 0; face < i->faces; face++)
-        for (level = 0; level < i->levels; level++, p++) {
-            Part *part = &t->parts[p];
-            uint32_t w = i->width >> level ? i->width >> level : 1;
-            uint32_t h = i->height >> level ? i->height >> level : 1;
-            uint32_t to_w = (i->width * g.scale) >> level, to_h = (i->height * g.scale) >> level;
-            Surface *s = src[p].s;
-
-            to_w = to_w ? to_w : 1;         /* in the image, where a level one texel */
-            to_h = to_h ? to_h : 1;         /* wide may be fewer than the scale */
-
-            if (s) {
-                VkImageCopy c = {0};
-
-                if (part->serial == s->serial && part->version == s->version
-                    && part->x == src[p].x && part->y == src[p].y)
-                    continue;
-                surface_layout(s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                end_rendering();
-                begin_recording();
-                barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = COLOR_BIT;
-                c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
-                c.dstSubresource.mipLevel = level;
-                c.dstSubresource.baseArrayLayer = face;
-                c.srcOffset.x = (int32_t)(src[p].x * g.scale);
-                c.srcOffset.y = (int32_t)(src[p].y * g.scale);
-                c.extent.width = to_w;
-                c.extent.height = to_h;
-                c.extent.depth = 1;
-                vkCmdCopyImage(g.cmd, s->img.image, s->layout, t->img.image, t->layout, 1, &c);
-                part->serial = s->serial;
-                part->version = s->version;
-                part->x = src[p].x;
-                part->y = src[p].y;
-                s_stats.card_copies++;
-                moved = 1;
-            } else if (look || part->serial) {
-                const uint8_t *mem = guest(t->offset)
-                                   + nv2a_vk_tex_guest_offset(i, color, face, level);
-                uint32_t bytes = n->swizzled ? w * h * n->bytes
-                                             : t->pitch * (h - 1) + w * n->bytes;
-                uint64_t hash = nv2a_vk_hash(mem, bytes);
-                VkDeviceSize room = (VkDeviceSize)w * h * n->bytes;
-                VkBufferImageCopy c;
-                VkDeviceSize at;
-                uint8_t *map;
-
-                s_stats.hashed_bytes += bytes;
-                if (part->known && !part->serial && part->hash == hash)
-                    continue;
-                end_rendering();
-                begin_recording();
-                if (g.scale > 1)
-                    room += (VkDeviceSize)to_w * to_h * n->bytes + 15;
-                map = stream(room, 16, &at);
-                if (!map)
-                    continue;
-                nv2a_vk_tex_raw(mem, n->bytes, n->swizzled, w, h, t->pitch, map);
-                part_copy(&c, i, face, level, at);
-                if (g.scale > 1) {              /* larger, texel by texel */
-                    uint32_t x, y, from = w * h * n->bytes, to = (from + 15) & ~15u;
-
-                    for (y = 0; y < to_h; y++)
-                        for (x = 0; x < to_w; x++)
-                            memcpy(map + to + (y * to_w + x) * n->bytes,
-                                   map + (y * h / to_h * w + x * w / to_w) * n->bytes, n->bytes);
-                    c.bufferOffset = at + to;
-                    c.imageExtent.width = to_w;
-                    c.imageExtent.height = to_h;
-                }
-                barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                vkCmdCopyBufferToImage(g.cmd, g.stream, t->img.image, t->layout, 1, &c);
-                part->hash = hash;
-                part->known = 1;
-                part->serial = 0;
-                s_stats.texture_uploads++;
-                s_stats.texture_bytes += w * h * n->bytes;
-                moved = 1;
-            }
-        }
-    if (moved)
-        barrier_parts(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(g.cmd, g.stream, t->img.image, t->layout, 1, &c);
+    s_stats.texture_uploads++;
+    s_stats.texture_bytes += l->w * l->h * n->bytes;
     return 1;
+}
+
+/* [va, va + bytes) is all in the surfaces of `list`. */
+static int all_drawn(uint32_t va, uint32_t bytes, Surface *const *list, uint32_t n)
+{
+    uint64_t at = va, end = (uint64_t)va + bytes;
+    uint32_t j;
+    int more = 1;
+
+    while (at < end && more)
+        for (more = 0, j = 0; j < n; j++)
+            if (list[j]->va <= at && (uint64_t)list[j]->va + list[j]->bytes > at) {
+                at = (uint64_t)list[j]->va + list[j]->bytes;
+                more = 1;
+            }
+    return at >= end;
 }
 
 /* What a stage samples. */
@@ -2731,13 +3090,36 @@ static VkImageView view_for_now(VkImage image, VkFormat format, VkImageAspectFla
     return view;
 }
 
-/* A texture of texels of one kind, out of another kind's: depths.frag, for which
- * the push constants are. */
-static int texture_convert(Texture *t, int depths, const char *swizzle, const uint32_t push[5])
+/* A view of one level of one face, to draw into, until what is recorded so far
+ * is done. */
+static VkImageView part_view(VkImage image, VkFormat format, uint32_t level, uint32_t face)
 {
-    static VkPipeline pipes[2];
-    VkFormat format = depths ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_B8G8R8A8_UNORM;
-    VkPipeline pipe = picture_pipeline(&pipes[depths], format, g.depths_frag, 1);
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    VkImageView view;
+    Image v;
+
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.subresourceRange.aspectMask = COLOR_BIT;
+    vi.subresourceRange.baseMipLevel = level;
+    vi.subresourceRange.baseArrayLayer = face;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(g.dev, &vi, NULL, &view) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    memset(&v, 0, sizeof v);
+    v.view = view;
+    retire(&v, 0, 0);
+    return view;
+}
+
+/* A texture of colours out of a depth buffer's depths and stencils: depths.frag,
+ * for which the push constants are. */
+static int texture_convert(Texture *t, const char *swizzle, const uint32_t push[5])
+{
+    static VkPipeline made;
+    VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+    VkPipeline pipe = picture_pipeline(&made, format, g.depths_frag, 1);
     const Nv2aVkTexInfo *i = &t->info;
     VkImageView view;
 
@@ -2765,32 +3147,206 @@ static int texture_convert(Texture *t, int depths, const char *swizzle, const ui
     return 1;
 }
 
-/* Pixels that were drawn, as depths. */
-static int texture_depths(const Texture *key, const Nv2aVkDepth *depth, const Source *src,
-                          Sampled *out)
+/* A part just placed, its texels as they are: against `want`, overlay() of its
+ * bytes before the pass. */
+static void check_part(Texture *t, const Nv2aVkTexNative *n, const Level *l, const uint8_t *want)
 {
-    Texture want = *key, *t;
-    Surface *s = src->s;
-    uint32_t push[5] = {0};
-    uint64_t which = (uint64_t)s->serial << 32 | s->version;
+    VkBufferImageCopy c;
+    Surface layout;                     /* of the part in guest memory */
 
-    if (!surface_view(s, NV2A_VK_VIEW_8888, "rgba", &push[0]))
-        return 0;
-    want.drawn = 4;
-    t = texture_entry(&want);
+    if (!readback_room((VkDeviceSize)l->w * l->h * n->bytes))
+        return;
+    memset(&layout, 0, sizeof layout);
+    layout.swizzled = (uint32_t)n->swizzled;
+    layout.w = l->w;
+    layout.h = l->h;
+    layout.pitch = t->pitch;
+    layout.bpp = n->bytes;
+    end_rendering();
+    begin_recording();
+    barrier_parts(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    part_copy(&c, &t->info, l->face, l->level, 0);
+    vkCmdCopyImageToBuffer(g.cmd, t->img.image, t->layout, g.back, 1, &c);
+    back_wait();
+    check_said("texture part", &layout, l->va, want, g.back_map);
+}
+
+/* The pass's target for a face's level of a texture of `kind`. */
+static Place part_target(const Texture *t, const Nv2aVkTexNative *n, uint32_t kind,
+                         uint32_t mask, const Level *l, VkFormat format)
+{
+    Place p;
+
+    memset(&p, 0, sizeof p);
+    p.format = format;
+    p.samples = 1;
+    p.va = l->va;
+    p.bpp = n->bytes;
+    p.swizzled = (uint32_t)n->swizzled;
+    p.w = l->w;
+    p.h = l->h;
+    p.row = n->swizzled ? l->w : t->pitch / n->bytes;
+    p.pw = l->to_w;
+    p.ph = l->to_h;
+    p.kind = kind;
+    p.mask = mask;
+    p.read_as = kind == PLACE_DEPTHS || kind == PLACE_FLOAT_DEPTHS ? NV2A_VK_VIEW_8888 : n->view;
+    p.swizzle = kind == PLACE_SIGNED ? n->swizzle : "rgba";
+    return p;
+}
+
+/* Which surfaces, in order, each part is made of: part p's `counts[p]` from
+ * `lists[p]`. */
+static Surface *s_part_lists[MAX_PARTS][MAX_SURFACES];
+
+/* A texture whose parts are what the GPU drew, made on the card in its own image:
+ * each face's level a copy of the surface it is (a short cut, for texels as they
+ * are), or placed from the owners of its bytes over guest memory's texels. With
+ * a `kind` that converts them (signed channels as nv2a_vk_tex.c decodes them, or
+ * depths), every part is drawn. 0: the pass cannot; nothing is done. */
+static int texture_place(const Texture *key, const Nv2aVkTexNative *n, uint32_t color,
+                         uint32_t kind, uint32_t mask, const Source *src, Sampled *out)
+{
+    const Nv2aVkTexInfo *i = &key->info;
+    VkFormat format = kind == PLACE_SIGNED ? VK_FORMAT_R16G16B16A16_SNORM
+                    : kind == PLACE_AS_IS ? view_format(n->view) : VK_FORMAT_R32_SFLOAT;
+    int drawable = kind == PLACE_AS_IS ? g.draw_ok[n->view]
+                 : kind == PLACE_SIGNED ? g.signed_ok : 1;
+    uint32_t counts[MAX_PARTS], face, level, p, j, slot, look;
+    Texture entry = *key, *t;
+    uint8_t *want = NULL;               /* RECOMP_NV2A_VK_CHECK */
+    int moved = 0;
+
+    if (!g.view_ok[n->view] || !place_pipeline(format, 1))
+        return refuse(NV2A_VK_REFUSED_FORMAT, key->offset, key->offset);
+    for (p = face = 0; face < i->faces; face++)
+        for (level = 0; level < i->levels; level++, p++) {
+            Level l = level_of(key, n, color, face, level);
+            Place pl = part_target(key, n, kind, mask, &l, format);
+            Surface **list = s_part_lists[p];
+
+            counts[p] = 0;
+            if (src[p].s && kind != PLACE_AS_IS)
+                list[counts[p]++] = src[p].s;
+            else if (src[p].placed)
+                counts[p] = owners(l.va, l.bytes, NULL, list);
+            if (!counts[p]) {
+                if (kind != PLACE_AS_IS && !src[p].s)
+                    return 0;                   /* guest memory's: decoded there */
+                continue;
+            }
+            if (!drawable)
+                return refuse(NV2A_VK_REFUSED_FORMAT, l.va, list[0]->va);
+            if (!n->swizzled && key->pitch % n->bytes)
+                return refuse(NV2A_VK_REFUSED_ROWS, l.va, list[0]->va);
+            if (kind != PLACE_AS_IS && !all_drawn(l.va, l.bytes, list, counts[p]))
+                return refuse(NV2A_VK_REFUSED_COVER, l.va, list[0]->va);
+            for (j = 0; j < counts[p]; j++)
+                if (!place_ok(&pl, list[j], &slot))
+                    return 0;
+            for (j = 0; j < counts[p]; j++)     /* guest memory's changes first */
+                owner_refresh(list[j]);
+        }
+
+    entry.drawn = kind == PLACE_AS_IS ? 1 : kind == PLACE_SIGNED ? 5 : 4;
+    t = texture_entry(&entry);
     if (!t)
         return 0;
-    t->frame = t->last_use = g.frame;
-    if (!t->img.image || t->hash != which) {
-        end_rendering();
-        begin_recording();
-        surface_layout(s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        push[1] = 1u | (depth->is_float ? 2u : 0u);
-        push[2] = src->x * g.scale;
-        push[3] = src->y * g.scale;
-        if (!texture_convert(t, 1, "rgba", push))
+    if (!t->img.image) {
+        if (!image_create(&t->img, format,
+                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                          | VK_IMAGE_USAGE_TRANSFER_SRC_BIT          /* for the check */
+                          | (drawable ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),
+                          COLOR_BIT, i->width * g.scale, i->height * g.scale, 1, i->faces,
+                          i->levels, i->faces == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
+                          kind == PLACE_AS_IS ? n->swizzle : "rgba"))
             return 0;
-        t->hash = which;
+        t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        free(t->parts);
+        t->parts = (Part *)calloc(i->faces * i->levels, sizeof *t->parts);
+        if (!t->parts || !texture_slot(t)) {
+            image_destroy(&t->img);
+            return 0;
+        }
+    }
+    look = t->frame != g.frame || t->written != s_textures_written;
+    t->frame = t->last_use = g.frame;
+    t->written = s_textures_written;
+    for (p = face = 0; face < i->faces; face++)
+        for (level = 0; level < i->levels; level++, p++) {
+            Level l = level_of(key, n, color, face, level);
+            Part *part = &t->parts[p];
+            Surface *s = src[p].s, **list = s_part_lists[p];
+            uint64_t from = 1469598103934665603ull, hash = 0;
+            Place pl;
+
+            if (s && kind == PLACE_AS_IS) {
+                if (part->serial == s->serial && part->version == s->version
+                    && part->x == src[p].x && part->y == src[p].y)
+                    continue;
+                part_from_surface(t, &l, s, src[p].x, src[p].y);
+                part->serial = s->serial;
+                part->version = s->version;
+                part->x = src[p].x;
+                part->y = src[p].y;
+                part->from = 0;
+                moved = 1;
+                continue;
+            }
+            for (j = 0; j < counts[p]; j++)
+                from = ((from ^ ((uint64_t)list[j]->serial << 32 | list[j]->version))
+                        * 1099511628211ull) ^ list[j]->va;
+            if (!counts[p])
+                from = 0;
+            if (kind == PLACE_AS_IS
+                && (look || part->serial || part->from != from || !part->known)) {
+                hash = nv2a_vk_hash(guest(l.va), l.bytes);
+                s_stats.hashed_bytes += l.bytes;
+                if (part->known && !part->serial && part->from == from && part->hash == hash)
+                    continue;
+                if (!part_from_memory(t, n, &l))
+                    continue;
+                if (counts[p] && checking() && (want = (uint8_t *)malloc(l.bytes)) != NULL
+                    && overlay(l.va, l.bytes, want) == ~0u) {
+                    free(want);         /* nothing to check against */
+                    want = NULL;
+                }
+                part->hash = hash;
+                part->known = 1;
+                part->serial = 0;
+                part->from = 0;
+                moved = 1;
+            } else if (part->from == from && !part->serial) {
+                continue;
+            }
+            if (!counts[p])
+                continue;
+            pl = part_target(key, n, kind, mask, &l, format);
+            pl.img = &t->img;
+            pl.layout = &t->layout;
+            pl.view = part_view(t->img.image, format, level, face);
+            for (j = 0; j < counts[p] && pl.view; j++)
+                if (!place_pass(&pl, list[j]))
+                    break;
+            if (!pl.view || j < counts[p]) {    /* not after the checks above */
+                part->known = 0;
+                part->from = 0;
+                free(want);
+                return 0;
+            }
+            part->serial = 0;
+            part->from = from;
+            moved = 1;
+            if (want) {
+                check_part(t, n, &l, want);
+                free(want);
+                want = NULL;
+            }
+        }
+    if (moved || t->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        end_rendering();
+        begin_recording();              /* a check may have waited since */
+        barrier_parts(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     sampled_texture(out, t);
     s_stats.sampled++;
@@ -2805,17 +3361,24 @@ static int texture_drawn(const Texture *key, uint32_t color, Sampled *out)
     Source src[MAX_PARTS];
     Nv2aVkTexNative n = { NV2A_VK_VIEW_8888, "rgb", 4, 0 };
     Nv2aVkDepth depth;
-    Texture *t, want;
-    uint32_t face, level, p = 0, any = 0, slot;
+    uint32_t face, level, p = 0, any = 0, dirty = 0, placed = 0, slot, mask = 0, kind;
     int depths = nv2a_vk_tex_depth(color, &depth);
 
     for (p = 0; p < MAX_SURFACES; p++)
-        any |= (uint32_t)overlaps(&s_surfaces[p], key->offset, i->guest_bytes);
+        if (overlaps(&s_surfaces[p], key->offset, i->guest_bytes)) {
+            any = 1;
+            dirty |= (uint32_t)s_surfaces[p].dirty;
+        }
     n.swizzled = !i->linear;
-    if (!any || i->depth > 1 || i->bordered || g.textures_via_ram
-        || (depths ? depth.bytes != 4 || i->faces * i->levels != 1
-                   : !nv2a_vk_tex_native(color, key->filter, &n)))
+    if (!any || g.textures_via_ram)
         return 0;
+    if (i->depth > 1 || i->bordered)
+        return dirty ? refuse(NV2A_VK_REFUSED_SHAPE, key->offset, key->offset) : 0;
+    if (depths ? depth.bytes != 4 || i->faces * i->levels != 1
+               : !nv2a_vk_tex_native(color, key->filter, &n)
+                 && (!g.signed_ok || !(mask = nv2a_vk_tex_signed(color, key->filter))
+                     || !nv2a_vk_tex_native(color, 0, &n)))
+        return dirty ? refuse(NV2A_VK_REFUSED_KIND, key->offset, color) : 0;
     any = p = 0;
     for (face = 0; face < i->faces; face++)
         for (level = 0; level < i->levels; level++, p++) {
@@ -2824,24 +3387,24 @@ static int texture_drawn(const Texture *key, uint32_t color, Sampled *out)
                                     i->width >> level ? i->width >> level : 1,
                                     i->height >> level ? i->height >> level : 1,
                                     key->pitch, &src[p]);
-            if (found < 0)
-                return 0;
-            any |= (uint32_t)found;
+
+            any |= (uint32_t)(found != 0);
+            placed |= src[p].placed;
         }
     if (!any)
         return 0;
-    for (any = 0; any < p; any++)       /* evicted to make room for another */
-        if (src[any].s && src[any].s->serial != src[any].serial)
-            return 0;
+    if (placed)                         /* what the title wrote over them is its */
+        title_owns(key->offset, i->guest_bytes, NULL);
     while (p-- > 0)
         if (src[p].s)
             surface_current(src[p].s, 0);
-    if (depths)
-        return texture_depths(key, &depth, &src[0], out);
+    kind = depths ? (depth.is_float ? PLACE_FLOAT_DEPTHS : PLACE_DEPTHS)
+         : mask ? PLACE_SIGNED : PLACE_AS_IS;
 
     /* One whole surface: its own image. Not while it is drawn into. */
-    if (i->faces * i->levels == 1 && src[0].s != g.surf && src[0].s->w == i->width
-        && src[0].s->h == i->height && surface_view(src[0].s, n.view, n.swizzle, &slot)) {
+    if (kind == PLACE_AS_IS && i->faces * i->levels == 1 && src[0].s && src[0].s != g.surf
+        && src[0].s->w == i->width && src[0].s->h == i->height
+        && surface_view(src[0].s, n.view, n.swizzle, &slot)) {
         surface_layout(src[0].s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         out->kind = 1;
         out->slot = slot;
@@ -2853,14 +3416,7 @@ static int texture_drawn(const Texture *key, uint32_t color, Sampled *out)
         s_stats.sampled++;
         return 1;
     }
-    want = *key;
-    want.drawn = 1;
-    t = texture_entry(&want);
-    if (!t || !texture_compose(t, &n, color, src))
-        return 0;
-    sampled_texture(out, t);
-    s_stats.sampled++;
-    return 1;
+    return texture_place(key, &n, color, kind, mask, src, out);
 }
 
 /* Its depths, or stencils, are not what they were. */
@@ -2895,7 +3451,7 @@ static int zeta_colours(Zeta *z, Image *from, VkImageLayout *layout, Texture *t,
                          &push[4]))
         return 0;
     to_layout(from, ZS_BITS, layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    done = texture_convert(t, 0, swizzle, push);
+    done = texture_convert(t, swizzle, push);
     to_layout(from, ZS_BITS, layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     return done;
 }
@@ -3040,7 +3596,7 @@ static int texture_for(const Nv2aBatchTexture *b, uint32_t format_word, Sampled 
     title_owns(key.offset, key.info.guest_bytes, NULL);
     if (key.palette)
         memory_read(key.palette, 1024);
-    stored = store_range(key.offset, key.info.guest_bytes, NULL);
+    stored = store_range(key.offset, key.info.guest_bytes, NULL, NV2A_VK_BACK_TEXTURE);
     if (stored) {
         s_stats.mid_frame += stored;
         say_once(0x50000u | b->t.color, "drawn pixels sampled by way of guest memory:"
@@ -4766,7 +5322,7 @@ static int refused(void)
 {
     uint32_t i;
 
-    store_range(0, 0x100000000ull, NULL);
+    store_range(0, 0x100000000ull, NULL, NV2A_VK_BACK_CPU_DRAW);
     for (i = 0; i < MAX_SURFACES; i++)          /* its threads write there */
         surface_guard(&s_surfaces[i], GUEST_OPEN);
     s_stats.refused++;
@@ -5141,7 +5697,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
     }
     if (s) {
         if (!s->dirty)                  /* another may be newer */
-            store_range(va, s->bytes, s);
+            store_range(va, s->bytes, s, NV2A_VK_BACK_SHOW);
         surface_refresh(s);             /* with what the title wrote over it */
         if (!nv2a_vk_present_on())
             return -1;
@@ -5161,7 +5717,7 @@ static int picture_copy(uint32_t va, uint32_t pitch, uint32_t aa_sy, uint32_t *s
             cls = C_565;
         w = pitch / s_classes[cls].bytes;
         h = rows;
-        store_range(va, (uint64_t)pitch * rows, NULL);
+        store_range(va, (uint64_t)pitch * rows, NULL, NV2A_VK_BACK_SHOW);
         if (!nv2a_vk_present_on())
             return -1;
         begin_recording();
@@ -5210,7 +5766,7 @@ static int present_picture(const Nv2aPresent *p)
     int picture = picture_copy(p->va, p->pitch, p->aa_sy, &scale);
 
     if (g.mode == NV2A_VK_COPYBACK_ALWAYS) {
-        store_range(0, 0x100000000ull, NULL);
+        store_range(0, 0x100000000ull, NULL, NV2A_VK_BACK_SHOW);
         flush();
     } else {
         if (g.recording)
@@ -5234,7 +5790,7 @@ static void store_untracked(void)
         if (s_surfaces[i].dirty && !tracked(&s_surfaces[i])) {
             say_once(10, "a surface outside the contiguous window is copied back at each"
                      " flip", s_surfaces[i].va);
-            store_range(s_surfaces[i].va, s_surfaces[i].bytes, NULL);
+            store_range(s_surfaces[i].va, s_surfaces[i].bytes, NULL, NV2A_VK_BACK_SHOW);
         }
 }
 
@@ -5561,8 +6117,8 @@ static int blit(const Nv2aBlit *b)
         pages_open(b->src, sbytes, 0);
         pages_open(b->dst, dbytes, 1);
     } else {
-        s_stats.mid_frame += store_range(b->src, sbytes, NULL);
-        s_stats.mid_frame += store_range(b->dst, dbytes, NULL);
+        s_stats.mid_frame += store_range(b->src, sbytes, NULL, NV2A_VK_BACK_BLIT);
+        s_stats.mid_frame += store_range(b->dst, dbytes, NULL, NV2A_VK_BACK_BLIT);
     }
     s = guest(b->src);
     d = guest(b->dst);
@@ -5640,8 +6196,18 @@ static int vk_present(const Nv2aPresent *p)
 void nv2a_vk_store(void)
 {
     enter();
-    store_range(0, 0x100000000ull, NULL);
+    store_range(0, 0x100000000ull, NULL, NV2A_VK_BACK_STORE);
     leave();
+}
+
+uint32_t nv2a_vk_peek(uint32_t va, uint32_t bytes, uint8_t *out)
+{
+    uint32_t n;
+
+    enter();
+    n = overlay(va, bytes, out);
+    leave();
+    return n;
 }
 
 void nv2a_vk_wait(void)
@@ -5889,6 +6455,17 @@ static int create_device(void)
         g.view_ok[i] = (p.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
                     && (p.optimalTilingFeatures
                         & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+        g.draw_ok[i] = g.view_ok[i]
+                    && (p.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
+    }
+    {
+        VkFormatProperties p;
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+                                  | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
+                                  | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+
+        vkGetPhysicalDeviceFormatProperties(g.phys, VK_FORMAT_R16G16B16A16_SNORM, &p);
+        g.signed_ok = (p.optimalTilingFeatures & need) == need;
     }
     return 1;
 }
@@ -5927,7 +6504,7 @@ static int create_descriptors(void)
     VkDescriptorPoolSize ps[3];
     VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    VkPushConstantRange push = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 20 };
+    VkPushConstantRange push = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };
     VkPipelineLayoutCreateInfo pl = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkDescriptorBufferInfo bi;
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -6052,9 +6629,9 @@ static int create_shaders(void)
     ci.pCode = nv2a_vk_rearrange_vert_spv;
     if (vkCreateShaderModule(g.dev, &ci, NULL, &g.rearrange_vert) != VK_SUCCESS)
         return 0;
-    ci.codeSize = sizeof nv2a_vk_rearrange_frag_spv;
-    ci.pCode = nv2a_vk_rearrange_frag_spv;
-    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.rearrange_frag) != VK_SUCCESS)
+    ci.codeSize = sizeof nv2a_vk_place_frag_spv;
+    ci.pCode = nv2a_vk_place_frag_spv;
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.place_frag) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_depths_frag_spv;
     ci.pCode = nv2a_vk_depths_frag_spv;
@@ -6136,6 +6713,8 @@ int nv2a_vk_init(void)
                           g.show_queue == g.queue, g.timeline);
     e = getenv("RECOMP_NV2A_VK_STATS");
     s_draw_clock = e && strcmp(e, "0") != 0;
+    e = getenv("RECOMP_NV2A_VK_CHECK");
+    s_check = e && strcmp(e, "0") != 0;
     e = getenv("RECOMP_NV2A_VK_SCALE");
     if (e)
         nv2a_vk_scale(strcmp(e, "fit") ? atoi(e) : NV2A_VK_SCALE_FIT);

@@ -118,10 +118,45 @@ void nv2a_vk_wait(void);
 /* Everything drawn, into guest memory. On the executor's thread. */
 void nv2a_vk_store(void);
 
+/* Guest memory's [va, va + bytes) as the title would read it now, into `out`:
+ * the pixels of the surfaces newer than it over it, oldest first. Nothing else
+ * changes; it waits for the GPU. For tests. Returns how many surfaces there were. */
+uint32_t nv2a_vk_peek(uint32_t va, uint32_t bytes, uint8_t *out);
+
 /* The card, and the title's size of the last picture shown and how many times as
  * wide and high it was drawn; 0: none yet. For the menu; any thread. */
 const char *nv2a_vk_card(void);
 uint32_t nv2a_vk_picture(uint32_t *w, uint32_t *h);
+
+/* Why surfaces went to guest memory (Nv2aVkStats.back_by). */
+enum {
+    NV2A_VK_BACK_TEXTURE,       /* for a texture the card could not make */
+    NV2A_VK_BACK_SURFACE,       /* for a surface about to be used, likewise */
+    NV2A_VK_BACK_BLIT,          /* for a 2D copy */
+    NV2A_VK_BACK_READ,          /* read by the executor or the title's CPU */
+    NV2A_VK_BACK_CPU_DRAW,      /* a batch drawn on the CPU */
+    NV2A_VK_BACK_EVICT,         /* its record taken for another surface */
+    NV2A_VK_BACK_SHOW,          /* the picture shown, or a flip */
+    NV2A_VK_BACK_STORE,         /* asked for: nv2a_vk_store() */
+    NV2A_VK_BACK_CAUSES
+};
+
+/* Why the card did not combine overlapping surfaces itself (Nv2aVkStats.refused_by). */
+enum {
+    NV2A_VK_REFUSED_SIZE,       /* pixels of other sizes */
+    NV2A_VK_REFUSED_FRACTION,   /* a fraction of a pixel apart */
+    NV2A_VK_REFUSED_ROWS,       /* rows not a whole number of pixels */
+    NV2A_VK_REFUSED_FORMAT,     /* the card cannot draw the target's format */
+    NV2A_VK_REFUSED_KIND,       /* a texture's texels of no kind the card makes */
+    NV2A_VK_REFUSED_SHAPE,      /* a texture with a border or depth slices */
+    NV2A_VK_REFUSED_COVER,      /* a converted texture part not all drawn */
+    NV2A_VK_REFUSED_VIEW,       /* no view of a surface to read */
+    NV2A_VK_REFUSALS
+};
+
+/* Their names, for lists. */
+const char *nv2a_vk_back_name(unsigned cause);
+const char *nv2a_vk_refusal_name(unsigned reason);
 
 /* Totals since the start, for tools. */
 typedef struct {
@@ -137,9 +172,14 @@ typedef struct {
     unsigned early;             /* submissions before the flip, for their sake */
     unsigned readbacks;         /* surfaces copied to guest memory */
     unsigned mid_frame;         /* of those, before a flip asked for it */
+    unsigned back_by[NV2A_VK_BACK_CAUSES];      /* of readbacks, why */
+    unsigned refused_by[NV2A_VK_REFUSALS];      /* times, why */
     unsigned surface_uploads, texture_uploads;
     unsigned sampled;           /* stages that sampled a drawn surface on the card */
-    unsigned card_copies, rearranged;   /* surfaces copied there, or laid out anew */
+    unsigned card_copies;       /* surfaces' pixels copied there as they are, */
+    unsigned rearranged;        /* or placed by the pass (place.frag) */
+    unsigned checked, check_differ;     /* RECOMP_NV2A_VK_CHECK: passes compared with
+                                         * the way through guest memory, and not the same */
     unsigned resolved, spread;  /* from several samples to one, and back */
     unsigned long long texture_bytes, hashed_bytes;
     double wait_ms, readback_ms;

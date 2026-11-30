@@ -2114,6 +2114,8 @@ static int waited_for(unsigned flips)
     if (s_touch)
         return 1;                       /* looking at the picture counts */
     nv2a_vk_stats(&st);
+    if (st.checked != s_mark.checked)   /* RECOMP_NV2A_VK_CHECK waits itself */
+        return st.mid_frame == s_mark.mid_frame;
     return st.mid_frame == s_mark.mid_frame && st.flushes == s_mark.flushes + flips;
 }
 
@@ -2470,7 +2472,7 @@ static void test_drawn_layouts(void)
     bind_texture(A_AT, 0x06, 5, 4);
     quad(0, 0, 32, 16, 0, 1, 1);
     quad(32, 0, 64, 16, 0, 1, 1);
-    CHECK(rearranged() == 1);
+    CHECK(rearranged() == 1 || s_touch);        /* touch: older ones still drawn too */
     flip();
     CHECK(waited_for(1));
     for (y = 0; y < 16; y++)
@@ -2488,7 +2490,7 @@ static void test_drawn_layouts(void)
     bind_linear(B_AT, 0x12, 32, 16, 128);
     quad(0, 0, 32, 16, 0, 32, 16);
     flip();
-    CHECK(rearranged() == 1 && waited_for(1));
+    CHECK((rearranged() == 1 || s_touch) && waited_for(1));
     for (wrong = y = 0; y < 16; y++)
         for (x = 0; x < 32; x++) {
             uint32_t n = swizzle_deposit(x, mx) | swizzle_deposit(y, my);
@@ -2533,6 +2535,271 @@ static void test_drawn_layouts(void)
         CHECK(st.surface_uploads == s_mark.surface_uploads && waited_for(1));
         CHECK(word(C_AT) == 0x80FEDCBAu && word(C_AT + 4 * 511) == 0x601F0F55u);
     }
+}
+
+/* Swizzled surfaces inside one another, as mip levels drawn one by one: their
+ * pixels move between them on the card, tile by tile, not through memory. */
+#define TILES_AT 0xD0000u
+
+static void test_drawn_tiles(void)
+{
+    const uint32_t outer = 0x0228u | 5u << 16 | 5u << 24, tile = 0x0228u | 3u << 16 | 3u << 24;
+    uint32_t mx, my, x, y, n, inner, wrong = 0;
+
+    xbox_swizzle_masks(32, 32, &mx, &my);
+    inner = TILES_AT + 4 * (swizzle_deposit(16, mx) | swizzle_deposit(8, my));
+    for (n = 0; n < 32 * 32; n++) {
+        uint32_t v = 0xFF000000u | (n * 0x010203u & 0xFFFFFFu);
+        memcpy(s_mem + TILES_AT + 4 * n, &v, 4);
+    }
+
+    /* An 8x8 drawn at (16, 8) of a 32x32, then the 32x32 drawn without a clear. */
+    mark();
+    paint(inner, 8, 8, 32, tile, 0xFF00FF00u);
+    rect(0, 0, 4, 4, 0xFFFF0000u);
+    surface(TILES_AT, 32, 32, 128, outer);
+    rect(0, 0, 2, 2, 0xFF0000FFu);
+    main_surface();
+    flip();
+    CHECK(waited_for(1) && (rearranged() == 1 || s_touch));
+    for (y = 0; y < 32; y++)
+        for (x = 0; x < 32; x++) {
+            uint32_t want;
+
+            n = swizzle_deposit(x, mx) | swizzle_deposit(y, my);
+            if (x < 2 && y < 2)
+                want = 0xFF0000FFu;
+            else if (x >= 16 && x < 24 && y >= 8 && y < 16)
+                want = x < 20 && y < 12 ? 0xFFFF0000u : 0xFF00FF00u;
+            else
+                want = 0xFF000000u | (n * 0x010203u & 0xFFFFFFu);
+            wrong += word(TILES_AT + 4 * n) != want;
+        }
+    CHECK(wrong == 0);
+
+    /* The 32x32 drawn over the tile, then the 8x8 sampled: through memory. */
+    mark();
+    surface(TILES_AT, 32, 32, 128, outer);
+    method(0x1E70, 0);
+    pass(4);
+    rect(16, 8, 20, 12, 0xFFFF00FFu);
+    show();
+    clear(0);
+    bind_texture(inner, 0x06, 3, 3);
+    quad(0, 0, 8, 8, 0, 1, 1);
+    flip();
+    CHECK(pixel(1, 1) == 0xFFFF00FFu && pixel(5, 5) == 0xFF00FF00u);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* A picture drawn as rows, as swizzled, then smaller pictures drawn into tiles of
+ * it and sampled, then rows again over all of them: no copy through memory. */
+#define CHAIN_AT 0xD8000u
+
+static uint32_t chain_want(uint32_t x, uint32_t y)
+{
+    if (x < 4 && y < 4)
+        return 0xFF200000u;
+    if (x >= 8 && x < 16 && y >= 8 && y < 16)
+        return 0xFF300000u;
+    if (x >= 16 && x < 24 && y < 8)
+        return 0xFF400000u;
+    return 0xFF100000u;
+}
+
+static void test_drawn_chain(void)
+{
+    const uint32_t outer = 0x0228u | 5u << 16 | 5u << 24;
+    const uint32_t tile16 = 0x0228u | 4u << 16 | 4u << 24, tile8 = 0x0228u | 3u << 16 | 3u << 24;
+    uint32_t mx, my, x, y, n, want, wrong = 0;
+
+    xbox_swizzle_masks(32, 32, &mx, &my);
+    mark();
+    paint(CHAIN_AT, 32, 32, 128, 0x0128, 0xFF100000u);
+    surface(CHAIN_AT, 32, 32, 128, outer);
+    rect(0, 0, 4, 4, 0xFF200000u);
+    surface(CHAIN_AT, 16, 16, 64, tile16);       /* its first quarter */
+    rect(8, 8, 16, 16, 0xFF300000u);
+    show();
+    clear(0);
+    bind_texture(CHAIN_AT, 0x06, 4, 4);
+    quad(0, 0, 16, 16, 0, 1, 1);
+    surface(CHAIN_AT + 4 * 256, 8, 8, 32, tile8);  /* at (16, 0) */
+    method(0x1E70, 0);
+    pass(4);
+    rect(0, 0, 8, 8, 0xFF400000u);
+    surface(CHAIN_AT, 32, 32, 128, 0x0128);
+    rect(28, 28, 32, 32, 0xFF500000u);
+    main_surface();
+    flip();
+    CHECK(waited_for(1) && (rearranged() == 6 || s_touch));
+    CHECK(pixel(1, 1) == 0xFF200000u && pixel(5, 5) == 0xFF100000u
+          && pixel(10, 10) == 0xFF300000u);
+    for (y = 0; y < 32; y++)
+        for (x = 0; x < 32; x++) {
+            n = swizzle_deposit(x, mx) | swizzle_deposit(y, my);
+            want = n % 32 >= 28 && n / 32 >= 28 ? 0xFF500000u : chain_want(x, y);
+            wrong += word(CHAIN_AT + 4 * n) != want;
+        }
+    CHECK(wrong == 0);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* Part of a swizzled picture sampled: placed from the picture on the card, and
+ * a newer tile drawn into another part of it stays there. */
+#define NEWER_AT 0xDC000u
+
+static void test_drawn_newer_stays(void)
+{
+    const uint32_t outer = 0x0228u | 5u << 16 | 5u << 24, tile8 = 0x0228u | 3u << 16 | 3u << 24;
+    uint32_t mx, my, x, y, n, want, wrong = 0;
+    Nv2aVkStats st;
+
+    xbox_swizzle_masks(32, 32, &mx, &my);
+    paint(NEWER_AT, 32, 32, 128, outer, 0xFF000000u);
+    rect(0, 0, 32, 32, 0xFF600000u);            /* drawn: newer than memory */
+    surface(NEWER_AT + 4 * 256, 8, 8, 32, tile8);  /* at (16, 0) */
+    rect(0, 0, 8, 8, 0xFF700000u);
+    show();
+    clear(0);
+    mark();
+    bind_texture(NEWER_AT, 0x06, 3, 3);         /* (0, 0) to (8, 8): no surface */
+    quad(0, 0, 8, 8, 0, 1, 1);
+    nv2a_vk_stats(&st);
+    CHECK(st.mid_frame == s_mark.mid_frame || s_touch);
+    flip();
+    CHECK(pixel(3, 3) == 0xFF600000u);
+    for (y = 0; y < 32; y++)
+        for (x = 0; x < 32; x++) {
+            n = swizzle_deposit(x, mx) | swizzle_deposit(y, my);
+            want = x >= 16 && x < 24 && y < 8 ? 0xFF700000u : 0xFF600000u;
+            wrong += word(NEWER_AT + 4 * n) != want;
+        }
+    CHECK(wrong == 0);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* A tile of a swizzled picture sampled while another tile of it is drawn into:
+ * its part copied on the card. */
+#define SIBLING_AT 0xDD000u
+
+static void test_drawn_sibling(void)
+{
+    const uint32_t outer = 0x0228u | 5u << 16 | 5u << 24, tile8 = 0x0228u | 3u << 16 | 3u << 24;
+    uint32_t mx, my, x, y, n, want, wrong = 0;
+    Nv2aVkStats st;
+
+    xbox_swizzle_masks(32, 32, &mx, &my);
+    paint(SIBLING_AT, 8, 8, 32, tile8, 0xFF000000u);        /* tile A at (0, 0) */
+    surface(SIBLING_AT, 32, 32, 128, outer);                /* then all of it */
+    rect(0, 0, 32, 32, 0xFF100000u);
+    rect(0, 0, 8, 8, 0xFF200000u);
+    surface(SIBLING_AT + 4 * 256, 8, 8, 32, tile8);         /* tile B at (16, 0) */
+    rect(0, 0, 4, 4, 0xFF300000u);
+    mark();
+    pass(8);
+    bind_texture(SIBLING_AT, 0x06, 3, 3);                   /* A, into B */
+    quad(0, 0, 8, 8, 0, 1, 1);
+    nv2a_vk_stats(&st);
+    CHECK(st.mid_frame == s_mark.mid_frame || s_touch);
+    main_surface();
+    flip();
+    for (y = 0; y < 32; y++)
+        for (x = 0; x < 32; x++) {
+            n = swizzle_deposit(x, mx) | swizzle_deposit(y, my);
+            want = (x < 8 || (x >= 16 && x < 24)) && y < 8 ? 0xFF200000u : 0xFF100000u;
+            wrong += word(SIBLING_AT + 4 * n) != want;
+        }
+    CHECK(wrong == 0);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* Levels drawn, then sampled with signed channels: made on the card, the same
+ * as through guest memory. */
+#define SIGNED_AT 0xDE000u
+
+static void signed_quads(float x)
+{
+    show();
+    bind_texture(SIGNED_AT, 0x06, 3, 3);
+    method(0x1B04, 0x28u | 0x06u << 8 | 2u << 16 | 3u << 20 | 3u << 24);   /* two levels */
+    method(0x1B14, 0x01012000u | 0xF0000000u);                              /* all signed */
+    quad(x, 0, x + 8, 8, 0, 1, 1);
+    quad(x, 8, x + 4, 12, 0, 1, 1);
+}
+
+static void test_drawn_signed(void)
+{
+    const uint32_t tile8 = 0x0228u | 3u << 16 | 3u << 24, tile4 = 0x0228u | 2u << 16 | 2u << 24;
+    uint32_t x, y, card[12][8], wrong = 0, lit = 0;
+    Nv2aVkStats st;
+
+    paint(SIGNED_AT, 8, 8, 32, tile8, 0xFF000000u);
+    rect(0, 0, 4, 4, 0x40C08020u);
+    rect(4, 0, 8, 4, 0x7F01FF10u);
+    rect(0, 4, 8, 8, 0x30507090u);
+    paint(SIGNED_AT + 256, 4, 4, 16, tile4, 0xFF000000u);   /* level 1 */
+    rect(0, 0, 4, 4, 0x60406020u);
+    mark();
+    clear(0);
+    signed_quads(0);
+    nv2a_vk_stats(&st);
+    CHECK(st.mid_frame == s_mark.mid_frame || s_touch);
+    flip();
+    for (y = 0; y < 12; y++)
+        for (x = 0; x < 8; x++)
+            card[y][x] = pixel(x, y);
+    nv2a_vk_textures_via_ram(1);                /* through guest memory */
+    clear(0);
+    signed_quads(0);
+    flip();
+    nv2a_vk_textures_via_ram(0);
+    for (y = 0; y < 12; y++)
+        for (x = 0; x < (y < 8 ? 8u : 4u); x++) {
+            wrong += pixel(x, y) != card[y][x];
+            lit += (card[y][x] & 0xFFFFFFu) != 0;
+        }
+    CHECK(wrong == 0 && lit > 0);
+    method(0x1E70, 0);
+    pass(4);
+}
+
+/* A new target over three older surfaces: two of its tiles, and one of its own
+ * size at an offset that is no tile, sticking out past its end. All of it on
+ * the card; what sticks out stays the older surface's. */
+#define OFFSET_AT 0xDF000u
+
+static void test_drawn_offset(void)
+{
+    const uint32_t tile16 = 0x0228u | 4u << 16 | 4u << 24, tile8 = 0x0228u | 3u << 16 | 3u << 24;
+    const uint32_t tile4 = 0x0228u | 2u << 16 | 2u << 24;
+    uint32_t n, want, wrong = 0;
+
+    for (n = 0; n < 400; n++)
+        memcpy(s_mem + OFFSET_AT + 4 * n, "\x5A\x5A\x5A\x5A", 4);
+    mark();
+    paint(OFFSET_AT + 4 * 80, 16, 16, 64, tile16, 0xFF100000u);  /* texels 80 to 335 */
+    paint(OFFSET_AT, 8, 8, 32, tile8, 0xFF200000u);             /* 0 to 63 */
+    paint(OFFSET_AT + 4 * 64, 4, 4, 16, tile4, 0xFF300000u);    /* 64 to 79 */
+    surface(OFFSET_AT, 16, 16, 64, tile16);                     /* 0 to 255 */
+    method(0x1E70, 0);
+    pass(4);
+    rect(0, 0, 2, 2, 0xFF400000u);                              /* texels 0 to 3 */
+    main_surface();
+    flip();
+    CHECK(waited_for(1));
+    for (n = 0; n < 400; n++) {
+        want = n < 4 ? 0xFF400000u : n < 64 ? 0xFF200000u : n < 80 ? 0xFF300000u
+             : n < 336 ? 0xFF100000u : 0x5A5A5A5Au;
+        wrong += word(OFFSET_AT + 4 * n) != want;
+    }
+    CHECK(wrong == 0);
+    method(0x1E70, 0);
+    pass(4);
 }
 
 /* What nothing on the card can do goes through memory, and is right. */
@@ -2623,7 +2890,7 @@ static Shape random_shape(void)
     s.pitch = s.swizzled || rnd() % 2 ? s.w * s.bytes : 128;
     if (!s.swizzled && s.pitch < 64)
         s.pitch = 64;
-    s.at = A_AT + (rnd() % 4) * 0x400u;
+    s.at = A_AT + (rnd() % 16) * 0x100u;        /* at offsets that are no tile, too */
     return s;
 }
 
@@ -2717,8 +2984,7 @@ static void test_drawn_random(void)
         memory = random_frames();
         nv2a_vk_textures_via_ram(0);
         CHECK(card == memory);
-        CHECK(st.card_copies > s_mark.card_copies + 50
-              && st.rearranged > s_mark.rearranged + 20);
+        CHECK(st.rearranged > s_mark.rearranged + 50);
     }
 }
 
@@ -2939,7 +3205,7 @@ static void test_depth_kinds(void)
         CHECK(pixel(3, 3) == 0);
         compared(i ? 1.28e30f : 4194308.0f, 1, 16, 0, 0);
         CHECK(pixel(3, 3) == 0xFFFFFFFFu && pixel(7, 7) == 0xFFFFFFFFu);
-        CHECK(copies() == 1);
+        CHECK(rearranged() == 1 || s_touch);     /* made once, by the pass */
         rect(0, 0, 1, 1, 0);
     }
     no_colours(C_AT, 16, 16, 64, 0x04040228u);   /* swizzled */
@@ -3216,6 +3482,12 @@ static void test_drawn(void)
     test_drawn_rectangle();
     test_drawn_parts();
     test_drawn_layouts();
+    test_drawn_tiles();
+    test_drawn_chain();
+    test_drawn_newer_stays();
+    test_drawn_sibling();
+    test_drawn_signed();
+    test_drawn_offset();
     test_drawn_fallback();
     test_drawn_kept();
     test_drawn_growing();
@@ -3390,8 +3662,24 @@ static void test_late_vertices(void)
     CHECK(pixel(8, 8) == 0xFFABCDEFu && pixel(2, 2) == 0xFF000000u);
 }
 
-/* The random frames again: the same memory in the end, without a wait. */
-static uint64_t random_blocks(Nv2aVkCopyback mode)
+/* What the title would read of the random frames' memory now (nv2a_vk_peek). */
+static uint64_t peeked(void)
+{
+    static uint8_t buf[0x10000];
+    uint64_t sum = 1469598103934665603ull;
+    unsigned i;
+
+    nv2a_vk_peek(0x80000000u | A_AT, sizeof buf, buf);
+    for (i = 0; i < sizeof buf; i++)
+        sum = (sum ^ buf[i]) * 1099511628211ull;
+    return sum;
+}
+
+#define BLOCK_OPS 100u
+
+/* The random frames again: the same memory in the end, without a wait; and the
+ * same to read after each operation, into `seen`. */
+static uint64_t random_blocks(Nv2aVkCopyback mode, uint64_t *seen)
 {
     uint64_t sum = 1469598103934665603ull;
     unsigned block, op, i;
@@ -3402,8 +3690,10 @@ static uint64_t random_blocks(Nv2aVkCopyback mode)
     memset(s_mem + A_AT, 0xA5, 0x10000);
     for (block = 0; block < 12; block++) {
         nv2a_vk_copyback(mode);
-        for (op = 0; op < 100; op++)
+        for (op = 0; op < BLOCK_OPS; op++) {
             random_operation(0);
+            seen[block * BLOCK_OPS + op] = peeked();
+        }
         nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
         main_surface();
         flip();
@@ -3415,6 +3705,7 @@ static uint64_t random_blocks(Nv2aVkCopyback mode)
 
 static void test_late(void)
 {
+    static uint64_t seen[2][12 * BLOCK_OPS];
     unsigned round;
 
     setup();
@@ -3427,10 +3718,10 @@ static void test_late(void)
         uint64_t always, never;
 
         s_seed = round;
-        always = random_blocks(NV2A_VK_COPYBACK_ALWAYS);
+        always = random_blocks(NV2A_VK_COPYBACK_ALWAYS, seen[0]);
         s_seed = round;
-        never = random_blocks(NV2A_VK_COPYBACK_NEVER);
-        CHECK(always == never);
+        never = random_blocks(NV2A_VK_COPYBACK_NEVER, seen[1]);
+        CHECK(always == never && memcmp(seen[0], seen[1], sizeof seen[0]) == 0);
     }
     method(0x1D98, (W - 1u) << 16);
     method(0x1D9C, (H - 1u) << 16);
@@ -5993,6 +6284,10 @@ int main(int argc, char **argv)
     RUN(test_shader_compile);
     nv2a_vk_stats(&st);
     CHECK(st.refused == 0 && (s_only || st.draws > 400));   /* all of it drawn here */
+    if (st.checked)                                         /* RECOMP_NV2A_VK_CHECK */
+        printf("checked %u passes, %u not as through guest memory\n", st.checked,
+               st.check_differ);
+    CHECK(st.check_differ == 0);
     if (!s_fail)
         puts("NV2A Vulkan draws: ok");
     return s_fail;
