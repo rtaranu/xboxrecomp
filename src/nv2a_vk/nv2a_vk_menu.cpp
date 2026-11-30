@@ -14,6 +14,7 @@
 
 extern "C" void xbox_InputSetOverlay(int on);
 extern "C" void xbox_InputKeysClear(void);
+extern "C" int nv2a_pb_exec_flip_pacing(void);
 
 namespace {
 
@@ -96,7 +97,13 @@ const Text kText[NV2A_VK_SETTINGS] = {
     { "One in every",
       "The gap between the frames saved: 10 frames one in every 30 is 9 seconds of a game "
       "at 30 fps. Each one after a gap starts with the state again.",
-      { "Frame", "2nd frame", "5th frame", "10th frame", "30th frame", "60th frame" } } };
+      { "Frame", "2nd frame", "5th frame", "10th frame", "30th frame", "60th frame" } },
+    { "Frame rate",
+      "Each frame is shown for this many screen refreshes, whatever the game asks the "
+      "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
+      "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
+      "slow.\nOnly with flip pacing (RECOMP_FLIP_PACING).",
+      { "As the game asks", "60 fps", "30 fps", "20 fps" } } };
 
 const char *label(int which, int value)
 {
@@ -298,6 +305,9 @@ void window(void)
             if (ImGui::BeginTabItem("Debug")) {
                 if (two("rows", left)) {
                     choice(NV2A_VK_SET_PANEL, true);
+                    ImGui::BeginDisabled(!nv2a_pb_exec_flip_pacing());
+                    choice(NV2A_VK_SET_FLIP_INTERVAL);
+                    ImGui::EndDisabled();
                     ImGui::EndTable();
                 }
                 capture_switch();
