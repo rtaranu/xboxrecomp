@@ -5031,13 +5031,42 @@ int nv2a_pb_exec_flip_pacing(void)
         const char *e = getenv("RECOMP_FLIP_PACING");
         int m = (!e || !*e || !strcmp(e, "0")) ? 0
                 : !strcmp(e, "edge") ? 2 : 1;
+        const char *x = getenv("RECOMP_FLIP_INTERVAL");
         s_flip_hold.edge = m == 2;
         mode = m;
         if (e)
             fprintf(stderr, "  [GPU] flip pacing %s (RECOMP_FLIP_PACING=%s)\n",
                     m == 0 ? "off" : m == 2 ? "edge" : "on", e);
+        /* Set only when given: the settings file may have set it already. */
+        if (x && *x) {
+            if (x[0] >= '0' && x[0] <= '3' && !x[1])
+                nv2a_pb_flip_interval_set((unsigned)(x[0] - '0'));
+            else
+                fprintf(stderr, "  [GPU] RECOMP_FLIP_INTERVAL=%s ignored: 0 to 3\n", x);
+        }
+        if (s_flip_hold.interval_forced && !m)
+            fprintf(stderr, "  [GPU] the forced flip interval is ignored without flip"
+                    " pacing\n");
     }
     return mode;
+}
+
+/* RECOMP_FLIP_INTERVAL, or the settings menu while the title runs: hold every
+ * flip for this many vblanks, whatever its swap asks for (0: as asked; above
+ * 3 is ignored). Any thread; only with flip pacing. Said when it changes. */
+void nv2a_pb_flip_interval_set(unsigned vblanks)
+{
+    static const char *const fps[] = { "as the title asks", "60 fps", "30 fps", "20 fps" };
+
+    if (vblanks > 3 || vblanks == s_flip_hold.interval_forced)
+        return;
+    s_flip_hold.interval_forced = vblanks;
+    fprintf(stderr, "  [GPU] flip interval: %s\n", fps[vblanks]);
+}
+
+unsigned nv2a_pb_flip_interval(void)
+{
+    return s_flip_hold.interval_forced;
 }
 
 /* The guest vblank count, and whether it is a running clock: vblanks are on
@@ -5096,10 +5125,11 @@ static void flip_hold_report(void)
         return;
     fprintf(stderr, "[GPU] flip hold: holds %u held_ms %.1f hold_timeouts %u"
             " clock_stops %u iv0 %u iv1 %u iv2 %u iv3 %u nonop %u"
-            " counters_owned %u\n", h->holds, h->held_ns / 1e6, h->timeouts,
-            h->clock_stops, h->iv[0], h->iv[1], h->iv[2], h->iv[3], h->nonop,
+            " forced %u (to %u) counters_owned %u\n", h->holds,
+            h->held_ns / 1e6, h->timeouts, h->clock_stops, h->iv[0], h->iv[1],
+            h->iv[2], h->iv[3], h->nonop, h->forced, h->interval_forced,
             xbox_Nv2aFrameCountersOwned());
-    h->holds = h->timeouts = h->clock_stops = h->nonop = 0;
+    h->holds = h->timeouts = h->clock_stops = h->nonop = h->forced = 0;
     h->iv[0] = h->iv[1] = h->iv[2] = h->iv[3] = 0;
     h->held_ns = 0;
 }

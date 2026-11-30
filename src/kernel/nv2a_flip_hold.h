@@ -28,6 +28,10 @@
  * and a late frame on a slow backend is not pushed to the next vblank.
  * The hold is opt-in: RECOMP_FLIP_PACING=1 turns it on, =edge with D3D's
  * rule for A/B runs; unset, flips complete at once as before.
+ * RECOMP_FLIP_INTERVAL forces the interval (interval_forced) over what the
+ * title's swaps ask for: 1 runs a title asking for TWO at up to 60 fps, 2
+ * one asking for ONE at up to 30. Its vblanks are otherwise as on the
+ * console, so a title whose game logic counts frames runs fast or slow.
  */
 #ifndef NV2A_FLIP_HOLD_H
 #define NV2A_FLIP_HOLD_H
@@ -45,6 +49,10 @@ extern "C" {
 
 typedef struct {
     int      edge;          /* RECOMP_FLIP_PACING=edge: D3D's rule */
+    /* RECOMP_FLIP_INTERVAL: every flip is held for this many vblanks, IMMEDIATE
+     * ones too, whatever its swap asks for (0: as asked). Written from any
+     * thread, read at each stall. */
+    volatile unsigned interval_forced;
     /* The latest swap NOP since the previous FLIP_STALL. */
     int      have_swap;
     unsigned swap_interval;
@@ -60,7 +68,7 @@ typedef struct {
     uint32_t stall_count;
     uint64_t held_since_ns;
     /* Statistics, for the [GPU] report; the caller resets them. */
-    uint32_t holds, timeouts, clock_stops, nonop, iv[4];
+    uint32_t holds, timeouts, clock_stops, nonop, iv[4], forced;
     uint64_t held_ns;
 } XboxFlipHold;
 

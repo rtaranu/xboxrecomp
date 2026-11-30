@@ -55,7 +55,16 @@ int xbox_FlipHoldStall(XboxFlipHold *h, uint32_t count, uint64_t now_ns,
     }
     h->have_swap = 0;
     h->swap_immediate = 0;
-    h->iv[interval < 3 ? interval : 3]++;
+    h->iv[interval < 3 ? interval : 3]++;   /* as asked */
+    {
+        unsigned forced = h->interval_forced;
+
+        if (forced && (interval != forced || immediate)) {
+            interval = forced;
+            immediate = 0;
+            h->forced++;
+        }
+    }
     h->last_interval = interval;
 
     if (!interval || !h->have_last || !clock_ok) {
