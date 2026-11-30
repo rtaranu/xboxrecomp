@@ -168,6 +168,42 @@ int main(void)
     check(xbox_FlipHoldPoll(&h, 0xFFFFFFFFu, t, 1), "still held at 0xFFFFFFFF");
     check(!xbox_FlipHoldPoll(&h, 0, t, 1), "released at 0");
 
+    printf("flip hold: forced interval\n");
+    fresh(&h, 0, 1000);
+    h.interval_forced = 1;
+    xbox_FlipHoldSwap(&h, swap(2, 0));
+    check(xbox_FlipHoldStall(&h, 1000, t, 1) && h.target == 1001,
+          "TWO forced to 1: held to 1001, not 1002");
+    check(h.iv[2] == 1 && h.forced == 1, "iv2 counts the ask, forced counts the change");
+    check(!xbox_FlipHoldPoll(&h, 1001, t, 1), "released at 1001");
+    {
+        uint32_t due;
+        check(xbox_FlipHoldDue(&h, &due) && due == 1002, "due uses the forced interval");
+    }
+    xbox_FlipHoldSwap(&h, swap(1, 0));
+    check(xbox_FlipHoldStall(&h, 1001, t, 1) && h.target == 1002 && h.forced == 1,
+          "ONE is what is forced: not counted");
+    xbox_FlipHoldPoll(&h, 1002, t, 1);
+    h.interval_forced = 2;
+    xbox_FlipHoldSwap(&h, swap(1, 0));
+    check(xbox_FlipHoldStall(&h, 1002, t, 1) && h.target == 1004 && h.forced == 2,
+          "ONE forced to 2: held to 1004");
+    xbox_FlipHoldPoll(&h, 1004, t, 1);
+    h.interval_forced = 3;
+    xbox_FlipHoldSwap(&h, swap(3, 0));
+    check(xbox_FlipHoldStall(&h, 1004, t, 1) && h.target == 1007 && h.forced == 2,
+          "THREE forced to 3: unchanged");
+    xbox_FlipHoldPoll(&h, 1007, t, 1);
+    h.interval_forced = 2;
+    xbox_FlipHoldSwap(&h, swap(0, 1));
+    check(xbox_FlipHoldStall(&h, 1007, t, 1) && h.target == 1009 && h.forced == 3,
+          "IMMEDIATE forced to 2: held to 1009");
+    xbox_FlipHoldPoll(&h, 1009, t, 1);
+    h.interval_forced = 0;
+    xbox_FlipHoldSwap(&h, swap(2, 0));
+    check(xbox_FlipHoldStall(&h, 1009, t, 1) && h.target == 1011,
+          "0: as asked again");
+
     printf("frame counter ownership\n");
     {
         XboxFrameCounterWatch w;

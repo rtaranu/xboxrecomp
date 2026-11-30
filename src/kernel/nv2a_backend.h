@@ -162,4 +162,10 @@ void nv2a_pb_set_wake_event(uint32_t guest_va);
  * thread: a hang watcher's sign that frames still come. */
 uint32_t nv2a_pb_flip_count(void);
 
+/* With flip pacing, hold every flip for `vblanks` (1 to 3: 60, 30 or 20 fps)
+ * instead of what its swap asks for; 0: as asked, above 3 is ignored.
+ * RECOMP_FLIP_INTERVAL sets it at the start; any thread. */
+void nv2a_pb_flip_interval_set(unsigned vblanks);
+unsigned nv2a_pb_flip_interval(void);
+
 #endif /* NV2A_BACKEND_H */
