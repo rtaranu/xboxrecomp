@@ -595,6 +595,22 @@ int main(int argc, char **argv)
         printf("vulkan: a pass: %.1f waits, %.1f surfaces back, %.1f touches\n",
                (double)st.flushes / repeat, (double)st.readbacks / repeat,
                (double)st.touches / repeat);
+        printf("vulkan: a pass: %.1f copied on the card, %.1f placed, %.1f resolved,"
+               " %.1f spread, %.1f surfaces up, %.1f textures up; gpu %.2f ms\n",
+               (double)st.card_copies / repeat, (double)st.rearranged / repeat,
+               (double)st.resolved / repeat, (double)st.spread / repeat,
+               (double)st.surface_uploads / repeat, (double)st.texture_uploads / repeat,
+               st.gpu_ms / repeat);
+        for (i = 0; i < NV2A_VK_BACK_CAUSES; i++)       /* why, in all passes */
+            if (st.back_by[i])
+                printf("vulkan: back, %s: %u\n", nv2a_vk_back_name((unsigned)i), st.back_by[i]);
+        for (i = 0; i < NV2A_VK_REFUSALS; i++)
+            if (st.refused_by[i])
+                printf("vulkan: refused, %s: %u\n", nv2a_vk_refusal_name((unsigned)i),
+                       st.refused_by[i]);
+        if (st.checked)                 /* RECOMP_NV2A_VK_CHECK */
+            printf("vulkan: checked %u passes, %u not as through guest memory\n", st.checked,
+                   st.check_differ);
         nv2a_vk_store();                /* for shown_row() */
     }
 #endif
