@@ -4702,47 +4702,52 @@ static void test_many(void)
     flip();
 }
 
+/* `nv2a-vk-draw-test <part of a name>`: only the tests whose names have it in. */
+static const char *s_only;
+
+#define RUN(test) do { if (!s_only || strstr(#test, s_only)) test(); } while (0)
+
 /* All that draws, with the title's CPU looking at each result. */
 static void test_all(void)
 {
     setup();
-    test_clear();
-    test_coverage();
-    test_depth();
-    test_float_depth();
-    test_stencil();
-    test_cull();
-    test_blend();
-    test_logic();
-    test_alpha();
-    test_reports();
-    test_perf();
-    test_formats();
-    test_dither();
-    test_texture();
-    test_cpu_writes();
-    test_drawn();
-    test_anisotropy();
-    test_lines_and_points();
-    test_sizes();
-    test_fill_modes();
-    test_border();
-    test_combiners();
-    test_color_sum();
-    test_two_sided();
-    test_stages();
-    test_depth_textures();
-    test_depth_kinds();
-    test_blits();
-    test_title_over_depth();
-    test_w_buffer();
-    test_vertex_formats();
-    test_vertex_sources();
-    test_vertex_paths();
-    test_program_corners();
-    test_programs();
-    test_scale();
-    test_many();
+    RUN(test_clear);
+    RUN(test_coverage);
+    RUN(test_depth);
+    RUN(test_float_depth);
+    RUN(test_stencil);
+    RUN(test_cull);
+    RUN(test_blend);
+    RUN(test_logic);
+    RUN(test_alpha);
+    RUN(test_reports);
+    RUN(test_perf);
+    RUN(test_formats);
+    RUN(test_dither);
+    RUN(test_texture);
+    RUN(test_cpu_writes);
+    RUN(test_drawn);
+    RUN(test_anisotropy);
+    RUN(test_lines_and_points);
+    RUN(test_sizes);
+    RUN(test_fill_modes);
+    RUN(test_border);
+    RUN(test_combiners);
+    RUN(test_color_sum);
+    RUN(test_two_sided);
+    RUN(test_stages);
+    RUN(test_depth_textures);
+    RUN(test_depth_kinds);
+    RUN(test_blits);
+    RUN(test_title_over_depth);
+    RUN(test_w_buffer);
+    RUN(test_vertex_formats);
+    RUN(test_vertex_sources);
+    RUN(test_vertex_paths);
+    RUN(test_program_corners);
+    RUN(test_programs);
+    RUN(test_scale);
+    RUN(test_many);
 }
 
 /* ---- the window's swap chain (nv2a_vk_present.h): `present` -------------- */
@@ -5953,8 +5958,9 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "present") == 0)
         return present_main();
 #endif
-    (void)argc; (void)argv;
-    test_cache_file();
+    if (argc > 1)
+        s_only = argv[1];
+    RUN(test_cache_file);
 #if defined(_WIN32)
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
 #endif
@@ -5968,25 +5974,25 @@ int main(int argc, char **argv)
     }
     nv2a_vk_copyback(NV2A_VK_COPYBACK_NEVER);       /* the default */
     setup();
-    test_blits();
-    test_title_over_depth();
+    RUN(test_blits);
+    RUN(test_title_over_depth);
     nv2a_vk_copyback(NV2A_VK_COPYBACK_ALWAYS);
     test_all();
-    test_late();
+    RUN(test_late);
     nv2a_vk_scale(2);
     flip();
-    test_late();
+    RUN(test_late);
     nv2a_vk_scale(1);
     flip();
-    test_touch();
+    RUN(test_touch);
 #if defined(_WIN32)
     s_touch = 1;
     nv2a_vk_copyback(NV2A_VK_COPYBACK_TOUCH);
     test_all();
 #endif
-    test_shader_compile();
+    RUN(test_shader_compile);
     nv2a_vk_stats(&st);
-    CHECK(st.refused == 0 && st.draws > 400);    /* all of it drawn here */
+    CHECK(st.refused == 0 && (s_only || st.draws > 400));   /* all of it drawn here */
     if (!s_fail)
         puts("NV2A Vulkan draws: ok");
     return s_fail;
