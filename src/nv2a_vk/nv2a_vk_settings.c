@@ -10,6 +10,7 @@
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
+#include "nv2a_backend.h"
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_panel.h"
 #endif
@@ -53,6 +54,8 @@ static int  filter_is(void)      { return !nv2a_vk_present_filter_is(); }
 static void filter_set(int v)    { nv2a_vk_present_filter(!v); }
 static int  aniso_is(void)       { return log2_of(nv2a_vk_anisotropy_is()); }
 static void aniso_set(int v)     { nv2a_vk_anisotropy(1 << v); }
+static int  interval_is(void)    { return (int)nv2a_pb_flip_interval(); }
+static void interval_set(int v)  { nv2a_pb_flip_interval_set((unsigned)v); }
 
 #if defined(_WIN32) && defined(XBOXRECOMP_IMGUI)
 static int  panel_is(void)       { return nv2a_vk_panel_mode(); }
@@ -97,6 +100,7 @@ static const char *const kOff[]   = { "off", "on", NULL };
 static const char *const kFilter[] = { "point", "linear", NULL };
 static const char *const kVsync[] = { "mailbox", "fifo", "adaptive", "immediate", NULL };
 static const char *const kPanel[] = { "off", "line", "graph", "full", NULL };
+static const char *const kInterval[] = { "0", "1", "2", "3", NULL };
 
 static const struct {
     const char *name, *env[2];
@@ -119,7 +123,8 @@ static const struct {
     { "capture_frames", { "RECOMP_FRAME_CAPTURE_FRAMES" }, kCaptureFrames, capture_frames_is,
       capture_frames_set },
     { "capture_every", { "RECOMP_FRAME_CAPTURE_EVERY" }, kCaptureEvery, capture_every_is,
-      capture_every_set } };
+      capture_every_set },
+    { "flip_interval", { "RECOMP_FLIP_INTERVAL" }, kInterval, interval_is, interval_set } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];
