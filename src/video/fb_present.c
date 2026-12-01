@@ -576,6 +576,8 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         wc.lpfnWndProc   = fb_wndproc;
         wc.hInstance     = GetModuleHandleA(NULL);
         wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
+        /* The exe's icon resource 1, if the game links one; else the default. */
+        wc.hIcon         = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
         wc.lpszClassName = "XboxRecompFramebuffer";
         RegisterClassA(&wc);
     }
