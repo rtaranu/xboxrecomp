@@ -33,6 +33,7 @@ static struct { uint32_t subch, method, param, get; } s_seen[64];
 static int s_n;
 static uint32_t s_title_moves_get_at;       /* a method that makes the title write GET */
 static uint32_t s_title_get;
+static int s_flips_hold, s_held;            /* the executor's flip hold */
 
 /* The flip hold's vblank sample: once for each walk, before its first method. */
 static int s_walk_begins, s_before_begin;
@@ -51,7 +52,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     s_n++;
     if (method == s_title_moves_get_at)
         s_get_reg = s_title_get;
+    if (method == 0x0130 && s_flips_hold)       /* FLIP_STALL */
+        s_held = 1;
 }
+int nv2a_pb_exec_flip_held(void) { return s_held; }
 /* The executor's constant short path: declined, so every word reaches the
  * recorder above. */
 int nv2a_pb_exec_constant_word(uint32_t method, uint32_t param)
@@ -79,6 +83,8 @@ void guest_guard_poll(void) {}
 
 void nv2a_pb_resync(uint32_t get_phys);
 void nv2a_pb_scan(uint32_t put_phys);
+int nv2a_pb_walk_behind(uint32_t put_phys, uint32_t *get);
+int nv2a_pb_scan_in_call(void);
 
 static int s_fail;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
@@ -276,6 +282,78 @@ int main(void)
         nv2a_pb_scan(0xE0C);                               /* in step again */
         CHECK(s_n == n0 + 1);
         expect(n0, 0x0710, 61);
+    }
+
+    /* A flip the executor holds for its vblank stops the walk there, as the
+     * console's pusher stops: GET stays after the flip, and the walk goes on
+     * from it at the next call, one flip at a time. */
+    {
+        int n0 = s_n;
+        uint32_t g = 0;
+
+        title_sets_get(0x2000);
+        put(0x2000, hdr(1, 0, 0x0300)); put(0x2004, 1);
+        put(0x2008, hdr(1, 0, 0x0130)); put(0x200C, 0);
+        put(0x2010, hdr(1, 0, 0x0304)); put(0x2014, 2);
+        put(0x2018, hdr(1, 0, 0x0130)); put(0x201C, 0);
+        put(0x2020, hdr(1, 0, 0x0308)); put(0x2024, 3);
+        s_flips_hold = 1;
+        nv2a_pb_scan(0x2028);
+        CHECK(s_n == n0 + 2);
+        expect(n0, 0x0300, 1);
+        expect(n0 + 1, 0x0130, 0);
+        CHECK(s_get_reg == 0x2010);
+        CHECK(nv2a_pb_walk_behind(0x2028, &g) && g == 0x2010);
+
+        s_held = 0;                                        /* released */
+        nv2a_pb_scan(0x2028);
+        CHECK(s_n == n0 + 4);
+        expect(n0 + 2, 0x0304, 2);
+        expect(n0 + 3, 0x0130, 0);
+        CHECK(s_get_reg == 0x2020);
+        CHECK(nv2a_pb_walk_behind(0x2028, &g) && g == 0x2020);
+
+        s_held = 0;
+        nv2a_pb_scan(0x2028);
+        CHECK(s_n == n0 + 5);
+        expect(n0 + 4, 0x0308, 3);
+        CHECK(s_get_reg == 0x2028);
+        CHECK(!nv2a_pb_walk_behind(0x2028, &g));
+
+        /* A flip that is not held stops nothing. */
+        s_flips_hold = 0;
+        put(0x2028, hdr(1, 0, 0x0130)); put(0x202C, 0);
+        put(0x2030, hdr(1, 0, 0x030C)); put(0x2034, 4);
+        nv2a_pb_scan(0x2038);
+        CHECK(s_n == n0 + 7);
+        CHECK(!nv2a_pb_walk_behind(0x2038, &g));
+    }
+
+    /* Inside a CALL too: the return address is kept across the stop, so the
+     * executor may hold a flip there. */
+    {
+        int n0 = s_n;
+        uint32_t g = 0;
+
+        title_sets_get(0x2100);
+        put(0x2100, 0x2140u | 2u);                         /* CALL 0x2140 */
+        put(0x2104, hdr(1, 0, 0x0314)); put(0x2108, 6);    /* after the call */
+        put(0x2140, hdr(1, 0, 0x0130)); put(0x2144, 0);
+        put(0x2148, hdr(1, 0, 0x0310)); put(0x214C, 5);
+        put(0x2150, 0x00020000u);                          /* RETURN */
+        s_flips_hold = 1;
+        nv2a_pb_scan(0x210C);
+        CHECK(s_n == n0 + 1);
+        CHECK(!nv2a_pb_scan_in_call());
+        CHECK(nv2a_pb_walk_behind(0x210C, &g) && g == 0x2148);
+
+        s_held = 0;
+        s_flips_hold = 0;
+        nv2a_pb_scan(0x210C);
+        CHECK(s_n == n0 + 3);
+        expect(n0 + 1, 0x0310, 5);
+        expect(n0 + 2, 0x0314, 6);
+        CHECK(s_get_reg == 0x210C);
     }
 
     if (!s_fail)

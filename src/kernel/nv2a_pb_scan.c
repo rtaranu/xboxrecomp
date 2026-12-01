@@ -62,6 +62,24 @@ static void exec_word(uint32_t subch, uint32_t method, uint32_t param)
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
 
+/* The DMA walk stops after a FLIP_STALL whose flip is held for its vblank and
+ * goes on from there once it is released, as the console's pusher does: what
+ * follows the flip waits too. RECOMP_FLIP_STOP=0: the walk finishes what was
+ * submitted, and of two flips in it only the last is waited for. */
+extern int nv2a_pb_exec_flip_held(void);
+int nv2a_pb_dma_walk(void);
+static int s_stopped;                   /* this walk ended at a held flip */
+static int flip_stop(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FLIP_STOP");
+        on = nv2a_pb_dma_walk() && !(e && e[0] == '0');
+    }
+    return on;
+}
+
 /* Clears the NV2A request bits (xbox_memory_layout.c); called every 256
  * words while executing, so kickoffs are answered mid-walk. */
 extern void xbox_Nv2aAckBusyBits(void);
@@ -355,6 +373,11 @@ static void pb_consume(const uint8_t *mem, uint32_t put, uint32_t *words)
         s_pend_i++;
         s_pend_left--;
         (*words)++;
+        if (s_exec_enabled && m == 0x0130u /* FLIP_STALL */ && flip_stop()
+                && nv2a_pb_exec_flip_held()) {
+            s_stopped = 1;
+            break;
+        }
     }
 }
 
@@ -377,9 +400,10 @@ void nv2a_pb_scan(uint32_t put_phys)
         get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
     }
 
+    s_stopped = 0;
     pb_consume(mem, put, &words);             /* the method PUT stalled inside */
 
-    while (s_get != put) {
+    while (s_get != put && !s_stopped) {
         uint32_t at, target;
         uint32_t w;
 
@@ -496,6 +520,16 @@ void nv2a_pb_scan(uint32_t put_phys)
     s_tot_segments++;
 }
 
+/* After nv2a_pb_scan(put): 1 if the walk stopped short of PUT at a held flip,
+ * with where it stopped, which is what DMA_GET holds. */
+int nv2a_pb_walk_behind(uint32_t put_phys, uint32_t *get)
+{
+    if (!s_stopped || s_get == (put_phys & PB_PHYS_MASK))
+        return 0;
+    *get = s_get;
+    return 1;
+}
+
 /* RECOMP_PB_WALK=dma selects the DMA-engine walk above. The default is the
  * segment scan below, which is what the executor did before the walk existed.
  *
@@ -530,10 +564,11 @@ int nv2a_pb_dma_walk(void)
  * wrap is handled by the caller, which scans the two pieces separately.
  * Addresses are physical, like PUT's, and reach guest memory through the
  * contiguous window. */
-/* Whether the walk is inside a pushbuffer CALL, for the executor: a flip
- * hold is only armed at the top level (nv2a_pb_exec.c). */
+/* Whether the walk is inside a pushbuffer CALL it could not come back to, for
+ * the executor: no flip hold is armed there (nv2a_pb_exec.c). The DMA walk
+ * that stops at a flip keeps its return address and can. */
 static int s_in_call;
-int nv2a_pb_scan_in_call(void) { return s_in_call; }
+int nv2a_pb_scan_in_call(void) { return s_in_call && !flip_stop(); }
 
 static uint32_t pb_walk_segment(uint32_t va, uint32_t end_va, int in_call,
                                 uint32_t *jumps, uint32_t *unknown)

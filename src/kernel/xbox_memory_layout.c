@@ -1732,7 +1732,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * its segment and sets GET to PUT, and the next segment waits. A
          * D3D present kicks off right after its stall, so the stall ends
          * its segment and the two are the same; a segment carrying two
-         * flips paces only the last. */
+         * flips paces only the last. The DMA walk instead stops at the
+         * held flip and goes on from it (RECOMP_FLIP_STOP, nv2a_pb_scan.c). */
         extern int nv2a_pb_exec_flip_poll(void);
         int flip_held = nv2a_pb_exec_flip_poll();
         nv2a_perf_phase(flip_held ? NV2A_PERF_HOLD : NV2A_PERF_TITLE);
@@ -1783,10 +1784,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static DWORD  last_put_ms;
             static uint32_t last_put;
             static uint32_t get_written = 0xFFFFFFFFu;  /* GET as we last left it */
+            /* The DMA walk stopped at a held flip, short of PUT, at walk_get:
+             * it goes on once the flip is released, whether PUT moves or not. */
+            static int walk_behind;
+            uint32_t walk_get = 0;
             DWORD now_ms = GetTickCount();
             uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
             if (!flip_held
-                    && (put != last_put || (now_ms - last_put_ms) > 2000)) {
+                    && (put != last_put || walk_behind
+                        || (now_ms - last_put_ms) > 2000)) {
                 nv2a_perf_phase(NV2A_PERF_WORK);
                 /* Survey the segment the title just submitted, once. */
                 {
@@ -1811,6 +1817,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     extern void nv2a_pb_resync(uint32_t);
                     extern int  nv2a_pb_dma_walk(void);
                     extern void nv2a_pb_scan_segment(uint32_t, uint32_t);
+                    extern int  nv2a_pb_walk_behind(uint32_t, uint32_t *);
 
                     if (nv2a_pb_dma_walk()) {
                         uint32_t get_now = *(volatile uint32_t *)
@@ -1823,8 +1830,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                          * before it. */
                         if (get_written == 0xFFFFFFFFu || get_now != get_written)
                             nv2a_pb_resync(get_now);
-                        if (put != last_put)
+                        if (put != last_put || walk_behind)
                             nv2a_pb_scan(put);
+                        walk_behind = nv2a_pb_walk_behind(put, &walk_get);
                     } else {
                         /* The segment scan, the default: the bytes between
                          * the previous PUT and this one. The pushbuffer is a
@@ -1865,16 +1873,18 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                         nv2a_pb_scan_report();
                     }
                 }
-                /* Consumed, now that it has actually been executed. */
-                {
+                /* Consumed, now that it has actually been executed; up to the
+                 * held flip only, where the walk left GET, if it stopped. */
+                if (walk_behind) {
+                    get_written = walk_get;
+                } else {
                     volatile uint32_t *get =
                         (volatile uint32_t *)((char *)regs
                                               + NV2A_USER_DMA_GET);
+                    extern void nv2a_pb_exec_idle(void);
+
                     *get = put;
                     get_written = put;
-                }
-                {
-                    extern void nv2a_pb_exec_idle(void);
                     nv2a_pb_exec_idle();
                 }
                 nv2a_perf_phase(NV2A_PERF_TITLE);
