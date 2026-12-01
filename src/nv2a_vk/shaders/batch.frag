@@ -6,6 +6,11 @@
 // layouts are envytools' (rnndb nv10_3d.xml, nv20_3d.xml, nv_3ddefs.xml, MIT);
 // what the NV2A adds to the extensions (the final combiner's own constants,
 // blue to alpha) is xboxdevwiki's NV2A/Pixel_Combiner page.
+//
+// `precise` where a product is added to: a state's own pipeline has some of the
+// operands as constants, and a compiler free to join the two operations into one
+// rounds it another way there than in the pipeline for any state. Both must
+// give the same pixels, whichever is ready.
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_demote_to_helper_invocation : require
@@ -384,7 +389,8 @@ vec3 scaled(uint w, vec3 v)
 {
     const float scales[4] = float[](1.0, 2.0, 4.0, 0.5);
     float bias = (w & 0x8000u) != 0u ? -0.5 : 0.0;
-    return clamp((v + bias) * scales[(w >> 16) & 3u], -1.0, 1.0);
+    precise vec3 r = (v + bias) * scales[(w >> 16) & 3u];
+    return clamp(r, -1.0, 1.0);
 }
 
 void general(uint i)
@@ -398,13 +404,12 @@ void general(uint i)
     float ca = in_alpha(ia >> 8), da = in_alpha(ia);
     // SET_COMBINER_CONTROL bit 8: the sign of "or" is spare0 alpha's top bit,
     // else its lowest.
-    bool second = (control & 0x100u) != 0u
-                ? r12.a >= 0.5
-                : (uint(clamp(r12.a, 0.0, 1.0) * 255.0 + 0.5) & 1u) != 0u;
-    vec3 ab = a * b, cd = c * d;
-    vec3 sum = (oc & 0x4000u) != 0u ? (second ? cd : ab) : ab + cd;
-    float aab = aa * ba, acd = ca * da;
-    float asum = (oa & 0x4000u) != 0u ? (second ? acd : aab) : aab + acd;
+    precise float low = clamp(r12.a, 0.0, 1.0) * 255.0 + 0.5;
+    bool second = (control & 0x100u) != 0u ? r12.a >= 0.5 : (uint(low) & 1u) != 0u;
+    precise vec3 ab = a * b, cd = c * d;
+    precise vec3 sum = (oc & 0x4000u) != 0u ? (second ? cd : ab) : ab + cd;
+    precise float aab = aa * ba, acd = ca * da;
+    precise float asum = (oa & 0x4000u) != 0u ? (second ? acd : aab) : aab + acd;
 
     if ((oc & 0x2000u) != 0u) ab = vec3(dot(a, b));
     if ((oc & 0x1000u) != 0u) cd = vec3(dot(c, d));
@@ -495,11 +500,13 @@ vec4 combiners()
     if ((f1 & 0x40u) != 0u) second = 1.0 - min(second, 1.0);
     vec3 total = spare + second;
     if ((f1 & 0x80u) != 0u) total = min(total, 1.0);
-    r15 = vec4(in_rgb(f1 >> 24) * in_rgb(f1 >> 16), 0.0);
+    precise vec3 ef = in_rgb(f1 >> 24) * in_rgb(f1 >> 16);
+    r15 = vec4(ef, 0.0);
     r14 = vec4(total, 0.0);
     vec3 a = in_rgb(f0 >> 24), b = in_rgb(f0 >> 16);
     vec3 c = in_rgb(f0 >> 8), d = in_rgb(f0);
-    return clamp(vec4(a * b + (1.0 - a) * c + d, in_alpha(f1 >> 8)), 0.0, 1.0);
+    precise vec3 last = a * b + (1.0 - a) * c + d;
+    return clamp(vec4(last, in_alpha(f1 >> 8)), 0.0, 1.0);
 }
 
 #if defined(CUTOUT) || defined(EACH)
@@ -526,7 +533,8 @@ int covered(float a)
 bool alpha_passes(float a)
 {
     uint func = state_alpha_func(), ref = draws[push.index].alpha_ref;
-    uint v = uint(a * 255.0 + 0.5);
+    precise float steps = a * 255.0 + 0.5;
+    uint v = uint(steps);
 
     switch (func) {
     case 0x200u: return false;
@@ -550,7 +558,8 @@ vec3 dither(vec3 c)
     uint n = (q & 1u) << 3 | (p.y & 1u) << 2 | (q & 2u) | ((p.y >> 1) & 1u);
     vec3 most = vec3(31.0, (state_flags() & 32u) != 0u ? 63.0 : 31.0, 31.0);
 
-    return floor(c * most + (float(n) + 0.5) / 16.0) / most;
+    precise vec3 steps = c * most + (float(n) + 0.5) / 16.0;
+    return floor(steps) / most;
 }
 
 void main()
@@ -579,9 +588,11 @@ void main()
     pick_colours();
     if ((state_flags() & 1u) != 0u)
         color = combiners();
-    else            // never set up: stage 0 times the diffuse colour
-        color = clamp(colours[0] * ((state_stage_program() & 0x1Fu) != 0u
-                            ? t[0] : vec4(1.0)), 0.0, 1.0);
+    else {          // never set up: stage 0 times the diffuse colour
+        precise vec4 plain = colours[0] * ((state_stage_program() & 0x1Fu) != 0u
+                                           ? t[0] : vec4(1.0));
+        color = clamp(plain, 0.0, 1.0);
+    }
 #ifdef CUTOUT
     int n = covered(color.a);
     if (n == 0)
