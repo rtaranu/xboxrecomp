@@ -4,6 +4,7 @@
  *
  *   nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]
  *               [--bmp out.bmp] [--raw out.bin] [--expect in.bin]
+ *               [--every prefix]
  *
  * --mode says how far the executor goes, and so where its time goes:
  *   walk       every command, no vertices (a batch back end takes each batch)
@@ -16,7 +17,8 @@
  *
  * --bmp and --raw write the frame shown by the last flip, read in the colour
  * format it was drawn in (16-bit ones too); --expect compares it with a --raw
- * file and fails if a pixel differs.
+ * file and fails if a pixel differs. --every writes each flip's frame as
+ * <prefix>-<n>.bmp (draw mode; vulkan needs RECOMP_NV2A_VK_COPYBACK=always).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -158,7 +160,8 @@ uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
 int nv2a_pb_dma_walk(void) { return 1; }
 void xbox_FramebufferWindowStart(void) {}
 void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
-void xbox_Nv2aFrameCounterFlip(void) { s_flips++; }
+static void dump_flip(void);
+void xbox_Nv2aFrameCounterFlip(void) { dump_flip(); s_flips++; }
 int nv2a_pb_scan_in_call(void) { return 0; }
 uint32_t xbox_VblankCount(void) { return 0; }
 int xbox_DisplayIsWide(void) { return 0; }
@@ -533,6 +536,29 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
     return fclose(f) == 0;
 }
 
+/* --every <prefix>: each flip's shown frame as <prefix>-<n>.bmp. Draw mode
+ * only, where guest memory holds the frame when the flip comes. */
+static const char *s_every;
+
+static void dump_flip(void)
+{
+    char name[1024];
+    uint32_t w, h, format, bytes;
+
+    if (!s_every || !s_shown_va)
+        return;
+    format = shown_format(&w, &h);
+    bytes = format_bytes(format);
+    if (!h)
+        h = shown_clip(0x0204);
+    if (!w)
+        w = shown_clip(0x0200);
+    if (!w || w > s_shown_pitch / bytes)
+        w = s_shown_pitch / bytes;
+    snprintf(name, sizeof name, "%s-%u.bmp", s_every, s_flips);
+    write_bmp(name, w, h, format);
+}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
@@ -544,6 +570,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) mode = argv[++i];
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--bmp") && i + 1 < argc) bmp = argv[++i];
+        else if (!strcmp(argv[i], "--every") && i + 1 < argc) s_every = argv[++i];
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
         else if (!path) path = argv[i];
@@ -553,7 +580,7 @@ int main(int argc, char **argv)
                             && strcmp(mode, "vulkan") && strcmp(mode, "walk"))) {
         fprintf(stderr, "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk]"
                         " [--repeat N]\n                   [--bmp out.bmp] [--raw out.bin]"
-                        " [--expect in.bin]\n");
+                        " [--expect in.bin] [--every prefix]\n");
         return 2;
     }
     if (!memory_init() || !load(path)) {
