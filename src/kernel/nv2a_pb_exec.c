@@ -298,6 +298,7 @@ typedef struct {
 #define NV_VERTEX_ATTRS 16
 #define NV_MAX_INDICES  65536
 #define NV_MAX_INLINE   65536           /* dwords of INLINE_ARRAY per batch */
+#define NV_FRAME_SURFACES 8             /* colour surfaces remembered per frame */
 
 /* Texture stage 0, decoded from what the title programmed.
  *
@@ -355,6 +356,14 @@ static struct {
     uint32_t drawn_pitch, drawn_x, drawn_y, drawn_w, drawn_h, drawn_bpp;
     uint32_t drawn_format;              /* its SET_SURFACE_FORMAT colour field */
     int drawn_stale;      /* set at a flip: the next draw starts a new frame */
+    /* The colour surfaces drawn into since the last flip, each at its largest
+     * clip: a swap that names its frame buffer picks its own among them. */
+    struct {
+        uint32_t offset, pitch, x, y, w, h, bpp, format;
+    } frame_surf[NV_FRAME_SURFACES];
+    uint32_t frame_surfs;
+    uint32_t swap_fb;     /* the frame buffer D3D's swap method named */
+    int swap_named;       /* ...since the last flip */
     uint64_t pixels;
     uint32_t pixel_max;   /* brightest value any pixel write carried */
     uint32_t clip_x, clip_w, clip_y, clip_h;       /* real (anti-aliased) pixels */
@@ -680,6 +689,27 @@ static uint32_t surface_bpp(void);
 
 static void note_drawn(void)
 {
+    uint32_t i;
+
+    if (s_gpu.drawn_stale)
+        s_gpu.frame_surfs = 0;
+    for (i = 0; i < s_gpu.frame_surfs; i++)
+        if (s_gpu.frame_surf[i].offset == s_gpu.color_offset)
+            break;
+    if (i < NV_FRAME_SURFACES
+        && (i == s_gpu.frame_surfs
+            || s_gpu.clip_w * s_gpu.clip_h
+               > s_gpu.frame_surf[i].w * s_gpu.frame_surf[i].h)) {
+        s_gpu.frame_surf[i].offset = s_gpu.color_offset;
+        s_gpu.frame_surf[i].pitch = s_gpu.pitch;
+        s_gpu.frame_surf[i].bpp = surface_bpp();
+        s_gpu.frame_surf[i].format = s_gpu.format & 0xF;
+        s_gpu.frame_surf[i].x = s_gpu.clip_x; s_gpu.frame_surf[i].y = s_gpu.clip_y;
+        s_gpu.frame_surf[i].w = s_gpu.clip_w; s_gpu.frame_surf[i].h = s_gpu.clip_h;
+        if (i == s_gpu.frame_surfs)
+            s_gpu.frame_surfs++;
+    }
+
     if (!s_gpu.drawn_stale && s_gpu.drawn_offset
         && s_gpu.clip_w * s_gpu.clip_h < s_gpu.drawn_w * s_gpu.drawn_h)
         return;
@@ -690,6 +720,32 @@ static void note_drawn(void)
     s_gpu.drawn_format = s_gpu.format & 0xF;
     s_gpu.drawn_x = s_gpu.clip_x; s_gpu.drawn_y = s_gpu.clip_y;
     s_gpu.drawn_w = s_gpu.clip_w; s_gpu.drawn_h = s_gpu.clip_h;
+}
+
+/* At a flip: the surface to present. D3D's swap method carries the address
+ * of the frame buffer it flips to; when this frame drew into that one, it is
+ * the picture, whatever larger target was also drawn. Otherwise (no swap
+ * method, or its buffer not drawn into) the largest surface drawn stands. */
+static void flip_pick_drawn(void)
+{
+    uint32_t i;
+
+    if (!s_gpu.swap_named)
+        return;
+    s_gpu.swap_named = 0;
+    if (s_gpu.drawn_stale)                      /* nothing drawn this frame */
+        return;
+    for (i = 0; i < s_gpu.frame_surfs; i++) {
+        if ((s_gpu.frame_surf[i].offset & 0x07FFFFF0u) != s_gpu.swap_fb)
+            continue;
+        s_gpu.drawn_offset = s_gpu.frame_surf[i].offset;
+        s_gpu.drawn_pitch = s_gpu.frame_surf[i].pitch;
+        s_gpu.drawn_bpp = s_gpu.frame_surf[i].bpp;
+        s_gpu.drawn_format = s_gpu.frame_surf[i].format;
+        s_gpu.drawn_x = s_gpu.frame_surf[i].x; s_gpu.drawn_y = s_gpu.frame_surf[i].y;
+        s_gpu.drawn_w = s_gpu.frame_surf[i].w; s_gpu.drawn_h = s_gpu.frame_surf[i].h;
+        return;
+    }
 }
 
 static uint32_t surface_bpp(void)
@@ -5735,6 +5791,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * XDK 3925 needs it: its flips are queued by that handler. */
         if (param && xbox_Nv2aPgraphRaise((subch << 16) | method, param))
             xbox_Nv2aPgraphWaitAck(100);
+        if ((param & 0x1Fu) == 1u) {
+            /* The swap: its payload is the frame buffer's address over the
+             * interval's four bits (nv2a_flip_hold.c). */
+            s_gpu.swap_fb = (param >> 5) & 0x07FFFFF0u;
+            s_gpu.swap_named = 1;
+        }
         if ((param & 0x1Fu) == 5u && s_wake_va)
             xbox_SetTitleEvent(s_wake_va);
         if (!nv2a_pb_exec_flip_pacing()) {
@@ -5780,6 +5842,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint32_t stall_vbl;
         (void)flip_clock(stall_ns, &clock_ok);
         stall_vbl = s_walk_vbl;
+        flip_pick_drawn();
         if (s_ftrace == 2)
             fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                     s_gpu.drawn_offset, s_gpu.color_offset, 10);
