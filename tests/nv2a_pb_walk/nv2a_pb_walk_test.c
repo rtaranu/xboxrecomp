@@ -34,8 +34,14 @@ static int s_n;
 static uint32_t s_title_moves_get_at;       /* a method that makes the title write GET */
 static uint32_t s_title_get;
 
+/* The flip hold's vblank sample: once for each walk, before its first method. */
+static int s_walk_begins, s_before_begin;
+void nv2a_pb_exec_walk_begin(void) { s_walk_begins++; }
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
+    if (!s_walk_begins)
+        s_before_begin++;
     if (s_n < 64) {
         s_seen[s_n].subch = subch;
         s_seen[s_n].method = method;
@@ -70,7 +76,6 @@ void nv2a_pb_exec_report(void) {}
 void xbox_Nv2aAckBusyBits(void) {}
 volatile long g_guest_guard_waiting;
 void guest_guard_poll(void) {}
-void nv2a_pb_exec_walk_begin(void) {}       /* the flip hold's vblank sample */
 
 void nv2a_pb_resync(uint32_t get_phys);
 void nv2a_pb_scan(uint32_t put_phys);
@@ -122,6 +127,7 @@ int main(void)
 
     nv2a_pb_scan(0x408);
     CHECK(s_n == 5);
+    CHECK(s_walk_begins == 1 && !s_before_begin);
     expect(0, 0x0100, 11);
     expect(1, 0x0104, 12);      /* the count walks the method up by 4 */
     expect(2, 0x0300, 13);      /* inside the CALL ... */
@@ -146,6 +152,7 @@ int main(void)
     put(0x40C, 1); put(0x410, 2); put(0x414, 3);
     nv2a_pb_scan(0x418);
     CHECK(s_n == 8);
+    CHECK(s_walk_begins == 3);                  /* one a walk */
     expect(5, 0x0200, 1);
     expect(6, 0x0200, 2);
     expect(7, 0x0200, 3);
