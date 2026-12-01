@@ -1899,7 +1899,7 @@ static Surface *surface_new(uint32_t va, uint32_t pitch, uint32_t color, uint32_
     s->serial = ++serial;
     s->last_use = g.frame;
     s->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    s->shadow = (uint8_t *)malloc(s->bytes);
+    s->shadow = (uint8_t *)calloc(1, s->bytes);     /* compared before it is filled */
     if (!s->shadow
         || !image_create(&s->img, s_classes[cls].format,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
