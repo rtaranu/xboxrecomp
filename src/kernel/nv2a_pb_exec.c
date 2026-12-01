@@ -339,6 +339,7 @@ static struct {
     uint16_t   imm_used;                /* attributes written since BEGIN */
     uint32_t   imm_count;
     int        inline_active;
+    int        batch_cut;               /* this batch ran into a limit above */
     uint32_t   draws, verts, nonzero_draws;
     float      min_x, max_x, min_y, max_y;
     uint32_t color_offset, color_base, pitch, format;
@@ -561,6 +562,20 @@ static void note_texture_use(void)
         s_tex_use_count++;
         dump_texture_bmp((uint32_t)s_tex_use_count - 1);
     }
+}
+
+/* A batch ran into NV_MAX_INDICES or NV_MAX_INLINE, this executor's limits,
+ * not the hardware's: what came after is not drawn. Said for the first few. */
+static void batch_cut_report(void)
+{
+    static unsigned said;
+
+    if (said >= 8)
+        return;
+    said++;
+    fprintf(stderr, "[GPU] batch cut at the executor's limit: primitive %u, "
+            "%u indices, %u inline dwords, %u immediate vertices%c",
+            s_gpu.prim, s_gpu.idx_count, s_gpu.inline_count, s_gpu.imm_count, 10);
 }
 
 /* Slot + 1 of each method in s_unhandled: this runs for every method the
@@ -4902,8 +4917,12 @@ static void imm_emit_vertex(void)
 {
     uint32_t at = s_gpu.imm_count * IMM_VERTEX_DWORDS;
 
-    if (!s_gpu.prim || at + IMM_VERTEX_DWORDS > NV_MAX_INLINE)
+    if (!s_gpu.prim)
         return;
+    if (at + IMM_VERTEX_DWORDS > NV_MAX_INLINE) {
+        s_gpu.batch_cut = 1;
+        return;
+    }
     memcpy(&s_gpu.inline_buf[at], s_gpu.imm_attr, sizeof s_gpu.imm_attr);
     s_gpu.imm_count++;
 }
@@ -5259,14 +5278,20 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
             s_gpu.idx[s_gpu.idx_count++] = p[i] & 0xFFFF;
             s_gpu.idx[s_gpu.idx_count++] = p[i] >> 16;
         }
+        if (i < n)
+            s_gpu.batch_cut = 1;
         break;
     case 0x1808:                            /* ARRAY_ELEMENT32 */
         for (i = 0; i < n && s_gpu.idx_count < NV_MAX_INDICES; i++)
             s_gpu.idx[s_gpu.idx_count++] = p[i];
+        if (i < n)
+            s_gpu.batch_cut = 1;
         break;
     default:
         for (i = 0; i < n && s_gpu.inline_count < NV_MAX_INLINE; i++)
             s_gpu.inline_buf[s_gpu.inline_count++] = p[i];
+        if (i < n)
+            s_gpu.batch_cut = 1;
         break;
     }
     return 1;
@@ -5715,6 +5740,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         if (param) {
             s_gpu.prim = param;
             s_gpu.idx_count = 0;
+            s_gpu.batch_cut = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
         } else {
@@ -5727,6 +5753,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 fill_raw_batch(&r, s_gpu.imm_count || s_gpu.inline_count);
                 s_capture->batch(&r.b);
             }
+            if (s_gpu.batch_cut)
+                batch_cut_report();
             if (s_gpu.imm_count)
                 draw_immediate();
             else if (s_gpu.inline_count)
@@ -5742,8 +5770,12 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_INLINE_ARRAY:
         /* Vertex data, not a pointer to it. Buffered rather than decoded here
          * because the format is only fully known at END. */
-        if (s_gpu.prim && s_gpu.inline_count < NV_MAX_INLINE)
+        if (!s_gpu.prim)
+            break;
+        if (s_gpu.inline_count < NV_MAX_INLINE)
             s_gpu.inline_buf[s_gpu.inline_count++] = param;
+        else
+            s_gpu.batch_cut = 1;
         break;
 
     case NV097_DRAW_ARRAYS: {
@@ -5763,20 +5795,29 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             break;
         for (i = 0; i < count && s_gpu.idx_count < NV_MAX_INDICES; i++)
             s_gpu.idx[s_gpu.idx_count++] = start + i;
+        if (i < count)
+            s_gpu.batch_cut = 1;
         break;
     }
 
     case NV097_ARRAY_ELEMENT16:
         /* Two 16-bit indices per parameter word. */
-        if (s_gpu.prim && s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
+        if (!s_gpu.prim)
+            break;
+        if (s_gpu.idx_count + 2 <= NV_MAX_INDICES) {
             s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param & 0xFFFF);
             s_gpu.idx[s_gpu.idx_count++] = (uint16_t)(param >> 16);
-        }
+        } else
+            s_gpu.batch_cut = 1;
         break;
 
     case 0x1808:                            /* ARRAY_ELEMENT32: one index */
-        if (s_gpu.prim && s_gpu.idx_count < NV_MAX_INDICES)
+        if (!s_gpu.prim)
+            break;
+        if (s_gpu.idx_count < NV_MAX_INDICES)
             s_gpu.idx[s_gpu.idx_count++] = param;
+        else
+            s_gpu.batch_cut = 1;
         break;
     case NV097_NO_OPERATION:
         /* Non-zero, it is one of D3D's software methods, which the GPU traps
