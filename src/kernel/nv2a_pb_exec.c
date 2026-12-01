@@ -5163,6 +5163,12 @@ int nv2a_pb_exec_flip_poll(void)
     return xbox_FlipHoldPoll(&s_flip_hold, c, now, ok);
 }
 
+/* For the walk, right after a FLIP_STALL: 1 if it armed a hold. */
+int nv2a_pb_exec_flip_held(void)
+{
+    return s_flip_hold.held;
+}
+
 uint32_t nv2a_pb_flip_count(void)
 {
     return *(volatile uint32_t *)&s_gpu.flips;
@@ -5948,10 +5954,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 fflush(stderr);
             }
         }
-        /* Arm the hold. Not inside a pushbuffer CALL: the subroutine's
-         * return lives in this walk alone, so the hold could not resume
-         * there; that flip completes at once and still sets the count the
-         * next one is measured from. The swap above (frame counter,
+        /* Arm the hold. Not inside a pushbuffer CALL the walk could not
+         * come back to (nv2a_pb_scan_in_call): that flip completes at once
+         * and still sets the count the next one is measured from. The DMA
+         * walk stops here while the hold lasts. The swap above (frame counter,
          * present) is counted now, when the hold is armed, not at its
          * release: what the title waits on is GET and the PFB flush, and
          * a title polling its swap counter sees the flip up to a vblank
