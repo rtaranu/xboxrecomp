@@ -4344,7 +4344,11 @@ static void begin_rendering(void)
 
 /* ---- memory the title freed --------------------------------------------- */
 
-static struct { uint32_t va, bytes; } s_freed[256];
+typedef struct { uint32_t va, bytes; } Freed;
+
+static Freed s_freed_first[256];
+static Freed *s_freed = s_freed_first;  /* grows: none may be forgotten */
+static LONG s_freed_room = (LONG)(sizeof s_freed_first / sizeof s_freed_first[0]);
 static volatile LONG s_freed_count;
 static SRWLOCK s_freed_lock = SRWLOCK_INIT;
 
@@ -4352,11 +4356,24 @@ static void vk_memory_freed(uint32_t va, uint32_t bytes)
 {
     answers_freed(va, bytes);
     AcquireSRWLockExclusive(&s_freed_lock);
-    if (s_freed_count < (LONG)(sizeof s_freed / sizeof s_freed[0])) {
-        s_freed[s_freed_count].va = va;
-        s_freed[s_freed_count].bytes = bytes;
-        s_freed_count++;
+    if (s_freed_count == s_freed_room) {
+        Freed *more = (Freed *)malloc((size_t)s_freed_room * 2 * sizeof *more);
+
+        if (more) {
+            memcpy(more, s_freed, (size_t)s_freed_room * sizeof *more);
+            if (s_freed != s_freed_first)
+                free(s_freed);
+            s_freed = more;
+            s_freed_room *= 2;
+        } else {                        /* no room: all of memory, as one */
+            va = 0;
+            bytes = 0xFFFFFFFFu;
+            s_freed_count = 0;
+        }
     }
+    s_freed[s_freed_count].va = va;
+    s_freed[s_freed_count].bytes = bytes;
+    s_freed_count++;
     ReleaseSRWLockExclusive(&s_freed_lock);
 }
 
