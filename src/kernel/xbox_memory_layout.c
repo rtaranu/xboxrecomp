@@ -123,6 +123,17 @@ static void *g_contig_memory = NULL;
 #define XBOX_NV2A_BASE 0xFD000000u
 #define XBOX_NV2A_SIZE (16u * 1024u * 1024u)
 static void *g_nv2a_memory = NULL;
+static HANDLE g_nv2a_section;   /* set when the aperture is a section view */
+
+/* Software-method traps with their page writes decoded (pgraph_write_veh):
+ * RECOMP_PGRAPH_TRAP=1, unless RECOMP_PGRAPH_DECODE=0 asks for the
+ * single-step path. */
+static int pgraph_decode_wanted(void)
+{
+    const char *t = getenv("RECOMP_PGRAPH_TRAP"), *d = getenv("RECOMP_PGRAPH_DECODE");
+
+    return t && *t == '1' && !(d && *d == '0');
+}
 
 /* MCPX southbridge register span: APU 0xFE800000 through NIC 0xFEF00000. */
 #define XBOX_MCPX_BASE 0xFE800000u
@@ -1495,7 +1506,7 @@ volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset)
  * PGRAPH_INTR is write-1-to-clear, and the aperture is plain memory, where
  * the handler's write-back leaves the bits set: its DPC re-reads them and runs
  * the same trap again. So with traps on, the PGRAPH page is read-only and a
- * write to it single-steps, like the AC'97 page; a write to PGRAPH_INTR clears
+ * write to it is decoded (or single-steps, like the AC'97 page); a write to PGRAPH_INTR clears
  * the bits it wrote. When none are left, PMC_INTR_0's PGRAPH bit drops and
  * the waiting GPU thread goes on. Reads run at full speed. */
 #define PGRAPH_PAGE            0x400000u
@@ -1520,6 +1531,30 @@ static RECOMP_TLS int s_pg_intr_write;
 static volatile LONG g_pgraph_fifo_gate;      /* the FIFO was open at the raise */
 
 #define PG_REG(off) (*(volatile uint32_t *)(g_pgraph_page + (off)))
+
+/* A writable second view of the page (the aperture is a section when
+ * pgraph_decode_wanted()): a title's write is decoded and done through it in
+ * one exception, without opening the page or stepping. NULL: the page is
+ * opened around each write, which single-steps. */
+#include "platform/mmio_decode.h"
+static char *g_pgraph_alias;
+#define PG_W(off) (*(volatile uint32_t *)((g_pgraph_alias ? g_pgraph_alias \
+                                                          : g_pgraph_page) + (off)))
+
+/* Open the page for this thread's own writes, and close it; the caller holds
+ * g_pgraph_cs. Nothing to do with the writable view. */
+static void pg_open(void)
+{
+    DWORD old;
+    if (!g_pgraph_alias)
+        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
+}
+static void pg_close(void)
+{
+    DWORD old;
+    if (!g_pgraph_alias)
+        VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
+}
 
 /* The trap is over once PGRAPH_INTR is empty and the title has let the FIFO
  * into PGRAPH again. Its handler closes NV_PGRAPH_FIFO for the whole
@@ -1547,6 +1582,31 @@ static void pgraph_intr_settled(uint32_t v)
         InterlockedAnd(pmc, (LONG)~PMC_INTR_PGRAPH);
 }
 
+/* The decoder's accessors (mmio_emulate). Reads come from the page itself. */
+static uint64_t pgraph_rd(void *dev, uint32_t off, int size)
+{
+    uint64_t v = 0;
+
+    (void)dev;
+    memcpy(&v, g_pgraph_page + off, (size_t)size);
+    return v;
+}
+
+/* A store through the writable view. PGRAPH_INTR is write-1-to-clear: what
+ * the store left in it is what it wrote, and those bits clear. */
+static void pgraph_wr(void *dev, uint32_t off, uint64_t val, int size)
+{
+    uint32_t before = PG_REG(PGRAPH_INTR_OFF);
+
+    (void)dev;
+    memcpy(g_pgraph_alias + off, &val, (size_t)size);
+    if (off < PGRAPH_INTR_OFF + 4 && off + (uint32_t)size > PGRAPH_INTR_OFF) {
+        uint32_t v = before & ~PG_REG(PGRAPH_INTR_OFF);
+        PG_W(PGRAPH_INTR_OFF) = v;
+        pgraph_intr_settled(v);
+    }
+}
+
 static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -1557,7 +1617,7 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
         if (s_pg_intr_write) {
             /* What the write left is what it wrote: those bits clear. */
             uint32_t v = s_pg_intr_before & ~PG_REG(PGRAPH_INTR_OFF);
-            PG_REG(PGRAPH_INTR_OFF) = v;
+            PG_W(PGRAPH_INTR_OFF) = v;
             pgraph_intr_settled(v);
         }
         if (pgraph_trap_over())
@@ -1574,6 +1634,27 @@ static LONG CALLBACK pgraph_write_veh(PEXCEPTION_POINTERS ep)
 
         if (fault < base || fault >= base + 0x1000)
             return EXCEPTION_CONTINUE_SEARCH;
+        /* Decoded and done through the writable view, under the lock only
+         * for the store. An instruction the decoder does not know (or one
+         * reaching past the page) steps instead. */
+        if (g_pgraph_alias && fault - base <= 0x1000 - 8) {
+            static volatile LONG unknown;
+            int done;
+
+            EnterCriticalSection(&g_pgraph_cs);
+            done = mmio_emulate(ep->ContextRecord, (uint32_t)(fault - base), NULL,
+                                pgraph_rd, pgraph_wr);
+            if (done && pgraph_trap_over())
+                SetEvent(g_pgraph_acked);
+            LeaveCriticalSection(&g_pgraph_cs);
+            if (done)
+                return EXCEPTION_CONTINUE_EXECUTION;
+            if (InterlockedIncrement(&unknown) <= 3) {
+                const uint8_t *ip = (const uint8_t *)ep->ContextRecord->Rip;
+                fprintf(stderr, "  [GPU] PGRAPH write not decoded (%02X %02X %02X %02X);"
+                        " stepped\n", ip[0], ip[1], ip[2], ip[3]);
+            }
+        }
         /* Held until the step: one write at a time, and none beside the
          * GPU thread's raise. */
         EnterCriticalSection(&g_pgraph_cs);
@@ -1601,12 +1682,17 @@ static void pgraph_trap_init(void)
         g_pgraph_page = (char *)g_nv2a_memory + PGRAPH_PAGE;
         InitializeCriticalSection(&g_pgraph_cs);
         g_pgraph_acked = CreateEventW(NULL, FALSE, FALSE, NULL);
+        if (g_nv2a_section)
+            g_pgraph_alias = (char *)MapViewOfFile(g_nv2a_section, FILE_MAP_WRITE,
+                                                   0, PGRAPH_PAGE, 0x1000);
         /* First, before the title's crash reporter, as for AC'97. */
         if (g_pgraph_acked && AddVectoredExceptionHandler(1, pgraph_write_veh)
                 && VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old))
             on = 1;
         fprintf(stderr, "  [GPU] software-method traps %s\n",
-                on ? "on (PGRAPH_INTR write-1-to-clear)" : "could not be armed");
+                !on ? "could not be armed"
+                : g_pgraph_alias ? "on (PGRAPH_INTR write-1-to-clear, writes decoded)"
+                : "on (PGRAPH_INTR write-1-to-clear, writes stepped)");
         fflush(stderr);
     }
     InterlockedExchange(&g_pgraph_trap_on, on);
@@ -1623,7 +1709,6 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
 {
     static int said;
     uint32_t en, bit;
-    DWORD old;
 
     if (!xbox_Nv2aPgraphTrapOn())
         return 0;
@@ -1639,14 +1724,14 @@ int xbox_Nv2aPgraphRaise(uint32_t trapped_addr, uint32_t data)
     if (!bit)
         return 0;
     EnterCriticalSection(&g_pgraph_cs);
-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
-    PG_REG(PGRAPH_TRAPPED_ADDR) = trapped_addr;
-    PG_REG(PGRAPH_TRAPPED_DATA) = data;
-    PG_REG(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_NOTIFY;
+    pg_open();
+    PG_W(PGRAPH_TRAPPED_ADDR) = trapped_addr;
+    PG_W(PGRAPH_TRAPPED_DATA) = data;
+    PG_W(PGRAPH_NSOURCE_OFF) = PGRAPH_NSOURCE_NOTIFY;
     InterlockedExchange(&g_pgraph_fifo_gate, PG_REG(PGRAPH_FIFO_OFF) & 1);
-    PG_REG(PGRAPH_INTR_OFF) |= bit;
+    PG_W(PGRAPH_INTR_OFF) = PG_REG(PGRAPH_INTR_OFF) | bit;
     ResetEvent(g_pgraph_acked);
-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
+    pg_close();
     LeaveCriticalSection(&g_pgraph_cs);
     InterlockedOr((volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PMC_INTR_0),
                   (LONG)PMC_INTR_PGRAPH);
@@ -1657,7 +1742,6 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
 {
     static volatile LONG giveups;
     uint32_t waited;
-    DWORD old;
     static int spin = -1;
 
     if (spin < 0) {
@@ -1708,9 +1792,9 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms)
             return 1;
     }
     EnterCriticalSection(&g_pgraph_cs);
-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READWRITE, &old);
-    PG_REG(PGRAPH_INTR_OFF) = 0;
-    VirtualProtect(g_pgraph_page, 0x1000, PAGE_READONLY, &old);
+    pg_open();
+    PG_W(PGRAPH_INTR_OFF) = 0;
+    pg_close();
     LeaveCriticalSection(&g_pgraph_cs);
     pgraph_intr_settled(0);
     if (InterlockedIncrement(&giveups) <= 3) {
@@ -3622,6 +3706,22 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      */
     {
         uintptr_t nv2a_native = XBOX_NV2A_BASE + g_memory_offset;
+#if defined(_WIN32)
+        /* Software-method traps write the read-only PGRAPH page through a
+         * second view of it (pgraph_trap_init): the aperture is a section. */
+        if (pgraph_decode_wanted()) {
+            g_nv2a_section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
+                                                PAGE_READWRITE, 0, XBOX_NV2A_SIZE, NULL);
+            if (g_nv2a_section)
+                g_nv2a_memory = layout_map_view(g_nv2a_section, XBOX_NV2A_SIZE,
+                                                (LPVOID)nv2a_native);
+            if (!g_nv2a_memory && g_nv2a_section) {
+                CloseHandle(g_nv2a_section);
+                g_nv2a_section = NULL;
+            }
+        }
+        if (!g_nv2a_memory)
+#endif
         g_nv2a_memory = layout_commit_at((LPVOID)nv2a_native, XBOX_NV2A_SIZE);
         /* The pushbuffer survey rides on the same poll, so either
          * variable arms it. */
@@ -4095,7 +4195,13 @@ void xbox_MemoryLayoutShutdown(void)
         g_nv2a_ack_thread = NULL;
     }
     if (g_nv2a_memory) {
-        VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
+        if (g_nv2a_section) {
+            UnmapViewOfFile(g_nv2a_memory);
+            CloseHandle(g_nv2a_section);
+            g_nv2a_section = NULL;
+        } else {
+            VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
+        }
         g_nv2a_memory = NULL;
     }
     xbox_mem2_shutdown();
