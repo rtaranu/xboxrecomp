@@ -6040,6 +6040,9 @@ static void touched(const GuestTouch *t)
         for (i = 0; i < MAX_SURFACES; i++)
             s_surfaces[i].seen = 0;
     }
+    /* The title uses drawn pixels mid-frame and may write textures from them,
+     * which are not guarded: each is compared again at its next use. */
+    InterlockedIncrement(&s_textures_written);
     pages_open(t->va, t->bytes, t->write);
 }
 
