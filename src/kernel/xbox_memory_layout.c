@@ -1459,6 +1459,20 @@ void xbox_Nv2aAckBusyBits(void)
     nv2a_ack_busy_bits(0);
 }
 
+/* The PFB flush kick alone, one load when nothing is pending: the walker
+ * answers it at every command, since D3D's KickOff spins on it and the whole
+ * table every 256 commands left the title spinning for much of its frame. */
+void xbox_Nv2aAckKickoff(void)
+{
+    volatile LONG *r;
+
+    if (!g_nv2a_memory)
+        return;
+    r = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
+    if (*r & 0x00010000)
+        InterlockedAnd(r, ~(LONG)0x00010000);
+}
+
 /* One word of the NV2A register file (offset from the register base), or NULL
  * before it is mapped. The pushbuffer executor writes what the GPU would when
  * it executes a command: PGRAPH state a title reads back, and DMA_GET. */
