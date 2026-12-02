@@ -178,6 +178,44 @@ the link or the rest of the project.
 The optimised whole function is 271 KB; split, 304 KB. The extra 12% is
 the copying of locals at chunk edges.
 
+## Every game (2026-12-02)
+
+Seven games, translator at 79a07d8c plus this pass, threshold 1,000. For each one:
+the generated files only, 16 at a time, low priority, each game's Release flags,
+with and without `/d2OptimizeHugeFunctions` ("huge"). Wall time; a cell was
+stopped at 60 minutes. Every split exe boots headless like the whole one
+(same log message kinds, same frame rate).
+
+| Game | Split | Whole | Split, huge | Whole, huge |
+|---|---|---|---|---|
+| Splinter Cell | 1:55 | 2:25 | 1:53 | 6:37 |
+| Halo | 1:14 | 1:24 | 1:13 | 2:13 |
+| DOAX | 1:15 | 2:36 | 1:15 | 4:36 |
+| MechAssault | 13:34 | 13:43 | 14:02 | 14:08 |
+| Burnout 3 | 1:19 | 7:09 | 1:20 | 21:28 |
+| Burnout 2 | 2:15 | 2:29 | 2:13 | over 60 min |
+| Fable | 6:56 | 10:25 | 6:58 | over 60 min |
+
+- Split, the huge flag costs nothing: no function is over its limit.
+  Whole, it is what makes builds slow: Splinter Cell's `sub_00041320`
+  (11,276 lines) takes 5.6 min alone, Burnout 3's `sub_00137F50` (7,558
+  lines) 19 min, Fable's `sub_002793F6` (23,117 lines) 44 min before the
+  stop.
+- Without the flag, whole builds are still slower: functions just under the
+  limit are optimised slowly (Burnout 3's `sub_00132D10`, 2,454 lines,
+  7 min; split, the whole game takes 1:19).
+- MechAssault does not gain: its slowest function, `sub_000F6B60` (3,081
+  lines, 12.4 min), calls `setjmp`, so it is left whole, as are
+  `sub_000DA690` and `sub_000F8F20` (about 9 min each with the flag).
+  Splitting functions with C++ exception frames would be the next step for
+  it.
+- What is left after splitting is functions under 1,000 lines that are
+  slow to optimise (Splinter Cell's `sub_001AA890`, 954 lines, about 60 s;
+  Fable's `sub_0010D480`, 929 lines, 150 s). A lower threshold would catch
+  them; not measured.
+- Generated objects are 2-30% smaller split (Fable 291 → 203 MB), because
+  the unoptimised huge functions are gone.
+
 ## Runtime cost
 
 A transfer is: store the locals, return, the dispatcher's compare chain,
