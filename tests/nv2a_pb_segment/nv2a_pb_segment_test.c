@@ -62,6 +62,7 @@ int nv2a_pb_exec_run(uint32_t method, const uint32_t *p, uint32_t n)
 }
 void nv2a_pb_exec_report(void) {}
 void xbox_Nv2aAckBusyBits(void) {}
+void xbox_Nv2aAckKickoff(void) {}
 void nv2a_pb_exec_walk_begin(void) {}
 int nv2a_pb_exec_flip_held(void) { return 0; }
 
