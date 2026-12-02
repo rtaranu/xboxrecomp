@@ -1149,11 +1149,12 @@ static const char *open_window(void)
         return "no swap chain";
     p.ready = CreateEventA(NULL, FALSE, FALSE, NULL);
     p.idle = CreateEventA(NULL, FALSE, FALSE, NULL);
+    /* The window's own drawing stops before ours starts, or both draw. */
+    xbox_FramebufferWindowSetExternal(3);       /* with the video overlay */
     th = p.ready && p.idle ? CreateThread(NULL, 0, present_thread, NULL, 0, NULL) : NULL;
     if (!th)
         return "no thread";
     CloseHandle(th);
-    xbox_FramebufferWindowSetExternal(3);       /* with the video overlay */
     xbox_FramebufferWindowOnKey(key_pressed);
 #if defined(XBOXRECOMP_IMGUI)
     xbox_FramebufferWindowOnInput(nv2a_vk_menu_message);
