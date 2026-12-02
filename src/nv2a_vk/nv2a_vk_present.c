@@ -982,6 +982,8 @@ static DWORD WINAPI present_thread(LPVOID unused)
 
 /* ---- the executor's ------------------------------------------------------ */
 
+static void window_opened(void *hwnd);
+
 void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice dev,
                            uint32_t family, VkQueue queue, int shared, VkSemaphore timeline)
 {
@@ -997,6 +999,7 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
         nv2a_vk_present_watch(dump, 120);
     /* A D3D11 swap chain would be in the way of one of Vulkan's. */
     xbox_FramebufferWindowSetExternal(2);
+    xbox_FramebufferWindowOnOpen(window_opened);
 }
 
 /* RECOMP_PRESENT_VSYNC, `modes` of the window's, n of them. Fifo: each picture
@@ -1161,20 +1164,43 @@ static const char *open_window(void)
     return NULL;
 }
 
-int nv2a_vk_present_on(void)
+/* 0: not started, 1: opening, 2: open (or closed since). */
+static volatile LONG s_opening;
+
+static DWORD WINAPI open_thread(LPVOID unused)
 {
     const char *why;
 
-    if (p.opened || p.closed)
-        return !p.closed;
-    p.window = (HWND)xbox_FramebufferWindowHandle();
-    if (!p.window)
-        return 0;
-    p.opened = 1;
+    (void)unused;
     why = open_window();
     if (why)
         stop(why);
-    return 1;
+    p.opened = 1;
+    InterlockedExchange(&s_opening, 2);
+    return 0;
+}
+
+/* Surface, swap chain and present thread take the driver a few hundred ms
+ * the first time (it loads its window-system half). Made when the window is,
+ * on a thread of their own, as D3D11's are: never on a flip's path, where a
+ * movie player that times from its first picture stays behind for good.
+ * Pictures before they are done are not shown. */
+static void window_opened(void *hwnd)
+{
+    HANDLE th;
+
+    if (InterlockedCompareExchange(&s_opening, 1, 0) != 0)
+        return;
+    p.window = (HWND)hwnd;
+    th = CreateThread(NULL, 0, open_thread, NULL, 0, NULL);
+    if (!th)
+        stop("no thread to open the window with");
+    CloseHandle(th);
+}
+
+int nv2a_vk_present_on(void)
+{
+    return s_opening == 2 && !p.closed;
 }
 
 static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h)
