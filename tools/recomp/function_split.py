@@ -20,9 +20,18 @@ Exactness: the state a cut can strand is guest state (globals, untouched),
 the prologue's function-scope locals (carried in the struct) and
 block-scoped temporaries (cuts only fall between top-level statements, so
 none spans one). What would break that holds for a whole function, not a
-position, and leaves the function whole: setjmp (its jmp_buf would hold a
-chunk's dead frame), a local's address used other than as a call argument,
-or a declaration in the body at function level.
+position, and leaves the function whole: a setjmp other than the
+translator's C++ EH arm (its jmp_buf would hold a chunk's dead frame), a
+local's address used other than as a call argument, or a declaration in the
+body at function level.
+
+A C++ EH arm (`if (setjmp(*recomp_cxx_eh_arm(esp))) { catch }`) moves to
+the dispatcher, whose frame lives as long as the guest function: the chunk
+stores its locals and returns an arm ID, the dispatcher calls setjmp and
+resumes at a label placed after the arm. A throw from any chunk lands in the
+dispatcher, which runs the catch with the locals as last stored (after a
+longjmp C leaves them indeterminate in the whole function too) and sends a
+catch continuation's goto to that label's chunk.
 """
 import re
 
@@ -33,6 +42,10 @@ TYPES = r"(?:u?int(?:8|16|32|64)_t|int|unsigned|double|float)"
 DECL = re.compile(rf"^\s*({TYPES})\s+(.*);\s*$")
 BODY_DECL = re.compile(rf"^\s*(?:static\s+|const\s+|volatile\s+)*{TYPES}\b[\s*]+[A-Za-z_]")
 CODE_PARTS = re.compile(r'(/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')')
+# translator._arm_cxx_eh's line, whole: the arm's argument and catch body.
+EH_ARM = re.compile(r"^\s*if \(setjmp\(\*recomp_cxx_eh_arm\(([^()]*)\)\)\) \{ (.*) \}"
+                    r"\s*(?:/\*.*\*/)?\s*$")
+EH_MARK = "__recomp_eh_arm_{}__;"
 
 # A chunk ID is (chunk index + 1) << 16 | entry index within the chunk.
 CHUNK_SHIFT = 16
@@ -188,8 +201,18 @@ def split_function(code, max_lines):
 
 def _split(code, max_lines):
     header, prologue, body, epilogue, tail, name = _parse(code)
-    text = "\n".join(prologue + body)
-    if "setjmp" in text:
+    # C++ EH arms: a marker statement, then the label the arm resumes at.
+    arms, marked = [], []
+    for line in body:
+        m = EH_ARM.match(line)
+        if m and "setjmp" not in m.group(2):
+            marked.append("    " + EH_MARK.format(len(arms)))
+            marked.append(f"{name}_eh{len(arms)}: ;")
+            arms.append((m.group(1), m.group(2)))
+        else:
+            marked.append(line)
+    body = marked
+    if "setjmp" in "\n".join(prologue + body):
         raise Unsplittable("setjmp")
     vars_ = _locals(prologue)
     if vars_ is None:
@@ -227,6 +250,16 @@ def _split(code, max_lines):
         m = LABEL.match(line)
         if m:
             labels[m.group(1)] = i
+    # The chunk's entry switch jumps to the resume label: it must be at
+    # function level, where no block temporary is skipped.
+    catch_targets = []
+    for a, (_, catch) in enumerate(arms):
+        if labels[f"{name}_eh{a}"] not in cuts:
+            raise Unsplittable("C++ EH arm in a block")
+        for t in GOTO.findall(_code_only(catch)):
+            if t not in labels:
+                raise Unsplittable("catch target missing")
+            catch_targets.append(t)
     chunk = max(max_lines // 2, 1)
     chosen = _choose_cuts(body, cuts, labels, chunk)
     if not chosen:
@@ -259,6 +292,8 @@ def _split(code, max_lines):
         if entry_label not in chunk_of:
             raise Unsplittable("entry label missing")
         entries[chunk_of[entry_label]].add(entry_label)
+    for t in catch_targets + [f"{name}_eh{a}" for a in range(len(arms))]:
+        entries[chunk_of[t]].add(t)
     cross = 0
     for k, ch in enumerate(chunks):
         for line in ch:
@@ -308,6 +343,19 @@ def _split(code, max_lines):
     out.append(f"        switch (_st.next >> {CHUNK_SHIFT}) {{")
     for k in range(len(chunks)):
         out.append(f"        case {k + 1}u: {name}_c{k}(&_st); break;")
+    # The dispatcher's catch reads and writes the locals in _st.
+    in_st = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b") if names else None
+
+    def catch_goto(m):
+        return f"{{ _st.next = {eid(m.group(1))}; break; }}"
+    for a, (arg, catch) in enumerate(arms):
+        if in_st:
+            arg = _sub_code(in_st, r"_st.\1", arg)
+            catch = _sub_code(in_st, r"_st.\1", catch)
+        catch = _sub_code(GOTO, catch_goto, catch)
+        out.append(f"        case {len(chunks) + 1 + a}u:  /* C++ EH frame: catch resumes here */")
+        out.append(f"            if (setjmp(*recomp_cxx_eh_arm({arg}))) {{ {catch} }}")
+        out.append(f"            _st.next = {eid(f'{name}_eh{a}')}; break;")
     out.append("        default: return;")
     out.append("        }")
     out.append("    }")
@@ -333,6 +381,11 @@ def _split(code, max_lines):
                 return f"{{ {store}_s->next = {eid(t)}; return; }}"
             return m.group(0)
         for line in ch:
+            m = re.fullmatch(r"\s*__recomp_eh_arm_(\d+)__;", line)
+            if m:
+                arm_id = (len(chunks) + 1 + int(m.group(1))) << CHUNK_SHIFT
+                out.append(f"    {{ {store}_s->next = 0x{arm_id:X}u; return; }}")
+                continue
             out.append(_sub_code(GOTO, jump, line))
         if k + 1 < len(chunks):
             nxt = LABEL.match(chunks[k + 1][0]).group(1)
