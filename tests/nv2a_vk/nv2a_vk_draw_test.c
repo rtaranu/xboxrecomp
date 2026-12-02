@@ -111,6 +111,14 @@ static void *s_window;
 static int s_external = -1;
 void *xbox_FramebufferWindowHandle(void) { return s_window; }
 void xbox_FramebufferWindowSetExternal(int on) { s_external = on; }
+/* As fb_present.c: at once when the window is open, else when it opens. */
+static void (*volatile s_on_open)(void *hwnd);
+void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd))
+{
+    s_on_open = fn;
+    if (fn && s_window)
+        fn(s_window);
+}
 static int (*s_on_key)(unsigned key);
 void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { s_on_key = fn; }
 static int (*s_on_input)(unsigned message, uintptr_t w, intptr_t l);
@@ -5073,6 +5081,8 @@ static DWORD WINAPI window_thread(LPVOID opened)
     s_window = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "STATIC", "nv2a_vk_present",
                                WS_POPUP, AWAY, AWAY, 800, 480, NULL, NULL, NULL, NULL);
     ShowWindow((HWND)s_window, SW_SHOWNOACTIVATE);
+    if (s_on_open)
+        s_on_open(s_window);
     SetEvent((HANDLE)opened);
     while (GetMessageA(&m, NULL, 0, 0) > 0)
         DispatchMessageA(&m);
