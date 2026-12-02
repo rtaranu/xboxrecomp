@@ -6120,6 +6120,7 @@ static void test_present(void)
 static int present_main(void)
 {
     HANDLE opened = CreateEventA(NULL, TRUE, FALSE, NULL);
+    int i;
 
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
 #if defined(XBOXRECOMP_IMGUI)
@@ -6137,6 +6138,9 @@ static int present_main(void)
     CloseHandle(CreateThread(NULL, 0, window_thread, opened, 0, NULL));
     WaitForSingleObject(opened, 5000);
     CHECK(GetForegroundWindow() != (HWND)s_window);
+    /* The swap chain is made on a thread of its own once the window is open. */
+    for (i = 0; i < 1000 && !nv2a_vk_present_on(); i++)
+        Sleep(5);
     CHECK(nv2a_vk_present_on());
     test_present();
     if (!s_fail)
