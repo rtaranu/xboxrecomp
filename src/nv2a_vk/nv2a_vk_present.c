@@ -1172,10 +1172,10 @@ static DWORD WINAPI open_thread(LPVOID unused)
     const char *why;
 
     (void)unused;
+    p.opened = 1;                       /* before the present thread starts */
     why = open_window();
     if (why)
         stop(why);
-    p.opened = 1;
     InterlockedExchange(&s_opening, 2);
     return 0;
 }
@@ -1193,14 +1193,17 @@ static void window_opened(void *hwnd)
         return;
     p.window = (HWND)hwnd;
     th = CreateThread(NULL, 0, open_thread, NULL, 0, NULL);
-    if (!th)
+    if (!th) {
         stop("no thread to open the window with");
+        return;
+    }
     CloseHandle(th);
 }
 
 int nv2a_vk_present_on(void)
 {
-    return s_opening == 2 && !p.closed;
+    /* An acquire: what open_thread made is seen with it. */
+    return InterlockedCompareExchange(&s_opening, 2, 2) == 2 && !p.closed;
 }
 
 static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h)
