@@ -167,6 +167,10 @@ int xbox_FramebufferWindowFullscreen(int on) { (void)on; return 0; }
 void *xbox_FramebufferWindowHandle(void) { return NULL; }
 void xbox_FramebufferWindowSetExternal(int on) { (void)on; }
 void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { (void)fn; }
+void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd)) { (void)fn; }
+void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l)) { (void)fn; }
+void xbox_InputSetOverlay(int on) { (void)on; }
+void xbox_InputKeysClear(void) {}
 void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
