@@ -196,7 +196,7 @@ def _report_function_split(stats):
     rep = stats.get("function_split")
     if not rep:
         return
-    whole = ", ".join(f"{n} {k}" for k, n in sorted(rep.items())
+    whole = ", ".join(f"{n} {k[len('whole '):]}" for k, n in sorted(rep.items())
                       if k.startswith("whole"))
     print(f"Split {rep.get('split', 0)} functions into {rep.get('chunks', 0)} "
           f"chunks ({rep.get('cross_jumps', 0)} jumps between chunks)"
