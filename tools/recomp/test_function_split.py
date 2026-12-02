@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -152,6 +153,17 @@ def test_no_cut_before_else():
         code, how = split_function(DF, n)
         assert how.startswith("split:"), (n, how)
         assert not re.search(r"(?m)^\w+: ;\n\s*else\b", code), (n, code)
+
+
+def test_tiny_thresholds_finish():
+    # Chunks of one line: each cut must still move past the one before it.
+    # In a child process, so a regression fails instead of hanging.
+    src = ("from tools.recomp.function_split import split_function\n"
+           "from tools.recomp.test_function_split import LOOPS\n"
+           "print([split_function(LOOPS, n)[1].split(':')[0] for n in (1, 2, 3)])\n")
+    r = subprocess.run([sys.executable, "-c", src], capture_output=True, text=True,
+                       cwd=Path(__file__).resolve().parents[2], timeout=30)
+    assert r.stdout.strip() == "['split', 'split', 'split']", r.stdout + r.stderr
 
 
 def test_cuts_avoid_loops():

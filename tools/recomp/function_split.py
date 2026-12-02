@@ -175,7 +175,10 @@ def _choose_cuts(body, cuts, labels, chunk):
     order = sorted(cuts)
     while n - start > chunk * 3 // 2:
         target = start + chunk
-        lo, hi = start + chunk // 2, min(start + chunk * 3 // 2, n - chunk // 2)
+        # At least one line on: with one-line chunks, start (a cut itself)
+        # would otherwise be chosen again for ever.
+        lo = start + max(chunk // 2, 1)
+        hi = min(start + chunk * 3 // 2, n - chunk // 2)
         window = [c for c in order if lo <= c <= hi]
         if not window:
             later = [c for c in order if c > start and n - c >= chunk // 2]
