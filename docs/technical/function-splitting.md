@@ -130,12 +130,22 @@ compiler checks the rest: a missed local, label or brace does not compile.
 What can make a cut unsafe belongs to the whole function, not to a
 position, so the pass checks it once and leaves the function whole:
 
-- **`setjmp`**, the C++ EH arm (`_arm_cxx_eh`,
-  `setjmp(*recomp_cxx_eh_arm(...))`) or any other. The `jmp_buf` holds the
-  host frame of the code that armed it; a chunk returns long before a later
-  chunk's call throws, and the `longjmp` would land in a dead frame. One
-  function over 1,000 lines in Fable. Later option: arm in the dispatcher
-  and resume by entry ID.
+- **A `setjmp` other than the C++ EH arm.** The `jmp_buf` holds the host
+  frame of the code that armed it; a chunk returns long before a later
+  chunk's call throws, and the `longjmp` would land in a dead frame.
+- **A C++ EH arm inside a block.**
+
+The C++ EH arm itself (`_arm_cxx_eh`, `if (setjmp(*recomp_cxx_eh_arm(esp)))
+{ catch }`) is moved to the dispatcher, whose frame lives as long as the
+guest function. In its place the chunk stores its locals and returns an arm
+ID; the dispatcher calls `setjmp` and resumes the chunk at a label placed
+after the arm. A throw from any chunk lands in the dispatcher, which runs
+the catch on the locals in `_st`: `ebp = g_seh_ebp` becomes `_st.ebp = ...`,
+a catch continuation's `goto loc_X` becomes `_st.next = <loc_X's entry>`, a
+tail continuation and a lost catch return as before. Locals a chunk changed
+since its last transfer are lost by the throw; after a `longjmp` C leaves
+them indeterminate in the whole function too, and the catch sets the one it
+uses (`ebp`).
 - **A local's address** used other than as a call argument (`RC_ROT(...,
   &_cf, ...)` is fine: the pointer dies with the statement). A cast before
   `&` counts as unsafe.
@@ -204,11 +214,12 @@ stopped at 60 minutes. Every split exe boots headless like the whole one
 - Without the flag, whole builds are still slower: functions just under the
   limit are optimised slowly (Burnout 3's `sub_00132D10`, 2,454 lines,
   7 min; split, the whole game takes 1:19).
-- MechAssault does not gain: its slowest function, `sub_000F6B60` (3,081
-  lines, 12.4 min), calls `setjmp`, so it is left whole, as are
+- MechAssault did not gain at first: its slowest function, `sub_000F6B60` (3,081
+  lines, 12.4 min), calls `setjmp`, so it was left whole, as were
   `sub_000DA690` and `sub_000F8F20` (about 9 min each with the flag).
-  Splitting functions with C++ exception frames would be the next step for
-  it.
+  Since the arm moved to the dispatcher (above, 2026-12-02) they split
+  too: MechAssault 89 functions split, none left whole, and the file
+  holding `sub_000F6B60` compiles in 10 s (12.4 min whole).
 - What is left after splitting is functions under 1,000 lines that are
   slow to optimise (Splinter Cell's `sub_001AA890`, 954 lines, about 60 s;
   Fable's `sub_0010D480`, 929 lines, 150 s). A lower threshold would catch
@@ -247,7 +258,7 @@ split too. Both need a before and after profile at the same spot.
    rules above; `RECOMP_NOINLINE` in `recomp_types.h`. Unit tests in
    `tools/recomp/test_function_split.py`: entries and returns, cross-chunk
    jumps both ways, switch tables whose arms are in other chunks, locals
-   carried across, C++ EH left whole, mid-function entry variants,
+   carried across, C++ EH arms in the dispatcher (a real longjmp from each chunk), mid-function entry variants,
    straight-line cuts.
 2. Fable: regen with the option, full build time (normal and
    `XR_OPTIMIZE_HUGE`), exe size, headless boot, then a play test and ETW
