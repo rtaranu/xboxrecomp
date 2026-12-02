@@ -42,6 +42,7 @@ TYPES = r"(?:u?int(?:8|16|32|64)_t|int|unsigned|double|float)"
 DECL = re.compile(rf"^\s*({TYPES})\s+(.*);\s*$")
 BODY_DECL = re.compile(rf"^\s*(?:static\s+|const\s+|volatile\s+)*{TYPES}\b[\s*]+[A-Za-z_]")
 CODE_PARTS = re.compile(r'(/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')')
+ELSE = re.compile(r"else\b")
 # translator._arm_cxx_eh's line, whole: the arm's argument and catch body.
 EH_ARM = re.compile(r"^\s*if \(setjmp\(\*recomp_cxx_eh_arm\(([^()]*)\)\)\) \{ (.*) \}"
                     r"\s*(?:/\*.*\*/)?\s*$")
@@ -137,7 +138,9 @@ def _cut_points(body):
             raise Unsplittable("preprocessor line in body")
         if depth == 0 and BODY_DECL.match(code):
             raise Unsplittable("declaration in body")
-        if depth == 0 and prev_done and code:
+        # An `else` line continues the `if` above it: the lifter writes some
+        # if/else statements on two top-level lines.
+        if depth == 0 and prev_done and code and not ELSE.match(code):
             cuts[i] = bool(LABEL.match(line))
         depth += code.count("{") - code.count("}")
         if depth < 0:
