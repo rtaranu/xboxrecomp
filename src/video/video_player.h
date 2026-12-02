@@ -80,6 +80,10 @@ void  xbox_FramebufferWindowOnKey(int (*fn)(unsigned key));
 /* And the window's other input, with Windows' numbers: nonzero, it is taken and
  * the title does not get it. */
 void  xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l));
+/* Called with the HWND once the window exists (at once if it already does), so
+ * a host renderer makes its swap chain then, not at its first picture. It can
+ * be called twice if the window appears while it is set. */
+void  xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd));
 /* For 3. Whether the video overlay is to be drawn: 0 no, 1 as it was, 2 there is
  * a new frame, or it is no longer there. And draws it, over 640x480 pixels,
  * 0xAARRGGBB; its new frame's memory is the title's again then. One thread. */

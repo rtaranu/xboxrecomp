@@ -52,6 +52,7 @@ static int (*s_fb_on_key)(unsigned key);    /* its keys */
 static int (*s_fb_on_input)(unsigned message, uintptr_t w, intptr_t l);
 static volatile LONG s_fb_external;   /* a host renderer presents (video_player.h) */
 static HWND volatile s_fb_hwnd;
+static void (*volatile s_fb_on_open)(void *hwnd);  /* a host renderer's, see OnOpen */
 static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
 static uint32_t     *s_rgb;           /* converted 32-bit copy for GDI */
 
@@ -619,6 +620,12 @@ static DWORD WINAPI fb_thread(LPVOID unused)
         if (fs && *fs && *fs != '0')
             fb_toggle_fullscreen(hwnd);
     }
+    {
+        void (*open)(void *) = (void (*)(void *))InterlockedCompareExchangePointer(
+            (PVOID volatile *)&s_fb_on_open, NULL, NULL);
+        if (open)
+            open((void *)hwnd);
+    }
 
     memset(&bi, 0, sizeof(bi));
     bi.bmiHeader.biSize        = sizeof(bi.bmiHeader);
@@ -731,6 +738,13 @@ void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { s_fb_on_key = fn; }
 void xbox_FramebufferWindowOnInput(int (*fn)(unsigned message, uintptr_t w, intptr_t l))
 {
     s_fb_on_input = fn;
+}
+
+void xbox_FramebufferWindowOnOpen(void (*fn)(void *hwnd))
+{
+    InterlockedExchangePointer((PVOID volatile *)&s_fb_on_open, (PVOID)fn);
+    if (fn && s_fb_hwnd)
+        fn((void *)s_fb_hwnd);
 }
 
 int xbox_FramebufferWindowFullscreen(int on)
