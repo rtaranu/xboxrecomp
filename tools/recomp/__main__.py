@@ -298,14 +298,14 @@ def main():
                              "load and a branch per edge when the lock is "
                              "off. Off by default: edges stay bare")
     parser.add_argument("--split-functions", type=int, metavar="LINES",
-                        default=1000,
+                        default=0,
                         help="Emit each function longer than LINES lines of "
                              "C as chunk functions of about LINES/2 lines "
                              "behind a dispatcher under the original name. "
                              "MSVC's optimiser time grows much faster than a "
                              "function's size, and it skips optimising huge "
                              "functions; chunks compile fast and optimised. "
-                             "1000 by default on this fork; 0 leaves every function whole. See "
+                             "0 (default) leaves every function whole. See "
                              "docs/technical/function-splitting.md")
     parser.add_argument("--seh-prolog", metavar="ADDR",
                         help="Address of __SEH_prolog (hex). Auto-detected if omitted")
