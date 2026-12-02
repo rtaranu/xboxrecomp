@@ -34,14 +34,16 @@ longjmp C leaves them indeterminate in the whole function too) and sends a
 catch continuation's goto to that label's chunk.
 """
 import re
+from collections.abc import Callable
 
-LABEL = re.compile(r"^([A-Za-z_]\w*):(?!:)")
+LABEL =re.compile(r"^([A-Za-z_]\w*):(?!:)")
 GOTO = re.compile(r"\bgoto\s+([A-Za-z_]\w*)\s*;")
 HEAD = re.compile(r"^void ([A-Za-z_]\w*)\(void\)$")
 TYPES = r"(?:u?int(?:8|16|32|64)_t|int|unsigned|double|float)"
 DECL = re.compile(rf"^\s*({TYPES})\s+(.*);\s*$")
 BODY_DECL = re.compile(rf"^\s*(?:static\s+|const\s+|volatile\s+)*{TYPES}\b[\s*]+[A-Za-z_]")
 CODE_PARTS = re.compile(r'(/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')')
+ELSE = re.compile(r"else\b")
 # translator._arm_cxx_eh's line, whole: the arm's argument and catch body.
 EH_ARM = re.compile(r"^\s*if \(setjmp\(\*recomp_cxx_eh_arm\(([^()]*)\)\)\) \{ (.*) \}"
                     r"\s*(?:/\*.*\*/)?\s*$")
@@ -51,14 +53,16 @@ EH_MARK = "__recomp_eh_arm_{}__;"
 CHUNK_SHIFT = 16
 
 
-def _code_only(line):
+def _code_only(line: str) -> str:
     """The line with comments and string literals blanked out."""
     return CODE_PARTS.sub(lambda m: " " * len(m.group(0)), line)
 
 
-def _sub_code(pattern, repl, line):
+def _sub_code(pattern: re.Pattern[str],
+              repl: str | Callable[[re.Match[str]], str], line: str) -> str:
     """re.sub over the code of a line, leaving comments and strings alone."""
-    out, pos = [], 0
+    out: list[str] = []
+    pos = 0
     for m in CODE_PARTS.finditer(line):
         out.append(pattern.sub(repl, line[pos:m.start()]))
         out.append(m.group(0))
@@ -67,9 +71,10 @@ def _sub_code(pattern, repl, line):
     return "".join(out)
 
 
-def _split_top(text, sep=","):
+def _split_top(text: str, sep: str = ",") -> list[str]:
     """Split at `sep` outside parentheses."""
-    depth, part, parts = 0, "", []
+    depth, part = 0, ""
+    parts: list[str] = []
     for ch in text:
         depth += (ch == "(") - (ch == ")")
         if ch == sep and depth == 0:
@@ -81,10 +86,10 @@ def _split_top(text, sep=","):
     return parts
 
 
-def _locals(prologue):
+def _locals(prologue: list[str]) -> list[tuple[str, str]] | None:
     """(type, name) of every variable the prologue declares, or None when a
     declaration has a form this pass does not understand."""
-    out = []
+    out: list[tuple[str, str]] = []
     for line in prologue:
         code = _code_only(line).strip()
         if not code or code.startswith("#") or code.startswith("extern "):
@@ -106,13 +111,24 @@ class Unsplittable(Exception):
     pass
 
 
-def _parse(code):
-    """(header, prologue, body, epilogue, name) of one generated function."""
+def _group1(pattern: re.Pattern[str], line: str, why: str) -> str:
+    """Group 1 of `pattern` matched at the start of `line`; Unsplittable(why)
+    when it does not match."""
+    m = pattern.match(line)
+    if m is None:
+        raise Unsplittable(why)
+    return m.group(1)
+
+
+def _parse(code: str) -> tuple[list[str], list[str], list[str], list[str],
+                               list[str], str]:
+    """(header, prologue, body, epilogue, tail, name) of one generated
+    function; tail starts at its closing brace."""
     lines = code.split("\n")
     head = next((i for i, l in enumerate(lines) if HEAD.match(l)), None)
     if head is None or head + 1 >= len(lines) or lines[head + 1] != "{":
         raise Unsplittable("no function head")
-    name = HEAD.match(lines[head]).group(1)
+    name = _group1(HEAD, lines[head], "no function head")
     close = max(i for i, l in enumerate(lines) if l == "}")
     inner = lines[head + 2:close]
     first = next((i for i, l in enumerate(inner) if LABEL.match(l)), None)
@@ -127,17 +143,20 @@ def _parse(code):
     return lines[:head], prologue, body[:end], epilogue, lines[close:], name
 
 
-def _cut_points(body):
+def _cut_points(body: list[str]) -> dict[int, bool]:
     """Body line indices before which a cut is allowed, each marked True when
     the line is a label: function level, after a complete statement."""
-    cuts, depth, prev_done = {}, 0, False
+    cuts: dict[int, bool] = {}
+    depth, prev_done = 0, False
     for i, line in enumerate(body):
         code = _code_only(line).strip()
         if code.startswith("#"):
             raise Unsplittable("preprocessor line in body")
         if depth == 0 and BODY_DECL.match(code):
             raise Unsplittable("declaration in body")
-        if depth == 0 and prev_done and code:
+        # An `else` line continues the `if` above it: the lifter writes some
+        # if/else statements on two top-level lines.
+        if depth == 0 and prev_done and code and not ELSE.match(code):
             cuts[i] = bool(LABEL.match(line))
         depth += code.count("{") - code.count("}")
         if depth < 0:
@@ -149,7 +168,8 @@ def _cut_points(body):
     return cuts
 
 
-def _choose_cuts(body, cuts, labels, chunk):
+def _choose_cuts(body: list[str], cuts: dict[int, bool], labels: dict[str, int],
+                 chunk: int) -> list[int]:
     """Cut positions. Each chunk aims at `chunk` lines; within half a chunk
     either way, prefer a cut no loop back edge spans, then the fewest jumps
     crossing it, then a label over a statement boundary, then the target."""
@@ -168,11 +188,15 @@ def _choose_cuts(body, cuts, labels, chunk):
     for arr in (back, fwd):
         for i in range(1, n + 1):
             arr[i] += arr[i - 1]
-    chosen, start = [], 0
+    chosen: list[int] = []
+    start = 0
     order = sorted(cuts)
     while n - start > chunk * 3 // 2:
         target = start + chunk
-        lo, hi = start + chunk // 2, min(start + chunk * 3 // 2, n - chunk // 2)
+        # At least one line on: with one-line chunks, start (a cut itself)
+        # would otherwise be chosen again for ever.
+        lo = start + max(chunk // 2, 1)
+        hi = min(start + chunk * 3 // 2, n - chunk // 2)
         window = [c for c in order if lo <= c <= hi]
         if not window:
             later = [c for c in order if c > start and n - c >= chunk // 2]
@@ -187,7 +211,7 @@ def _choose_cuts(body, cuts, labels, chunk):
     return chosen
 
 
-def split_function(code, max_lines):
+def split_function(code: str, max_lines: int) -> tuple[str, str]:
     """(code, outcome). outcome is 'small', 'split:<chunks>' or
     'whole:<reason>'. Splits a function longer than max_lines into chunks of
     about max_lines / 2."""
@@ -199,10 +223,11 @@ def split_function(code, max_lines):
         return code, f"whole:{e}"
 
 
-def _split(code, max_lines):
+def _split(code: str, max_lines: int) -> tuple[str, str]:
     header, prologue, body, epilogue, tail, name = _parse(code)
     # C++ EH arms: a marker statement, then the label the arm resumes at.
-    arms, marked = [], []
+    arms: list[tuple[str, str]] = []
+    marked: list[str] = []
     for line in body:
         m = EH_ARM.match(line)
         if m and "setjmp" not in m.group(2):
@@ -219,14 +244,14 @@ def _split(code, max_lines):
         raise Unsplittable("prologue declaration")
     names = [v for _, v in vars_]
     for line in body:
-        c = _code_only(line)
+        text = _code_only(line)
         for v in names:
             # Only a call argument (RC_ROT's &_cf): the pointer dies with
             # the statement. Anything else could outlive a chunk.
-            for m in re.finditer(rf"&\s*{re.escape(v)}\b", c):
-                before = c[:m.start()].rstrip()
+            for m in re.finditer(rf"&\s*{re.escape(v)}\b", text):
+                before = text[:m.start()].rstrip()
                 prev = before[-1:]
-                if prev == "&" or c[m.start() + 1:m.start() + 2] == "&":
+                if prev == "&" or text[m.start() + 1:m.start() + 2] == "&":
                     continue                      # &&
                 if prev.isalnum() or prev in "_]":
                     continue                      # binary and
@@ -235,7 +260,7 @@ def _split(code, max_lines):
                     raise Unsplittable(f"address of {v}")
 
     # Entry variants (entry_stub) start with a jump to their entry label.
-    entry_label = None
+    entry_label: str | None = None
     while prologue and not prologue[-1].strip():
         prologue = prologue[:-1]
     if prologue:
@@ -245,14 +270,14 @@ def _split(code, max_lines):
             prologue = prologue[:-1]
 
     cuts = _cut_points(body)
-    labels = {}
+    labels: dict[str, int] = {}
     for i, line in enumerate(body):
         m = LABEL.match(line)
         if m:
             labels[m.group(1)] = i
     # The chunk's entry switch jumps to the resume label: it must be at
     # function level, where no block temporary is skipped.
-    catch_targets = []
+    catch_targets: list[str] = []
     for a, (_, catch) in enumerate(arms):
         if labels[f"{name}_eh{a}"] not in cuts:
             raise Unsplittable("C++ EH arm in a block")
@@ -266,7 +291,9 @@ def _split(code, max_lines):
         raise Unsplittable("no cut point")
 
     # A cut that is not at a label gets one.
-    body, placed, shift = list(body), [], 0
+    body = list(body)
+    placed: list[int] = []
+    shift = 0
     for k, c in enumerate(chosen):
         at_label = cuts[c]
         c += shift
@@ -285,9 +312,9 @@ def _split(code, max_lines):
     chunk_of = {lab: next(k for k in range(len(chunks)) if bounds[k] <= i < bounds[k + 1])
                 for lab, i in labels.items()}
 
-    entries = [set() for _ in chunks]
+    entries: list[set[str]] = [set() for _ in chunks]
     for k, ch in enumerate(chunks):
-        entries[k].add(LABEL.match(ch[0]).group(1))
+        entries[k].add(_group1(LABEL, ch[0], "chunk without a label"))
     if entry_label is not None:
         if entry_label not in chunk_of:
             raise Unsplittable("entry label missing")
@@ -301,19 +328,21 @@ def _split(code, max_lines):
                 if t in chunk_of and chunk_of[t] != k:
                     entries[chunk_of[t]].add(t)
                     cross += 1
-    ids = {}
+    ids: dict[str, int] = {}
     for k, labs in enumerate(entries):
         if len(labs) >= 1 << CHUNK_SHIFT:
             raise Unsplittable("too many entries")
         for j, lab in enumerate(sorted(labs, key=lambda x: labels[x])):
             ids[lab] = ((k + 1) << CHUNK_SHIFT) | j
 
-    def eid(lab):
+    def eid(lab: str) -> str:
         return f"0x{ids[lab]:X}u"
 
     st = f"{name}_st"
     store = "".join(f"_s->{v} = {v}; " for v in names)
-    defines, keep, cont = [], [], False
+    defines: list[str] = []
+    keep: list[str] = []
+    cont = False
     for line in prologue:
         if cont or line.lstrip().startswith("#"):
             defines.append(line)
@@ -336,7 +365,7 @@ def _split(code, max_lines):
     out.append(f"void {name}(void)")
     out.append("{")
     out.extend(keep)
-    first = entry_label or LABEL.match(chunks[0][0]).group(1)
+    first = entry_label or _group1(LABEL, chunks[0][0], "chunk without a label")
     out.append(f"    struct {st} _st = {{ {eid(first)}"
                + "".join(f", {v}" for v in names) + " };")
     out.append("    while (_st.next) {")
@@ -346,7 +375,7 @@ def _split(code, max_lines):
     # The dispatcher's catch reads and writes the locals in _st.
     in_st = re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b") if names else None
 
-    def catch_goto(m):
+    def catch_goto(m: re.Match[str]) -> str:
         return f"{{ _st.next = {eid(m.group(1))}; break; }}"
     for a, (arg, catch) in enumerate(arms):
         if in_st:
@@ -375,7 +404,7 @@ def _split(code, max_lines):
         out.append("    default: return;")
         out.append("    }")
 
-        def jump(m, k=k):
+        def jump(m: re.Match[str], k: int = k) -> str:
             t = m.group(1)
             if t in chunk_of and chunk_of[t] != k:
                 return f"{{ {store}_s->next = {eid(t)}; return; }}"
@@ -388,7 +417,7 @@ def _split(code, max_lines):
                 continue
             out.append(_sub_code(GOTO, jump, line))
         if k + 1 < len(chunks):
-            nxt = LABEL.match(chunks[k + 1][0]).group(1)
+            nxt = _group1(LABEL, chunks[k + 1][0], "chunk without a label")
             out.append(f"    {store}_s->next = {eid(nxt)}; return;")
         out.append("}")
         out.append("")

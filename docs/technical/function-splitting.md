@@ -116,8 +116,10 @@ and does better:
    statements, with a synthetic label, never inside a `do { } while (0)`
    or other braces.
 5. **Spans that must not be cut:** between an `_icall_esp` save and its
-   `RECOMP_ICALL_SAFE` (the save is a block-scoped declaration), and
-   inside any brace block.
+   `RECOMP_ICALL_SAFE` (the save is a block-scoped declaration), inside
+   any brace block, and between an `if (...) { }` line and the `else { }`
+   line after it (the lifter writes its string ops' direction-flag test
+   that way).
 
 ### Why a cut is exact, and what leaves a function whole
 

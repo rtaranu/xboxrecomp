@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -75,6 +76,25 @@ loc_00002000: ;
 }
 """
 
+# The lifter's direction-flag string ops: `if (...) { }` and `else { }` on two
+# top-level lines, one statement that no cut may separate.
+DF = """/**
+ * sub_00004000
+ */
+void sub_00004000(void)
+{
+    uint32_t ebp = 0;
+    ebp = g_ebp;
+
+loc_00004000: ;
+""" + "".join(
+    f"    eax = eax * {k + 3}u + ecx;\n"
+    f"    if (!g_df) {{ edx += eax; ecx += {k}u; }}\n"
+    f"    else {{ edx -= eax; ecx -= {k}u; }}\n" for k in range(20)) + """    ebp += edx;
+    edx ^= ebp;
+}
+"""
+
 
 def _entry_variant(code, label):
     """What entry_stub makes of a function: renamed, entered at a label."""
@@ -128,6 +148,24 @@ def test_straight_line_cut_between_statements():
         assert body.count("{") - 1 == body.count("}"), body
 
 
+def test_no_cut_before_else():
+    for n in range(4, 61):
+        code, how = split_function(DF, n)
+        assert how.startswith("split:"), (n, how)
+        assert not re.search(r"(?m)^\w+: ;\n\s*else\b", code), (n, code)
+
+
+def test_tiny_thresholds_finish():
+    # Chunks of one line: each cut must still move past the one before it.
+    # In a child process, so a regression fails instead of hanging.
+    src = ("from tools.recomp.function_split import split_function\n"
+           "from tools.recomp.test_function_split import LOOPS\n"
+           "print([split_function(LOOPS, n)[1].split(':')[0] for n in (1, 2, 3)])\n")
+    r = subprocess.run([sys.executable, "-c", src], capture_output=True, text=True,
+                       cwd=Path(__file__).resolve().parents[2], timeout=30)
+    assert r.stdout.strip() == "['split', 'split', 'split']", r.stdout + r.stderr
+
+
 def test_cuts_avoid_loops():
     # The loop at loc_00001002 runs to loc_00001020's back edges; a cut that
     # no back edge spans exists past it, at loc_00001020 or later.
@@ -141,7 +179,7 @@ HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
 #define RECOMP_NOINLINE
-static uint32_t eax, ecx, edx, g_ebp, steps;
+static uint32_t eax, ecx, edx, g_ebp, g_df, steps;
 static uintptr_t g_ptr;
 static int rot(int *cf) { int v = *cf; *cf = !v; return v; }
 """
@@ -161,7 +199,7 @@ def _compare(cases):
             src += (whole, split)[form]
             main += f"""
     for (uint32_t i = 1; i < 60; i++) {{
-        eax = 7; ecx = i; edx = 0; g_ebp = i * 5; steps = 0;
+        eax = 7; ecx = i; edx = 0; g_ebp = i * 5; g_df = i & 1; steps = 0;
         {name}();
         printf("{tag} %u %08x %08x %08x %u\\n", (unsigned)i,
                (unsigned)eax, (unsigned)ecx, (unsigned)edx, (unsigned)steps);
@@ -195,6 +233,12 @@ def test_split_runs_the_same():
         tag = f"straight{n}"
         rename = lambda c: c.replace("sub_00002000", f"sub_{tag}")
         cases[tag] = (rename(STRAIGHT), rename(code), f"sub_{tag}")
+    for n in (8, 20):
+        code, how = split_function(DF, n)
+        assert how.startswith("split:"), how
+        tag = f"df{n}"
+        rename = lambda c: c.replace("sub_00004000", f"sub_{tag}")
+        cases[tag] = (rename(DF), rename(code), f"sub_{tag}")
     # Entry variants: entered mid-function, in a chunk other than the first.
     for label in ("loc_00001010", "loc_00001020", "loc_00001030"):
         whole = _entry_variant(LOOPS, label)
