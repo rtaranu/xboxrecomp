@@ -75,7 +75,7 @@ void read()
     if (s_fresh.exchange(false))
         s_summed = 0;
     s_n = nv2a_perf_frames(s_f, NV2A_PERF_KEPT);
-    if (s_summed && now - s_summed < 500)
+    if (s_summed && now - s_summed < nv2a_vk_panel_ms())
         return;
     nv2a_perf_sum(s_f, s_n, 2000.0, &s_now);
     nv2a_perf_sum(s_f, s_n, 10000.0, &s_ten);
@@ -372,6 +372,18 @@ void draw(ImDrawData *data, VkCommandBuffer cmd)
 }
 
 }  // namespace
+
+unsigned nv2a_vk_panel_ms(void)
+{
+    static unsigned ms;
+
+    if (!ms) {
+        const char *e = getenv("RECOMP_NV2A_VK_PANEL_MS");
+
+        ms = e && atoi(e) > 0 ? (unsigned)atoi(e) : 500u;
+    }
+    return ms;
+}
 
 int nv2a_vk_panel_mode(void)
 {

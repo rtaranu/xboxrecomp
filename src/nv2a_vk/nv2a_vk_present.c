@@ -111,7 +111,7 @@ int nv2a_vk_present_filter_is(void)
 #define QUIET_MS 8u             /* looks for the video overlay's frames */
 #define OVER_W   640u           /* what that is drawn over */
 #define OVER_H   480u
-#define PANEL_MS 500u           /* the panel is drawn again, with no new picture */
+#define PANEL_MS nv2a_vk_panel_ms()     /* the panel is drawn again, with no new picture */
 #define MENU_MS  15u            /* and the menu */
 
 #define CHAIN_INSTANCE(F) \
@@ -464,6 +464,7 @@ static void panel_stop(void)
 #define MENU  0
 
 static int panel_mode(void) { return 0; }
+static unsigned nv2a_vk_panel_ms(void) { return 500u; }
 static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
 {
     (void)cmd; (void)i; (void)now; (void)wrote;
