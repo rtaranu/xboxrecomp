@@ -56,6 +56,9 @@ class BinaryImage:
 
     Provides methods for reading bytes at virtual addresses,
     translating between VA and file offsets, and querying sections.
+
+    raw_data is fixed once loaded: get_section_data and the engine's
+    block_tail_jump keep answers drawn from it.
     """
     filepath: str
     raw_data: bytes
