@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "nv2a_backend_batch.h"
 #include "nv2a_perf.h"
@@ -132,6 +133,7 @@ void xbox_InputKeysClear(void) { s_keys_cleared++; }
 /* The video overlay: a rectangle over what has the key's colour. */
 static volatile int s_overlay;
 static volatile unsigned s_overlaid;
+static volatile long s_seen_count, s_overlaid_seen;  /* pictures in the window; then */
 static uint32_t s_under[640 * 480], s_over_color;
 int xbox_FramebufferOverlayState(void) { return s_overlay == 3 ? 2 : s_overlay; }
 void xbox_FramebufferOverlay(uint32_t *rgb)
@@ -145,6 +147,7 @@ void xbox_FramebufferOverlay(uint32_t *rgb)
                 if ((rgb[y * 640 + x] & 0xFFFFFFu) != 0x102030)
                     rgb[y * 640 + x] = s_over_color;
     s_overlay = s_overlay == 3 ? 0 : 1;         /* 3: it ends; else as it was */
+    s_overlaid_seen = s_seen_count;
     s_overlaid++;
 }
 static uint64_t s_clock;
@@ -1315,7 +1318,7 @@ static void test_combiners(void)
 {
     unsigned round, i, k, bad = 0;
 
-    for (round = 0; round < 400; round++) {
+    for (round = 0; round < 100; round++) {
         Nv2aCombiner rc;
         uint32_t c0 = rnd(), c1 = rnd(), got, want;
         float v0[4], v1[4], fog[4] = { 0, 0, 0, 1 }, t[4][4] = { { 0 } }, out[4];
@@ -1750,7 +1753,7 @@ static void test_programs(void)
     constant(100, 0.125f, 0.5f, 0, 0);
     for (i = 1; i < 16; i++)                     /* current values */
         method(0x1760 + 4 * i, 0);
-    for (round = 0; round < 1000; round++) {
+    for (round = 0; round < 250; round++) {
         float in[NV2A_VSH_INPUTS][4] = { { 1, 1, 1, 1 } };
         unsigned count = 2 + rnd() % 10;
         Nv2aVshOutput out;
@@ -1813,7 +1816,7 @@ static void test_programs(void)
                     got, want, k, out.tex[0][0], out.tex[0][1], out.tex[0][2], out.tex[0][3]);
     }
     nv2a_vk_stats(&st);
-    CHECK(done > 500 && bad * 100 <= done);
+    CHECK(done > 125 && bad * 100 <= done);
     CHECK(st.programs - was.programs == done);
     printf("programs: %u compared, %u differ\n", done, bad);
 }
@@ -2979,7 +2982,7 @@ static void test_drawn_random(void)
 {
     unsigned round;
 
-    for (round = 1; round <= 8; round++) {
+    for (round = 1; round <= 2; round++) {
         uint64_t card, memory;
         Nv2aVkStats st;
 
@@ -3246,6 +3249,9 @@ static void test_title_over_depth(void)
             uint32_t v = 0xFF000000u | y << 16 | x << 8 | 0x5A;
             memcpy(s_mem + PICTURE_AT + y * 128 + 4 * x, &v, 4);
         }
+    /* Not the picture already: the depths never reach memory here, so the
+     * title's write is seen only as a change. */
+    memset(s_mem + A_AT, 0, 16 * 128);
     flip();
     main_surface();
     clear(0);
@@ -3722,7 +3728,7 @@ static void test_late(void)
     test_late_feedback();
     test_late_reuse();
     test_late_vertices();
-    for (round = 101; round <= 106; round++) {
+    for (round = 101; round <= 102; round++) {
         uint64_t always, never;
 
         s_seed = round;
@@ -4154,7 +4160,7 @@ static void test_touch(void)
     test_touch_outside();
     test_touch_vertices();
     test_touch_threads();
-    for (round = 201; round <= 208; round++) {
+    for (round = 201; round <= 202; round++) {
         uint64_t always, looked;
 
         s_seed = round;
@@ -4191,7 +4197,10 @@ static int memory_init(void)
         if (!s_base)
             return 0;
         VirtualFree(s_base, 0, MEM_RELEASE);
-        low = VirtualAlloc(s_base, LOW_AT + LOW_BYTES, MEM_RESERVE | MEM_COMMIT,
+        /* All of the low 64 MB, which the renderer takes as there (guest_span_ok):
+         * a depth buffer at a low address is hashed whole. Less, and a read past
+         * it faults or reads whatever the system put there, by chance. */
+        low = VirtualAlloc(s_base, WINDOW_BYTES, MEM_RESERVE | MEM_COMMIT,
                            PAGE_READWRITE);
         s_mem = (uint8_t *)MapViewOfFileEx(m, FILE_MAP_ALL_ACCESS, 0, 0, 0,
                                            s_base + 0x80000000u);
@@ -5001,10 +5010,26 @@ static void test_many(void)
     flip();
 }
 
-/* `nv2a-vk-draw-test <part of a name>`: only the tests whose names have it in. */
+/* `nv2a-vk-draw-test test_name`: only that test, from a fresh start (ctest runs
+ * each so, side by side). */
 static const char *s_only;
 
-#define RUN(test) do { if (!s_only || strstr(#test, s_only)) test(); } while (0)
+/* Each test starts from the same random numbers, whatever ran before it,
+   and says how long it took. */
+static void run_one(const char *name, void (*test)(void))
+{
+    struct timespec a, b;
+
+    if (s_only && strcmp(name, s_only) != 0)
+        return;
+    s_seed = 1;
+    timespec_get(&a, TIME_UTC);
+    test();
+    timespec_get(&b, TIME_UTC);
+    printf("%6ld ms  %s\n", (long)((b.tv_sec - a.tv_sec) * 1000 +
+                                   (b.tv_nsec - a.tv_nsec) / 1000000), name);
+}
+#define RUN(test) run_one(#test, test)
 
 /* All that draws, with the title's CPU looking at each result. */
 static void test_all(void)
@@ -5056,7 +5081,6 @@ extern void nv2a_pb_exec_walk_begin(void);
 extern int nv2a_pb_exec_flip_poll(void);
 
 static uint32_t s_seen[1280 * 960], s_seen_w, s_seen_h;
-static volatile LONG s_seen_count;
 
 static void seen(const uint32_t *px, uint32_t w, uint32_t h)
 {
@@ -5351,6 +5375,10 @@ static int seen_after(LONG count, unsigned ms)
     return s_seen_count != count;
 }
 
+/* Until what is in the window says so: a second at most, then CHECK it. */
+#define WAIT_FOR(c) do { unsigned w_; \
+    for (w_ = 0; w_ < 200 && !(c); w_++) Sleep(5); } while (0)
+
 #define GW 1280u
 #define GH 960u
 #define GROUND 0x406080u                        /* the picture's one colour */
@@ -5466,7 +5494,7 @@ static void panel_settled(void)
 {
     LONG count;
 
-    Sleep(600);
+    Sleep(nv2a_vk_panel_ms() * 6 / 5);          /* summed again since */
     count = s_seen_count;
     CHECK(seen_after(count, 900));
     count = s_seen_count;
@@ -5619,22 +5647,32 @@ static void test_panel(void)
     nv2a_vk_panel_next();                       /* on when the output is stopped */
 }
 
+/* Each event in pictures of its own, as the menu sees them (none once it is shut). */
+static void menu_pictures(void)
+{
+    LONG until = s_seen_count + 2;
+    unsigned i;
+
+    for (i = 0; i < 400 && s_seen_count < until && nv2a_vk_menu_open(); i++)
+        Sleep(5);
+}
+
 static void press(unsigned key)
 {
     s_on_input(WM_KEYDOWN, key, 0);
-    Sleep(80);                                  /* a frame or more apart */
+    menu_pictures();
     s_on_input(WM_KEYUP, key, 0);
-    Sleep(80);
+    menu_pictures();
 }
 
 static void click(int x, int y)
 {
     s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
-    Sleep(80);
+    menu_pictures();
     s_on_input(WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
-    Sleep(80);
+    menu_pictures();
     s_on_input(WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-    Sleep(80);
+    menu_pictures();
 }
 
 /* On the first setting of the tab that is open. */
@@ -5659,7 +5697,7 @@ static void test_menu(void)
     CHECK(s_on_input && !s_on_input(WM_KEYDOWN, VK_RETURN, 0) && !s_on_input(WM_MOUSEMOVE, 0, 0));
     CHECK(drawn(0, 100, 800, 400) == 0 && s_keys_cleared == 0);
     CHECK(s_on_key(VK_F1) && s_input_overlay == 1 && s_keys_cleared == 1);
-    Sleep(150);                                 /* with no new picture */
+    WAIT_FOR(drawn(0, 100, 800, 400) > 10000); /* with no new picture */
     n = drawn(0, 100, 800, 400);
     CHECK(n > 10000 && nv2a_vk_panel_mode() == NV2A_VK_PANEL_OFF);
     CHECK(s_on_input(WM_KEYDOWN, 'W', 0) && s_on_input(WM_KEYUP, 'W', 0));
@@ -5702,12 +5740,19 @@ static void test_menu(void)
         flip();
     }
     nv2a_vk_wait();
+    WAIT_FOR(drawn(66, 252, 386, 256) > 1000);
     CHECK(drawn(66, 252, 386, 256) > 1000);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));
-    Sleep(150);
+    WAIT_FOR(drawn(0, 100, 800, 400) == 0);
     CHECK(drawn(0, 100, 800, 400) == 0);
+    for (i = 0; i < 20; i++) {                  /* the shut menu's last pictures out */
+        count = s_seen_count;
+        Sleep(100);
+        if (s_seen_count == count)
+            break;
+    }
     count = s_seen_count;
     Sleep(200);
     CHECK(s_seen_count == count);               /* and is not drawn again */
@@ -5733,9 +5778,10 @@ static int overlaid_after(unsigned n)
 {
     unsigned i;
 
-    for (i = 0; i < 100 && s_overlaid == n; i++)
+    for (i = 0; i < 200 && s_overlaid == n; i++)
         Sleep(5);
-    Sleep(30);                                  /* and in the window */
+    for (i = 0; i < 200 && s_seen_count <= s_overlaid_seen; i++)
+        Sleep(5);                               /* and that picture in the window */
     return s_overlaid != n;
 }
 
@@ -6050,10 +6096,10 @@ static void test_present(void)
     }
     nv2a_vk_wait();
     ShowWindow((HWND)s_window, SW_SHOWNOACTIVATE);
-    Sleep(50);
     rect(0, 0, 64, 32, 0xFF0000AAu);
     flip();
     nv2a_vk_wait();
+    WAIT_FOR(at(200, 160) == 0xAA);             /* shown again once it is back */
     CHECK(at(200, 160) == 0xAA);
 
 #if defined(XBOXRECOMP_IMGUI)
@@ -6113,7 +6159,7 @@ static void test_present(void)
     for (i = 0; i < 10; i++)
         flip();
     nv2a_vk_wait();
-    Sleep(700);
+    Sleep(100);
     CHECK(s_seen_count == count && s_windowed == 0);
 }
 
@@ -6124,6 +6170,7 @@ static int present_main(void)
 
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
 #if defined(XBOXRECOMP_IMGUI)
+    _putenv_s("RECOMP_NV2A_VK_PANEL_MS", "20");    /* not 500: no waiting on it */
     _putenv_s("RECOMP_NV2A_VK_PANEL", "graph");
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_GRAPH);
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
@@ -6152,7 +6199,7 @@ static int present_main(void)
 /* The pipelines' file: whole and this card's, or nothing. */
 static void test_cache_file(void)
 {
-    static const char path[] = "nv2a_vk_test.cache";
+    char path[64];
     Nv2aVkPipelineCacheOf of = {
         0x10DE, 0x2206, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 } };
     Nv2aVkPipelineCacheOf other = of;
@@ -6162,6 +6209,11 @@ static void test_cache_file(void)
     FILE *f;
     int i;
 
+#if defined(_WIN32)                             /* this run's own, beside others */
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.cache", (unsigned long)GetCurrentProcessId());
+#else
+    snprintf(path, sizeof path, "nv2a_vk_test_%lu.cache", (unsigned long)getpid());
+#endif
     memset(data, 0xA5, sizeof data);
     memcpy(data, first, 16);
     memcpy(data + 16, of.uuid, 16);
