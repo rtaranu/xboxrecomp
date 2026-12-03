@@ -313,6 +313,23 @@ static double now_ms(void) { return (double)xbox_HostNowNs() / 1e6; }
 static int s_draw_clock;
 static double draw_ms(void) { return s_draw_clock ? now_ms() : 0.0; }
 
+/* A slow call on the executor's thread, counted with RECOMP_NV2A_VK_STATS:
+ * whether D3D's kickoff (PFB 0x100410 bit 16, which it spins on) was pending
+ * when it returned says the title waited on it. */
+static double slow_begin(void) { return draw_ms(); }
+static void slow_end(int kind, double from)
+{
+    volatile uint32_t *kick;
+
+    if (!s_draw_clock)
+        return;
+    s_stats.slow[kind]++;
+    s_stats.slow_ms[kind] += now_ms() - from;
+    kick = xbox_Nv2aRegPtr(0x100410);
+    if (kick && (*kick & 0x00010000u))
+        s_stats.slow_kicked[kind]++;
+}
+
 static uint8_t *guest(uint32_t va)
 {
     if (g.window && va - XBOX_CONTIG_BASE < XBOX_CONTIG_SIZE)
@@ -806,6 +823,7 @@ static void submit_commands(int last)
     VkTimelineSemaphoreSubmitInfo ti = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
     uint64_t number = g.submits + 1;
     VkResult r;
+    double from;
 
     if (g.recording) {
         end_rendering();
@@ -823,8 +841,12 @@ static void submit_commands(int last)
     si.pSignalSemaphores = &g.timeline;
     ti.signalSemaphoreValueCount = 1;
     ti.pSignalSemaphoreValues = &number;
+    from = slow_begin();
     nv2a_vk_present_lock(0);
+    slow_end(NV2A_VK_SLOW_LOCK, from);
+    from = slow_begin();
     r = vkQueueSubmit(g.queue, 1, &si, last ? g.f->fence : VK_NULL_HANDLE);
+    slow_end(NV2A_VK_SLOW_SUBMIT, from);
     nv2a_vk_present_unlock(0);
     if (r != VK_SUCCESS) {
         say_once(1, "the device is lost", 0);
@@ -876,6 +898,7 @@ static void frame_wait(Frame *f)
         if (vkWaitForFences(g.dev, 1, &f->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
             say_once(1, "the device is lost", 0);
         nv2a_perf_phase(phase);
+        slow_end(NV2A_VK_SLOW_WAIT, from);
         s_stats.wait_ms += now_ms() - from;
         vkResetFences(g.dev, 1, &f->fence);
         frame_clock(f);
@@ -1929,6 +1952,7 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     static const VkDynamicState dynamic[] = { VK_DYNAMIC_STATE_VIEWPORT,
                                               VK_DYNAMIC_STATE_SCISSOR };
     int phase;
+    double from;
     VkPipelineShaderStageCreateInfo st[2];
     VkPipelineVertexInputStateCreateInfo vi =
         { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
@@ -1982,8 +2006,10 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     ci.pDynamicState = &dy;
     ci.layout = g.layout;
     phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
+    from = slow_begin();
     if (vkCreateGraphicsPipelines(g.dev, g.cache, 1, &ci, NULL, made) != VK_SUCCESS)
         say_once(10, "cannot make a pipeline", format);
+    slow_end(NV2A_VK_SLOW_PIPELINE, from);
     nv2a_perf_phase(phase);
     return *made;
 }
@@ -5697,6 +5723,17 @@ static void report(void)
             (s_stats.texture_ms - was.texture_ms) / n, (s_stats.wait_ms - was.wait_ms) / n,
             (s_stats.frame_wait_ms - was.frame_wait_ms) / n,
             (s_stats.readback_ms - was.readback_ms) / n, (s_stats.gpu_ms - was.gpu_ms) / n);
+    {
+        static const char *const names[NV2A_VK_SLOW_KINDS] = { "lock", "submit", "wait", "pipeline" };
+        int k;
+
+        fprintf(stderr, "[NV2A-VK] slow calls a frame (count, ms, kickoff pending after):");
+        for (k = 0; k < NV2A_VK_SLOW_KINDS; k++)
+            fprintf(stderr, " %s %.1f %.2f %.1f%s", names[k], (s_stats.slow[k] - was.slow[k]) / n,
+                    (s_stats.slow_ms[k] - was.slow_ms[k]) / n,
+                    (s_stats.slow_kicked[k] - was.slow_kicked[k]) / n,
+                    k + 1 < NV2A_VK_SLOW_KINDS ? "," : "\n");
+    }
     was = s_stats;
 }
 
