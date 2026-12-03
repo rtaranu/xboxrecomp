@@ -154,6 +154,15 @@ enum {
     NV2A_VK_REFUSALS
 };
 
+/* Slow calls the executor's thread makes (Nv2aVkStats.slow). */
+enum {
+    NV2A_VK_SLOW_LOCK,          /* the queue, shared with the present */
+    NV2A_VK_SLOW_SUBMIT,        /* vkQueueSubmit */
+    NV2A_VK_SLOW_WAIT,          /* for the card to finish a frame */
+    NV2A_VK_SLOW_PIPELINE,      /* a pipeline made while drawing */
+    NV2A_VK_SLOW_KINDS
+};
+
 /* Their names, for lists. */
 const char *nv2a_vk_back_name(unsigned cause);
 const char *nv2a_vk_refusal_name(unsigned reason);
@@ -188,6 +197,10 @@ typedef struct {
     double vertex_ms;           /* copying vertices, programs and constants */
     double gpu_ms;              /* busy, by its own clock; 0 if it has none */
     double frame_wait_ms;       /* of wait_ms, for the GPU to finish an earlier frame */
+    /* Slow calls on the executor's thread (NV2A_VK_SLOW_*): how many, how
+     * long, and how many returned with a D3D kickoff pending (it spun). */
+    unsigned slow[NV2A_VK_SLOW_KINDS], slow_kicked[NV2A_VK_SLOW_KINDS];
+    double slow_ms[NV2A_VK_SLOW_KINDS];
 } Nv2aVkStats;
 void nv2a_vk_stats(Nv2aVkStats *out);
 
