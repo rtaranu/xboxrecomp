@@ -22,6 +22,10 @@ int  nv2a_vk_panel_mode(void);          /* from any thread, as the next */
 void nv2a_vk_panel_set(int mode);
 void nv2a_vk_panel_next(void);          /* F10 */
 
+/* How often its numbers are summed and it is drawn again with no new picture:
+ * RECOMP_NV2A_VK_PANEL_MS, 500 if not set (tests go faster). */
+unsigned nv2a_vk_panel_ms(void);
+
 /* The rest is nv2a_vk_present.c's thread's. */
 typedef struct {
     VkInstance instance;
