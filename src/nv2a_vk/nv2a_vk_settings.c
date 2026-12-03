@@ -15,7 +15,7 @@
 #include "nv2a_vk_panel.h"
 #endif
 
-static int s_wide;                      /* the console's setting, at the start */
+static int s_wide = 1;                  /* the console's setting, at the start: on */
 
 static int  scale_is(void)       { return nv2a_vk_scale_is(); }
 static void scale_set(int v)     { nv2a_vk_scale(v); }
@@ -236,7 +236,7 @@ void nv2a_vk_settings_load_from(const char *path)
 
     AcquireSRWLockExclusive(&s_lock);
     memset(s_saved, 0, sizeof s_saved);
-    s_wide = 0;
+    s_wide = 1;                         /* widescreen unless chosen off */
     if (!path || strlen(path) >= sizeof s_path)
         path = "";
     strcpy(s_path, path);

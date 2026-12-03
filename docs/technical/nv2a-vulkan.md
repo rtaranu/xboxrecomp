@@ -553,6 +553,8 @@ wins over the file; what is chosen while the title runs wins over both, and is
 saved. Tools and tests, which call
 `nv2a_vk_init()` themselves, read none; scripted runs set `RECOMP_NV2A_VK_SETTINGS=0`.
 Widescreen is what the title is told when it starts, so it is the next start's.
+It is on unless chosen off (with no file too); `RECOMP_VIDEO=0` gives 4:3
+for one run.
 
 - **Anisotropy** is the title's, or at least the chosen one for a texture with
   mip levels, linear in and between texels, whose levels the title does not
