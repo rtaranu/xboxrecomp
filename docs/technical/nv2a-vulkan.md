@@ -491,9 +491,11 @@ are next drawn to.
   eight times a frame; the rest of that frame stays with the samples.
 - *Which depth buffers:* 320x200 or larger, not square, and not of a surface the
   title itself has anti-aliased. Others are a texture's: environment maps, shadows.
-  Neither is one drawn into without a colour surface, until there is one. One that
-  grows from a small to a large one, or becomes one of these, loses its depths, as at
-  a change of scale.
+  Neither is one drawn into without a colour surface, until there is one, nor one
+  drawn into only for a surface the title anti-aliases, until a plain surface uses
+  it: then both draw into its samples (a title may draw a pass at its own 2x2 into
+  the scene's buffers). One that grows from a small to a large one, or becomes one
+  of these, loses its depths, as at a change of scale.
 - *Edges on the centre of a pixel* of a flat picture go through the edge of one, as
   they go through the first drawn one's centre in a larger picture: it is covered
   whole or not at all. Its coordinates are half a drawn pixel on.

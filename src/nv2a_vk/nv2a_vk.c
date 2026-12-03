@@ -137,6 +137,7 @@ typedef struct {
     uint64_t memory, memory_frame;      /* hash of its guest memory, and g.frame + 1 */
     uint32_t samples;           /* of img's pixels */
     int      alone;             /* never drawn into with a colour surface */
+    int      title_aa;          /* only with surfaces the title anti-aliases itself */
     int      reciprocal;        /* the image has 1 over each depth: zeta_holds() */
     float    fresh;             /* the only depth in it, over the largest, or -1 */
     Image    img;
@@ -2650,7 +2651,7 @@ static Zeta *zeta_for(const Nv2aTarget *t, const Surface *s)
     Image old;
     VkImageLayout old_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t i, w = s->w, h = s->h, old_w = 0, old_h = 0, old_samples = 1;
-    int alone = s == &s_nothing;
+    int alone = s == &s_nothing, title_aa = t->aa_sx * t->aa_sy != 1;
 
     if (!t->zeta_va)
         return NULL;
@@ -2660,11 +2661,18 @@ static Zeta *zeta_for(const Nv2aTarget *t, const Surface *s)
         else if (s_zetas[i].va == t->zeta_va)
             z = &s_zetas[i];
     }
-    if (z && !alone && z->alone) {
+    /* A buffer first drawn into alone, or for a surface the title anti-aliases,
+     * gets several samples once a plain surface uses it too. */
+    if (z && !alone && (z->alone || (z->title_aa && !title_aa))) {
         z->alone = 0;
+        z->title_aa = title_aa;
         if (z->samples != samples_for(t, z->w, z->h)) {     /* its depths are lost */
+            w = w > z->w ? w : z->w;                        /* not its size */
+            h = h > z->h ? h : z->h;
             end_rendering();
             retire(&z->img, 0, 0);
+            if (z->one.image)
+                retire(&z->one, 0, 0);
             memset(z, 0, sizeof *z);
             spare = z;
             z = NULL;
@@ -2716,6 +2724,7 @@ static Zeta *zeta_for(const Nv2aTarget *t, const Surface *s)
         z->version = 0;
         z->format.bytes = 0;                /* nothing in it yet */
         z->alone = alone;
+        z->title_aa = title_aa && !alone;
         z->reciprocal = 0;
         z->fresh = 1.0f;
     }
