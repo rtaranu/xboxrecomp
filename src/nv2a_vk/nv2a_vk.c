@@ -5277,6 +5277,16 @@ static void fill_draw(GpuDraw *d, const Nv2aRawBatch *b)
         if (depth_scale(&z, &d->surface[2]))
             d->flags |= 1024;
     }
+    /* With no depth buffer a depth only decides what is cut, and the GPU cuts
+     * at SET_CLIP_MAX, which may lie past the format's largest depth (a 24-bit
+     * range with a 16-bit format). Not handled: a range from other than 0, and
+     * one past the format with a depth buffer. */
+    if (!zeta_used()) {
+        float most = as_float(reg[0x0398 / 4]);
+
+        if (most > 0.0f && 1.0f / most < d->surface[2] && !(d->flags & 1024))
+            d->surface[2] = 1.0f / most;
+    }
     if (rc) {
         memcpy(d->color_icw, rc->color_icw, sizeof d->color_icw);
         memcpy(d->alpha_icw, rc->alpha_icw, sizeof d->alpha_icw);
