@@ -31,6 +31,9 @@ REFUSALS = ("POSIX", "needs an objdump")
 EXTRA = {"cmake_d3d8_consumer": ["-DXBOXRECOMP_D3D8_TEST_MODE=EXTERNAL"] if os.name == "nt" else []}
 # Built inside the toolkit's own build (src/d3d adds it), not on its own.
 NOT_STANDALONE = {"d3d8_smoke"}
+# Tests that judge the kernel by how fast threads wake: built with the
+# rest, run one at a time once everything else is done.
+TIMED = {"guest_cpu", "irq_safe_points"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("projects", nargs="*")
@@ -92,8 +95,18 @@ def first(log, words):
     return ""
 
 
+def ctest(name, jobs):
+    b = os.path.join(args.out, name)
+    log = os.path.join(b, "ctest.log")
+    if run(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
+            "--output-on-failure", "--timeout", "60", "-j", str(jobs)], log) != 0:
+        return [f"{name}: ctest: {first(log, ('tests passed',))} (see {log})"]
+    return []
+
+
 def one(p):
-    """Configure, build and test one project: (name, passed, refusal, failures)."""
+    """Configure, build and test one project: (name, passed, refusal, failures).
+    A TIMED project is only built here; its ctest runs at the end."""
     name = os.path.basename(p)
     b = os.path.join(args.out, name)
     os.makedirs(b, exist_ok=True)
@@ -108,10 +121,8 @@ def one(p):
         build += ["--", "-k", "0", "-j", str(per_job)]
     if run(build, log) != 0:
         fails.append(f"{name}: build: {first(log, ('error', 'Error'))}")
-    log = os.path.join(b, "ctest.log")
-    if run(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
-            "--output-on-failure", "--timeout", "60", "-j", str(os.cpu_count() or 2)], log) != 0:
-        fails.append(f"{name}: ctest: {first(log, ('tests passed',))} (see {log})")
+    if name not in TIMED:
+        fails += ctest(name, os.cpu_count() or 2)
     return name, not fails, "", fails
 
 
@@ -136,13 +147,24 @@ with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
     work = [pool.submit(one, p) for p in sorted(projects, key=lambda p: not p.endswith("nv2a_vk"))]
     if not args.no_pytest:
         work.insert(0, pool.submit(pytest))
+    built = []
     for f in concurrent.futures.as_completed(work):
         name, ok, why, fails = f.result()
         if why:
             refused.append(f"{name}: {why}")
         failed += fails
+        if ok and name in TIMED:
+            built.append(name)
+            continue
         passed += ok and name != "pytest"
         print(f"{name}: {'refuses' if why else 'ok' if ok else 'FAIL'}", flush=True)
+
+# The timed tests alone, one test at a time, on an otherwise quiet machine.
+for name in sorted(built):
+    fails = ctest(name, 1)
+    failed += fails
+    passed += not fails
+    print(f"{name} (alone): {'ok' if not fails else 'FAIL'}", flush=True)
 
 # Where the time went: the slowest steps, so the next speed-up is measured.
 steps = sorted(spent.items(), key=lambda kv: -kv[1])
