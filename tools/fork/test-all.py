@@ -1,7 +1,7 @@
 """Build and run every test the toolkit has: each standalone CMake project
 under tests/ (and tools/nv2a_replay) on its own, then pytest tools/.
 
-    python tools/fork/test-all.py [--out DIR] [--vulkan DIR] [--imgui DIR] [project ...]
+    python tools/fork/test-all.py [-j N] [--out DIR] [--vulkan DIR] [--imgui DIR] [project ...]
 
 Run it before pushing integration (FORK.md, "Working rules"): the root
 build covers two of these projects, so a link break in the others (a stub
@@ -14,7 +14,9 @@ purpose (POSIX-only, a mingw objdump) are listed and not counted.
 Exit status 1 when anything else fails to configure, build or pass.
 """
 import argparse
+import concurrent.futures
 import glob
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -38,6 +40,8 @@ ap.add_argument("--vulkan", default=os.path.join(ROOT, "..", "deps", "vulkan", "
 ap.add_argument("--imgui", default=os.path.join(ROOT, "..", "deps", "imgui"),
                 help="Dear ImGui, for the menu and panel code paths")
 ap.add_argument("--no-pytest", action="store_true")
+ap.add_argument("-j", "--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2),
+                help="projects at once (default: half the cores)")
 args = ap.parse_args()
 
 projects = sorted(os.path.dirname(p) for p in glob.glob(os.path.join(ROOT, "tests", "*", "CMakeLists.txt")))
@@ -56,13 +60,19 @@ if os.path.isdir(args.imgui):
     opts += [f"-DXBOXRECOMP_IMGUI={os.path.abspath(args.imgui)}"]
 
 
+spent = {}                                      # log path: seconds
+
+
 def run(cmd, log):
+    t = time.time()
     with open(log, "w", encoding="utf-8", errors="replace") as f:
         try:
             return subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
                                   creationflags=LOW, timeout=1800).returncode
         except subprocess.TimeoutExpired:
             return "timeout"
+        finally:
+            spent[log] = time.time() - t
 
 
 def refusal(log):
@@ -82,38 +92,65 @@ def first(log, words):
     return ""
 
 
-failed, refused, passed = [], [], 0
-t0 = time.time()
-for p in projects:
+def one(p):
+    """Configure, build and test one project: (name, passed, refusal, failures)."""
     name = os.path.basename(p)
     b = os.path.join(args.out, name)
     os.makedirs(b, exist_ok=True)
     log = os.path.join(b, "configure.log")
     if run(["cmake", "-S", p, "-B", os.path.join(b, "build")] + gen + opts + EXTRA.get(name, []), log) != 0:
         why = refusal(log)
-        if why:
-            refused.append(f"{name}: {why}")
-        else:
-            failed.append(f"{name}: configure: {first(log, ('Error', 'error'))}")
-        continue
+        return name, False, why, [] if why else [f"{name}: configure: {first(log, ('Error', 'error'))}"]
+    fails = []
     log = os.path.join(b, "build.log")
     build = ["cmake", "--build", os.path.join(b, "build"), "--config", "Release"]
     if gen:
-        build += ["--", "-k", "0"]
+        build += ["--", "-k", "0", "-j", str(per_job)]
     if run(build, log) != 0:
-        failed.append(f"{name}: build: {first(log, ('error', 'Error'))}")
+        fails.append(f"{name}: build: {first(log, ('error', 'Error'))}")
     log = os.path.join(b, "ctest.log")
     if run(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
-            "--output-on-failure", "--timeout", "300"], log) != 0:
-        failed.append(f"{name}: ctest: {first(log, ('tests passed',))} (see {log})")
-    elif not any(f.startswith(name + ":") for f in failed):
-        passed += 1
-    print(f"{name}: {'FAIL' if any(f.startswith(name + ':') for f in failed) else 'ok'}", flush=True)
+            "--output-on-failure", "--timeout", "60", "-j", str(os.cpu_count() or 2)], log) != 0:
+        fails.append(f"{name}: ctest: {first(log, ('tests passed',))} (see {log})")
+    return name, not fails, "", fails
 
-if not args.no_pytest:
+
+def pytest():
     log = os.path.join(args.out, "pytest.log")
-    if run([sys.executable, "-m", "pytest", os.path.join(ROOT, "tools"), "-q", "-p", "no:cacheprovider"], log) != 0:
-        failed.append(f"pytest: {first(log, (' failed',))} (see {log})")
+    # On every core with pytest-xdist (pip install pytest-xdist); one at a time without.
+    side = ["-n", "auto"] if importlib.util.find_spec("xdist") else []
+    if run([sys.executable, "-m", "pytest", os.path.join(ROOT, "tools"), "-q", "-p", "no:cacheprovider"]
+           + side, log) != 0:
+        return "pytest", False, "", [f"pytest: {first(log, (' failed',))} (see {log})"]
+    return "pytest", True, "", []
+
+
+# Projects run side by side: a configure uses one core, so one at a time
+# leaves most of the machine idle. Each build gets its share of the cores.
+jobs = max(1, args.jobs)
+per_job = max(2, (os.cpu_count() or 2) // jobs)
+failed, refused, passed = [], [], 0
+t0 = time.time()
+with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+    # The longest first: nv2a_vk's tests are many, each in a process of its own.
+    work = [pool.submit(one, p) for p in sorted(projects, key=lambda p: not p.endswith("nv2a_vk"))]
+    if not args.no_pytest:
+        work.insert(0, pool.submit(pytest))
+    for f in concurrent.futures.as_completed(work):
+        name, ok, why, fails = f.result()
+        if why:
+            refused.append(f"{name}: {why}")
+        failed += fails
+        passed += ok and name != "pytest"
+        print(f"{name}: {'refuses' if why else 'ok' if ok else 'FAIL'}", flush=True)
+
+# Where the time went: the slowest steps, so the next speed-up is measured.
+steps = sorted(spent.items(), key=lambda kv: -kv[1])
+with open(os.path.join(args.out, "times.txt"), "w") as f:
+    for log, t in steps:
+        f.write(f"{t:7.1f} s  {os.path.relpath(log, args.out)}\n")
+for kind in ("configure", "build", "ctest", "pytest"):
+    print(f"{kind}: {sum(t for log, t in steps if kind in os.path.basename(log)):.0f} s in all")
 
 print(f"\n{passed} projects passed, {len(refused)} refuse this host, "
       f"{len(failed)} failures, {time.time() - t0:.0f} s")
