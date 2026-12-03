@@ -4,6 +4,7 @@
  *
  *   nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]
  *               [--bmp out.bmp] [--raw out.bin] [--expect in.bin]
+ *               [--mem <hex va> <bytes> out.bin]
  *
  * --mode says how far the executor goes, and so where its time goes:
  *   walk       every command, no vertices (a batch back end takes each batch)
@@ -16,7 +17,9 @@
  *
  * --bmp and --raw write the frame shown by the last flip, read in the colour
  * format it was drawn in (16-bit ones too); --expect compares it with a --raw
- * file and fails if a pixel differs.
+ * file and fails if a pixel differs. --mem writes guest memory as the last
+ * pass left it (on vulkan, after the surfaces are stored): a target the frame
+ * drew into and then sampled, for one.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -540,6 +543,8 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
+    const char *mem_out = NULL;
+    uint32_t mem_va = 0, mem_bytes = 0;
     int repeat = 1, i, status = 0;
     uint32_t words = 0, w, h, format, bytes;
     double best = 0.0, sum = 0.0;
@@ -550,6 +555,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--bmp") && i + 1 < argc) bmp = argv[++i];
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
+        else if (!strcmp(argv[i], "--mem") && i + 3 < argc) {
+            mem_va = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            mem_bytes = (uint32_t)strtoul(argv[i + 2], NULL, 0);
+            mem_out = argv[i + 3];
+            i += 3;
+        }
         else if (!path) path = argv[i];
         else path = "";
     }
@@ -557,7 +568,7 @@ int main(int argc, char **argv)
                             && strcmp(mode, "vulkan") && strcmp(mode, "walk"))) {
         fprintf(stderr, "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk]"
                         " [--repeat N]\n                   [--bmp out.bmp] [--raw out.bin]"
-                        " [--expect in.bin]\n");
+                        " [--expect in.bin]\n                   [--mem <hex va> <bytes> out.bin]\n");
         return 2;
     }
     if (!memory_init() || !load(path)) {
@@ -625,6 +636,14 @@ int main(int argc, char **argv)
     if (s_batches)
         printf(", %u batches, %u vertices", s_batches, s_vertices);
     printf("\n");
+    if (mem_out) {
+        FILE *f = fopen(mem_out, "wb");
+
+        if (!f || fwrite(s_mem + mem_va, mem_bytes, 1, f) != 1)
+            status = 1;
+        if (f)
+            fclose(f);
+    }
     format = shown_format(&w, &h);
     bytes = format_bytes(format);
     if (!h)                             /* not drawn here: the largest clip sent */
