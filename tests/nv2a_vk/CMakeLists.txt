@@ -24,14 +24,23 @@ if(XBOXRECOMP_NV2A_VK)
     if(NOT WIN32)
         target_link_libraries(nv2a-vk-draw-test PRIVATE m pthread dl)
     endif()
-    add_test(NAME nv2a-vk-draw COMMAND nv2a-vk-draw-test)
-    set_tests_properties(nv2a-vk-draw PROPERTIES SKIP_RETURN_CODE 77)
-    add_test(NAME nv2a-vk-shader-compile COMMAND nv2a-vk-draw-test)
-    set_tests_properties(nv2a-vk-shader-compile PROPERTIES SKIP_RETURN_CODE 77
-        ENVIRONMENT RECOMP_NV2A_VK_SHADER_COMPILE=sync)
+    # Each test on its own, from a fresh start, so they run side by side and
+    # none depends on what another left: once as it is, once with every
+    # pipeline of a state's own made before its draw.
+    file(STRINGS nv2a_vk_draw_test.c runs REGEX "RUN\\(test_[a-z0-9_]+\\)")
+    string(REGEX MATCHALL "test_[a-z0-9_]+" runs "${runs}")
+    list(REMOVE_DUPLICATES runs)
+    foreach(t IN LISTS runs)
+        add_test(NAME nv2a-vk-draw.${t} COMMAND nv2a-vk-draw-test ${t})
+        add_test(NAME nv2a-vk-shader-compile.${t} COMMAND nv2a-vk-draw-test ${t})
+        set_tests_properties(nv2a-vk-draw.${t} nv2a-vk-shader-compile.${t} PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
+        set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES
+            ENVIRONMENT RECOMP_NV2A_VK_SHADER_COMPILE=sync)
+    endforeach()
     if(WIN32)                           # opens a window, off the screen
         add_test(NAME nv2a-vk-present COMMAND nv2a-vk-draw-test present)
-        set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     endif()
 endif()
 if(MSVC)
