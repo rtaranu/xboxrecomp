@@ -353,6 +353,25 @@ static void test_coverage(void)
     CHECK(wrong == 0);
 }
 
+/* No depth buffer and a 16-bit depth format, with the clip range at 24 bits:
+ * a depth past 65535 but within the range is drawn, one past the range cut. */
+static void test_depth_past_format(void)
+{
+    flip();
+    clear(0xFF000000u);
+    surface(COLOR_AT, W, H, W * 4, 0x0118);      /* A8R8G8B8, Z16, pitch */
+    method(0x0214, 0);                           /* no depth buffer */
+    method(0x030C, 0);
+    diffuse(0xFF00FF00u);
+    quad(0, 0, 4, 4, 8388608.0f, 1, 1);          /* 2^23 */
+    diffuse(0xFFFF0000u);
+    quad(4, 0, 8, 4, 20000000.0f, 1, 1);         /* past SET_CLIP_MAX */
+    flip();
+    CHECK(pixel(1, 1) == 0xFF00FF00u && pixel(5, 1) == 0xFF000000u);
+    main_surface();
+    flip();
+}
+
 static void test_depth(void)
 {
     clear(0xFF000000u);
@@ -5038,6 +5057,7 @@ static void test_all(void)
     RUN(test_clear);
     RUN(test_coverage);
     RUN(test_depth);
+    RUN(test_depth_past_format);
     RUN(test_float_depth);
     RUN(test_stencil);
     RUN(test_cull);
