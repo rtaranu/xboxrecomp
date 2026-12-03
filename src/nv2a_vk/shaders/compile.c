@@ -135,5 +135,8 @@ int main(int argc, char **argv)
     one(out, argv[1], "rearrange.vert", "nv2a_vk_rearrange_vert_spv", GLSLANG_STAGE_VERTEX, "");
     one(out, argv[1], "place.frag", "nv2a_vk_place_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     one(out, argv[1], "depths.frag", "nv2a_vk_depths_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
+    one(out, argv[1], "zeta.frag", "nv2a_vk_zeta_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
+    one(out, argv[1], "zeta.frag", "nv2a_vk_zeta_stencil_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define STENCIL\n");
     return fclose(out) != 0;
 }

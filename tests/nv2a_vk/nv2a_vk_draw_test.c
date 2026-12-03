@@ -3342,6 +3342,41 @@ static void test_depth_kinds(void)
     method(0x1E6C, 0);
     method(0x1E70, 0);
     pass(4);
+
+    /* A surface's pixels, then its memory a depth buffer: they are its depths. */
+    paint(B_AT, 16, 16, 64, 0x0128, 0x3D09005Au);  /* 4000000, stencil 0x5A */
+    rect(8, 0, 16, 16, 0xFFFFFF00u);
+    surface(C_AT, 16, 16, 64, 0x0128);
+    method(0x0214, B_AT);
+    method(0x1D90, 0);
+    method(0x1D94, 0xF0);
+    method(0x030C, 1);
+    method(0x0354, 0x201);                       /* less, not written */
+    method(0x035C, 0);
+    diffuse(0xFFFFFFFFu);
+    quad(0, 0, 16, 8, 4000010.0f, 1, 1);
+    diffuse(0xFF0000FFu);
+    quad(0, 8, 16, 16, 3999990.0f, 1, 1);
+    method(0x030C, 0);
+    texels(C_AT, 0x12, 16, 16, 64);
+    CHECK(pixel(3, 3) == 0 && pixel(12, 3) == 0xFFFFFFFFu);
+    CHECK(pixel(3, 12) == 0xFF0000FFu && pixel(12, 12) == 0xFF0000FFu);
+    /* Cleared since: the clear's. */
+    paint(B_AT, 16, 16, 64, 0x0128, 0xFFFFFF00u);
+    surface(C_AT, 16, 16, 64, 0x0128);
+    method(0x0214, B_AT);
+    method(0x1D90, 0);
+    method(0x1D8C, 0);
+    method(0x1D94, 0xF3);
+    method(0x030C, 1);
+    diffuse(0xFFFFFFFFu);
+    quad(0, 0, 16, 16, 10.0f, 1, 1);
+    method(0x030C, 0);
+    method(0x0354, 0x207);
+    texels(C_AT, 0x12, 16, 16, 64);
+    CHECK(pixel(3, 3) == 0 && pixel(12, 12) == 0);
+    method(0x1E70, 0);
+    pass(4);
     main_surface();
 }
 
