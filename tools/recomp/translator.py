@@ -686,7 +686,7 @@ class FunctionTranslator:
                 if not raw_bytes:
                     continue
                 instructions = self.disasm.disassemble_function(
-                    raw_bytes, caller, end)
+                    raw_bytes, caller, end, cache=True)
             # Linear decoding runs on through inline data and past exits;
             # only reachable code names constants, and a callback accepted for
             # its linear ret also takes its tables and callees from it.
@@ -1446,7 +1446,8 @@ class FunctionTranslator:
                 end = info.get("end", start)
                 raw_bytes = self._read_func_bytes(start, end)
                 instructions = (
-                    self.disasm.disassemble_function(raw_bytes, start, end)
+                    self.disasm.disassemble_function(
+                        raw_bytes, start, end, cache=True)
                     if raw_bytes else [])
                 known = {}
             for insn in instructions:
@@ -1575,7 +1576,7 @@ class FunctionTranslator:
                 and not insn.operands[0].mem_base
                 and start <= insn.operands[0].mem_disp < upper
                 for insn in self.disasm.disassemble_function(
-                    raw_bytes, start, end)):
+                    raw_bytes, start, end, cache=True)):
             return None
         recovered = self._recover_cfg(start, upper, set(), set())
         if recovered is None or not recovered[1]:
@@ -2895,7 +2896,8 @@ class FunctionTranslator:
 
         # Disassemble
         instructions = (recovered["instructions"] if recovered else
-                        self.disasm.disassemble_function(raw_bytes, start, end))
+                        self.disasm.disassemble_function(
+                            raw_bytes, start, end, cache=True))
         if not instructions:
             return [], []
         authoritative_jump_tables = self._authoritative_jump_tables(
@@ -2924,7 +2926,7 @@ class FunctionTranslator:
                         break
                     resync.update(new_missing)
                     instructions = self.disasm.disassemble_function(
-                        raw_bytes, start, end, resync=resync)
+                        raw_bytes, start, end, resync=resync, cache=True)
                     if not instructions:
                         return [], []
                     (imm_refs, computed_jump_edges, debug_slide_int3s,
@@ -2999,7 +3001,7 @@ class FunctionTranslator:
                 break
             resync.update(new_missing)
             instructions = self.disasm.disassemble_function(
-                raw_bytes, start, end, resync=resync)
+                raw_bytes, start, end, resync=resync, cache=True)
             if not instructions:
                 return [], []
             (imm_refs, computed_jump_edges, debug_slide_int3s,
