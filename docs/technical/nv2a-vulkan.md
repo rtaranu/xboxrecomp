@@ -448,7 +448,12 @@ envytools' (`nv10_3d.xml`, `nv20_3d.xml`), the stage programs
   shadow map through a colour surface. Where a depth buffer and a surface share
   memory, the one drawn into last is meant; a depth buffer last drawn into more
   than 60 frames ago is not sampled as colours, as the title may have put a texture
-  there since.
+  there since. A depth buffer drawn with after an A8R8G8B8 surface was drawn into
+  its memory takes that surface's pixels as its depths first (`shaders/zeta.frag`),
+  and as its stencils where the card has `VK_EXT_shader_stencil_export` (otherwise
+  they stay as they were); only where the two have one pitch and neither is
+  swizzled. OutRun 2 copies its depths into a small surface that way, and tests its
+  tyre smoke against them.
 - *Volumes of DXT blocks,* in `NV_texture_compression_vtc`'s order. No title has
   shown one.
 

@@ -1,5 +1,6 @@
 // A depth buffer's depths and stencils as the A8R8G8B8 texels of the same 32
-// bits. (Colours as depths, the other way, are place.frag's.)
+// bits. (Colours as depths, the other way, are place.frag's, and zeta.frag's
+// into a depth buffer.)
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_samplerless_texture_functions : require

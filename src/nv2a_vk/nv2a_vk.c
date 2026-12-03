@@ -251,6 +251,8 @@ static struct {
     int rhythm_capped;          /* this frame's slots for the rhythm are used */
     VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, place_frag, cutout_frag;
     VkShaderModule depths_frag, w_vert, w_prog, fixed, w_fixed;
+    VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
+    int has_stencil_export;
     VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
     int cpu_vertices, textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
@@ -1953,7 +1955,7 @@ static Surface *surface_new(uint32_t va, uint32_t pitch, uint32_t color, uint32_
     return s;
 }
 
-/* All of a picture drawn by `frag`. */
+/* All of a picture drawn by `frag`: colours, or into D32_SFLOAT_S8_UINT, depths. */
 static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderModule frag,
                                    uint32_t samples)
 {
@@ -1977,6 +1979,8 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
         { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     VkPipelineDynamicStateCreateInfo dy =
         { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    VkPipelineDepthStencilStateCreateInfo ds =
+        { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     VkPipelineRenderingCreateInfo rc = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
 
@@ -2000,8 +2004,21 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     cb.pAttachments = &at;
     dy.dynamicStateCount = 2;
     dy.pDynamicStates = dynamic;
-    rc.colorAttachmentCount = 1;
-    rc.pColorAttachmentFormats = &format;
+    if (format == VK_FORMAT_D32_SFLOAT_S8_UINT) {   /* depths, and the shader's stencils */
+        ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE;
+        ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        ds.stencilTestEnable = (VkBool32)g.has_stencil_export;
+        ds.front.compareOp = VK_COMPARE_OP_ALWAYS;
+        ds.front.passOp = VK_STENCIL_OP_REPLACE;
+        ds.front.compareMask = ds.front.writeMask = 0xFF;
+        ds.back = ds.front;
+        rc.depthAttachmentFormat = rc.stencilAttachmentFormat = format;
+        ci.pDepthStencilState = &ds;
+    } else {
+        rc.colorAttachmentCount = 1;
+        rc.pColorAttachmentFormats = &format;
+        ci.pColorBlendState = &cb;
+    }
     ci.pNext = &rc;
     ci.stageCount = 2;
     ci.pStages = st;
@@ -2010,7 +2027,6 @@ static VkPipeline picture_pipeline(VkPipeline *made, VkFormat format, VkShaderMo
     ci.pViewportState = &vp;
     ci.pRasterizationState = &rs;
     ci.pMultisampleState = &ms;
-    ci.pColorBlendState = &cb;
     ci.pDynamicState = &dy;
     ci.layout = g.layout;
     phase = nv2a_perf_phase(NV2A_PERF_PIPELINES);
@@ -2242,7 +2258,8 @@ static int surface_many(Surface *s)
     s->many_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     s->newest = IN_ONE;
     return image_make(&s->many, s_classes[s->cls].format,
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                      | VK_IMAGE_USAGE_SAMPLED_BIT,     /* zeta_from_colours */
                       COLOR_BIT, s->w * g.scale, s->h * g.scale, 1, 1, 1, g.samples, 0, "rgba");
 }
 
@@ -4534,8 +4551,85 @@ static float zeta_holds(const Zeta *z, const Nv2aVkDepth *d, float depth)
     return z->reciprocal ? (float)(1.0 / (v < 1.0 ? 1.0 : v)) : depth;
 }
 
+/* A depth buffer whose memory a surface was drawn into since its own depths: the
+ * title means that surface's pixels as depths (it copied depths there to test
+ * against). They go into the buffer, where the two are laid out alike. */
+static void zeta_from_colours(Zeta *z, const Nv2aVkDepth *d, const Nv2aTarget *t)
+{
+    static VkPipeline made[NV2A_VK_SAMPLES + 1];
+    VkRenderingAttachmentInfo za = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    VkMemoryBarrier2 mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    VkViewport vp;
+    Surface *s = NULL;
+    uint32_t push[2], i;
+
+    for (i = 0; i < MAX_SURFACES; i++)
+        if (s_surfaces[i].valid && s_surfaces[i].drawn > z->drawn
+            && overlaps(&s_surfaces[i], z->va, (uint64_t)t->zeta_pitch * z->h)
+            && (!s || s_surfaces[i].drawn > s->drawn))
+            s = &s_surfaces[i];
+    if (!s)
+        return;
+    if (s == g.surf || s->va != z->va || s->bpp != 4 || d->bytes != 4 || s->swizzled
+        || ((t->format >> 8) & 0xF) == 2 || s->pitch != t->zeta_pitch) {
+        say_once(20, "depth buffer over a surface laid out otherwise, depths kept", z->va);
+        return;
+    }
+    if (!picture_pipeline(&made[z->samples], VK_FORMAT_D32_SFLOAT_S8_UINT, g.zeta_frag,
+                          z->samples))
+        return;
+    end_rendering();
+    begin_recording();
+    push[1] = (d->is_float ? 2u : 0u) | (z->reciprocal ? 4u : 0u);
+    if (s->newest == IN_MANY) {         /* one sample: averaged, the bytes are no depth */
+        to_layout(&s->many, COLOR_BIT, &s->many_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!view_for_now(s->many.image, s_classes[s->cls].format, COLOR_BIT, &push[0]))
+            return;
+        push[1] |= 8u;
+    } else {
+        surface_layout(s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!view_for_now(s->img.image, s_classes[s->cls].format, COLOR_BIT, &push[0]))
+            return;
+    }
+    to_layout(&z->img, ZS_BITS, &z->layout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    mb.srcStageMask = mb.dstStageMask = ALL_GRAPHICS;
+    mb.srcAccessMask = ANY_WRITE;
+    mb.dstAccessMask = ANY_ACCESS;
+    di.memoryBarrierCount = 1;
+    di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(g.cmd, &di);
+    za.imageView = z->img.view;
+    za.imageLayout = z->layout;
+    za.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    za.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ri.renderArea.extent.width = (s->w < z->w ? s->w : z->w) * g.scale;
+    ri.renderArea.extent.height = (s->h < z->h ? s->h : z->h) * g.scale;
+    ri.layerCount = 1;
+    ri.pDepthAttachment = ri.pStencilAttachment = &za;
+    vkCmdBeginRendering(g.cmd, &ri);
+    memset(&vp, 0, sizeof vp);
+    vp.width = (float)ri.renderArea.extent.width;
+    vp.height = (float)ri.renderArea.extent.height;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(g.cmd, 0, 1, &vp);
+    vkCmdSetScissor(g.cmd, 0, 1, &ri.renderArea);
+    vkCmdBindPipeline(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, made[z->samples]);
+    vkCmdBindDescriptorSets(g.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, 0, 1, &g.set,
+                            0, NULL);
+    vkCmdPushConstants(g.cmd, g.layout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof push, push);
+    vkCmdDraw(g.cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(g.cmd);
+    z->fresh = -1.0f;
+    zeta_drawn(z, d, t);
+    s_stats.card_copies++;
+}
+
 /* Before a batch that is drawn in depth: the first one after a clear says what its
- * depths are like. */
+ * depths are like, and a surface drawn over its memory since, what they are. */
 static void zeta_for_batch(const Nv2aRawBatch *b)
 {
     const Nv2aRenderState *r = b->state;
@@ -4543,6 +4637,8 @@ static void zeta_for_batch(const Nv2aRawBatch *b)
     Zeta *z = zeta_used();
     int w = by_w(b->regs);
 
+    if (z && r->stencil_enable && !r->depth_test_enable)
+        zeta_from_colours(z, &depth, b->target);
     if (!z || !r->depth_test_enable || (!r->depth_write && r->depth_func == 0x207))
         return;
     if (z->reciprocal != w && (z->fresh >= 0.0f || w)) {
@@ -4563,6 +4659,7 @@ static void zeta_for_batch(const Nv2aRawBatch *b)
         vkCmdClearAttachments(g.cmd, 1, &at, 1, &cr);
         z->version++;
     }
+    zeta_from_colours(z, &depth, b->target);
     if (r->depth_write)
         z->fresh = -1.0f;
 }
@@ -6417,7 +6514,7 @@ typedef struct {
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT parts;
 } Features;
 
-typedef struct { int border, smooth_lines, parts; } Extras;
+typedef struct { int border, smooth_lines, parts, stencil_export; } Extras;
 
 static void features_chain(Features *x)
 {
@@ -6450,6 +6547,7 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         have.lines.pNext = have.v13.pNext;
         have.v13.pNext = &have.lines;
     }
+    extra->stencil_export = has_extension(phys, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
     extra->parts = has_extension(phys, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME)
                 && has_extension(phys, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
     if (extra->parts) {
@@ -6563,7 +6661,9 @@ static int create_device(void)
         ext[exts++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
         ext[exts++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
     }
-    more = nv2a_vk_present_device_extensions(&n);
+    if (extra.stencil_export)
+        ext[exts++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
+    more =nv2a_vk_present_device_extensions(&n);
     for (i = 0; i < n; i++)
         ext[exts++] = more[i];
     q = 32;
@@ -6583,6 +6683,7 @@ static int create_device(void)
     g.has_border = extra.border;
     g.has_smooth_lines = extra.smooth_lines;
     g.has_parts = extra.parts;
+    g.has_stencil_export = extra.stencil_export;
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;
     g.has_logic_ops = chosen.f.features.logicOp;
     g.has_sample_shading = chosen.f.features.sampleRateShading;
@@ -6777,6 +6878,11 @@ static int create_shaders(void)
     ci.codeSize = sizeof nv2a_vk_place_frag_spv;
     ci.pCode = nv2a_vk_place_frag_spv;
     if (vkCreateShaderModule(g.dev, &ci, NULL, &g.place_frag) != VK_SUCCESS)
+        return 0;
+    ci.codeSize = g.has_stencil_export ? sizeof nv2a_vk_zeta_stencil_frag_spv
+                                       : sizeof nv2a_vk_zeta_frag_spv;
+    ci.pCode = g.has_stencil_export ? nv2a_vk_zeta_stencil_frag_spv : nv2a_vk_zeta_frag_spv;
+    if (vkCreateShaderModule(g.dev, &ci, NULL, &g.zeta_frag) != VK_SUCCESS)
         return 0;
     ci.codeSize = sizeof nv2a_vk_depths_frag_spv;
     ci.pCode = nv2a_vk_depths_frag_spv;
