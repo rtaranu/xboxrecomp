@@ -245,6 +245,9 @@ static struct {
     uint32_t counted;           /* queries begun */
     int counting;               /* the last of them is open */
     uint64_t answer_at;         /* the submission the last report needs */
+    uint64_t recorded_ns;       /* when what is recording now began */
+    uint32_t recorded_draws;    /* draws in it */
+    int rhythm_capped;          /* this frame's slots for the rhythm are used */
     VkShaderModule vert, prog, frag, depth_frag, rearrange_vert, place_frag, cutout_frag;
     VkShaderModule depths_frag, w_vert, w_prog, fixed, w_fixed;
     VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
@@ -802,6 +805,10 @@ static void begin_recording(void)
     g.recording = 1;
     g.bound_pipe = VK_NULL_HANDLE;
     g.last_valid = 0;
+    g.recorded_ns = xbox_HostNowNs();
+    g.recorded_draws = 0;
+    if (!g.f->used)
+        g.rhythm_capped = 0;
 }
 
 static void end_rendering(void)
@@ -5732,7 +5739,11 @@ static void report(void)
             fprintf(stderr, " %s %.1f %.2f %.1f%s", names[k], (s_stats.slow[k] - was.slow[k]) / n,
                     (s_stats.slow_ms[k] - was.slow_ms[k]) / n,
                     (s_stats.slow_kicked[k] - was.slow_kicked[k]) / n,
-                    k + 1 < NV2A_VK_SLOW_KINDS ? "," : "\n");
+                    k + 1 < NV2A_VK_SLOW_KINDS ? "," : "");
+        fprintf(stderr, "; rhythm %.1f by age, %.1f by draws, capped in %.0f%% of frames\n",
+                (s_stats.rhythm_age - was.rhythm_age) / n,
+                (s_stats.rhythm_draws - was.rhythm_draws) / n,
+                100.0 * (s_stats.rhythm_capped - was.rhythm_capped) / n);
     }
     was = s_stats;
 }
@@ -6148,12 +6159,70 @@ static int vk_touched(const GuestTouch *t)
     return 1;
 }
 
+/* Submits on a rhythm (docs/technical/nv2a-vulkan-submits.md, part 1): what
+ * is recorded goes to the card once it is RECOMP_NV2A_SUBMIT_AGE_US old or
+ * holds RECOMP_NV2A_SUBMIT_DRAWS draws, so the card starts early and an
+ * answer waits at most about that long. The age unset: 2000 us; the draws
+ * unset: off; 0: off. Until slots are pooled it never waits for the card: it
+ * stops for the frame once RHYTHM_SLOTS of its submissions are used, leaving
+ * the rest for reports. */
+#define RHYTHM_SLOTS (FRAME_SUBMITS - 4u)
+#define SUBMIT_AGE_US_DEFAULT 2000
+static uint64_t s_submit_age_ns;
+static uint32_t s_submit_draws;
+
+static int rhythm_due(void)
+{
+    if (!g.recording || g.lost)
+        return 0;
+    if (s_submit_draws && g.recorded_draws >= s_submit_draws)
+        return 2;
+    if (s_submit_age_ns && xbox_HostNowNs() - g.recorded_ns >= s_submit_age_ns)
+        return 1;
+    return 0;
+}
+
+/* Inside enter() and leave(). */
+static void rhythm(void)
+{
+    int due = rhythm_due();
+
+    if (!due)
+        return;
+    if (g.f->used + 1 >= RHYTHM_SLOTS) {
+        if (!g.rhythm_capped) {
+            g.rhythm_capped = 1;
+            s_stats.rhythm_capped++;
+        }
+        return;
+    }
+    submit_commands(0);
+    if (due == 2)
+        s_stats.rhythm_draws++;
+    else
+        s_stats.rhythm_age++;
+}
+
+static void vk_poll(void)
+{
+    if (g.rhythm_capped || !rhythm_due())
+        return;
+    enter();
+    rhythm();
+    leave();
+}
+
 static int vk_draw(const Nv2aRawBatch *b)
 {
     int drawn;
 
     enter();
     drawn = draw(b);
+    if (drawn && g.recording) {
+        g.recorded_draws++;
+        if (!g.rhythm_capped)
+            rhythm();
+    }
     leave();
     return drawn;
 }
@@ -6750,7 +6819,7 @@ static int create_commands(void)
 
 static const Nv2aBatchBackend s_batches = {
     NV2A_BATCH_VERSION, vk_draw, vk_clear, vk_report_clear, vk_report, vk_idle, vk_memory_freed,
-    vk_blit
+    vk_blit, vk_poll
 };
 static const Nv2aBackend s_rest;        /* only for present_sync */
 
@@ -6780,6 +6849,14 @@ int nv2a_vk_init(void)
                           g.show_queue == g.queue, g.timeline);
     e = getenv("RECOMP_NV2A_VK_STATS");
     s_draw_clock = e && strcmp(e, "0") != 0;
+    e = getenv("RECOMP_NV2A_SUBMIT_AGE_US");
+    {
+        long long us = e ? atoll(e) : SUBMIT_AGE_US_DEFAULT;
+
+        s_submit_age_ns = us > 0 ? (uint64_t)us * 1000u : 0;
+    }
+    e = getenv("RECOMP_NV2A_SUBMIT_DRAWS");
+    s_submit_draws = e && atol(e) > 0 ? (uint32_t)atol(e) : 0;
     e = getenv("RECOMP_NV2A_VK_CHECK");
     s_check = e && strcmp(e, "0") != 0;
     e = getenv("RECOMP_NV2A_VK_SCALE");

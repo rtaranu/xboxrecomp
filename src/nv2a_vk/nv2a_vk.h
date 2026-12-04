@@ -179,6 +179,8 @@ typedef struct {
     unsigned touches;           /* by the title's CPU, of guarded pages */
     unsigned reports;           /* visibility tests taken */
     unsigned early;             /* submissions before the flip, for their sake */
+    unsigned rhythm_age, rhythm_draws;  /* submissions on the rhythm, by which limit */
+    unsigned rhythm_capped;     /* frames whose slots for the rhythm ran out */
     unsigned readbacks;         /* surfaces copied to guest memory */
     unsigned mid_frame;         /* of those, before a flip asked for it */
     unsigned back_by[NV2A_VK_BACK_CAUSES];      /* of readbacks, why */
