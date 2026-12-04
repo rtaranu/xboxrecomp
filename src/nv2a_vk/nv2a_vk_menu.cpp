@@ -103,7 +103,12 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "console for: 60 fps runs a game that asks for 30 at up to 60, 30 fps one that asks "
       "for 60 at up to 30. A game that times itself by counting frames then runs fast or "
       "slow.\nOnly with flip pacing (RECOMP_FLIP_PACING).",
-      { "As the game asks", "60 fps", "30 fps", "20 fps" } } };
+      { "As the game asks", "60 fps", "30 fps", "20 fps" } },
+    { "Exact depth",
+      "Works out depth in double precision, for surfaces so close together that the "
+      "graphics card's own precision makes them flicker through each other. Costs GPU time."
+      "\nOnly on cards with double precision and fragment shader barycentrics.",
+      { "Off", "On" } } };
 
 const char *label(int which, int value)
 {
@@ -298,6 +303,9 @@ void window(void)
                     choice(NV2A_VK_SET_ALPHA_TEST_AA);
                     ImGui::EndDisabled();
                     choice(NV2A_VK_SET_ANISO);
+                    ImGui::BeginDisabled(!nv2a_vk_exact_depth_can());
+                    choice(NV2A_VK_SET_EXACT_DEPTH);
+                    ImGui::EndDisabled();
                     ImGui::EndTable();
                 }
                 ImGui::EndTabItem();

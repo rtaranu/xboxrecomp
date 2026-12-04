@@ -553,6 +553,7 @@ renderer has no w-buffer.
 ## Settings
 
 `src/nv2a_vk/nv2a_vk_settings.c`: scale, antialiasing, cut-outs, anisotropy,
+exact depth,
 the picture's aspect ratio, the console's widescreen setting, the window's filter
 and vsync, fullscreen, and the performance panel's mode, in `nv2a.ini` beside
 the executable. Only what was chosen is written. A setting's environment variable
@@ -566,6 +567,14 @@ for one run.
 - **Anisotropy** is the title's, or at least the chosen one for a texture with
   mip levels, linear in and between texels, whose levels the title does not
   clamp to the first. What is nearest (text, pixel art, depths) stays so.
+- **Exact depth** (`exact_depth`, off by default) draws triangles with their own
+  shaders: the vertex program in double, its depth passed to the fragment shader as
+  two floats per corner and interpolated there from the corners' differences
+  (fragment shader barycentrics, float-float sums), written as `gl_FragDepth`.
+  Surfaces one to four steps of a 24-bit depth buffer apart otherwise swap where
+  the GPU interpolates in float. Not for draws with a polygon offset (the depth
+  bias would be lost), a w-buffer, lines or points. A game may turn it on before
+  the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menu** (`nv2a_vk_menu.cpp`, F1, in a build with `XBOXRECOMP_IMGUI`) is
   drawn in the panel's Dear ImGui context, by the thread that presents. The
   window's thread hands it the messages (`xbox_FramebufferWindowOnInput()`); the

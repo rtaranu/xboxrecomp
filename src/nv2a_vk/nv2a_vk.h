@@ -62,6 +62,16 @@ int nv2a_vk_scale_is(void);
 void nv2a_vk_anisotropy(int most);
 int nv2a_vk_anisotropy_is(void);
 
+/* Depth worked out in double in the vertex program and interpolated exactly in
+ * the fragment shader, for surfaces a few depth steps apart that the GPU's float
+ * steps would swap (RECOMP_NV2A_VK_EXACT_DEPTH=off|on). Triangles without a
+ * polygon offset or a w-buffer only; slower, and it needs a card with doubles
+ * and fragment shader barycentrics (_can). Off by default. Any thread, any
+ * time: from the next batch on. */
+void nv2a_vk_exact_depth(int on);
+int nv2a_vk_exact_depth_is(void);
+int nv2a_vk_exact_depth_can(void);
+
 /* Samples of a pixel where the title draws with a depth buffer as large as a
  * picture, 1, 2, 4 or 8, or what the card has below that; what it draws without
  * depths keeps its pixels. And whether the fragment's program runs for each of them

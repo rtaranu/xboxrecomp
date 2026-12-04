@@ -132,6 +132,23 @@ int main(int argc, char **argv)
         "#define EACH\n");
     one(out, argv[1], "batch.frag", "nv2a_vk_each_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
         "#define EACH\n#define DEPTH_REPLACE\n");
+    /* The exact depth (nv2a_vk_exact_depth()): the same, with EXACT_DEPTH. */
+    one(out, argv[1], "batch.vert", "nv2a_vk_x_vert_spv", GLSLANG_STAGE_VERTEX,
+        "#define EXACT_DEPTH\n");
+    one(out, argv[1], "program.vert", "nv2a_vk_x_prog_spv", GLSLANG_STAGE_VERTEX,
+        "#define EXACT_DEPTH\n");
+    one(out, argv[1], "fixed.vert", "nv2a_vk_x_fixed_spv", GLSLANG_STAGE_VERTEX,
+        "#define EXACT_DEPTH\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_x_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_x_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define DEPTH_REPLACE\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_x_cutout_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define CUTOUT\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_x_each_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define EACH\n");
+    one(out, argv[1], "batch.frag", "nv2a_vk_x_each_depth_frag_spv", GLSLANG_STAGE_FRAGMENT,
+        "#define EXACT_DEPTH\n#define EACH\n#define DEPTH_REPLACE\n");
     one(out, argv[1], "rearrange.vert", "nv2a_vk_rearrange_vert_spv", GLSLANG_STAGE_VERTEX, "");
     one(out, argv[1], "place.frag", "nv2a_vk_place_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     one(out, argv[1], "depths.frag", "nv2a_vk_depths_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
