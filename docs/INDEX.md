@@ -51,6 +51,7 @@ One per stage, in the order you run them.
 - [A Vulkan Rasteriser for the Pushbuffer Executor](technical/nv2a-vulkan.md) — Drawing the executor's batches with Vulkan: licensing, the batch hand-off, steps and performance rules (design)
 - [Vulkan Rasteriser: Surfaces, Textures and Waiting](technical/nv2a-vulkan-sync.md) — Which copy of a picture is newer, when it is copied back to guest memory, and when the GPU is waited for (design)
 - [Vulkan Rasteriser: One Rule for Overlapping Surfaces](technical/nv2a-vulkan-overlaps.md) — Placing one surface's pixels into another's shape on the card, instead of a rule per case (design, built)
+- [Replaying a Captured Frame](technical/nv2a-replay.md) — `nv2a-replay`: a captured frame again on Vulkan or the CPU, its pictures, timing, and the draws behind a pixel
 
 ### Microsoft's own recompiler
 
@@ -110,3 +111,4 @@ Where to look when a title does something and says nothing about why.
 | runs out of memory as the CRT heap grows | [The Heap Grows Only on 487](technical/kernel-replacement.md#the-heap-grows-only-on-487) |
 | slows to 1 FPS some minutes into a level | [Counters Outlive 32 Bits](technical/kernel-replacement.md#counters-outlive-32-bits) |
 | reports ABI violations in CRT helpers | [Reports RECOMP_ABI_CHECK Always Gives](pipeline/06-debugging.md#reports-recomp_abi_check-always-gives) |
+| draws a wrong picture, or flickers | capture it and [find the draw](technical/nv2a-replay.md#finding-a-draw) |
