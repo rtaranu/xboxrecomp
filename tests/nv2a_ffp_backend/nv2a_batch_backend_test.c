@@ -519,6 +519,13 @@ static void test_refusal_and_removal(void)
 
 int main(void)
 {
+    /* The back end is told of a report each time the walk catches up, not
+     * after the default quiet time: what test_reports counts. */
+#if defined(_WIN32)
+    _putenv_s("RECOMP_NV2A_REPORT_QUIET_US", "0");
+#else
+    setenv("RECOMP_NV2A_REPORT_QUIET_US", "0", 1);
+#endif
     configure();
     test_registration();
     test_fixed_function();

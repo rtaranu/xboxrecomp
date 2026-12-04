@@ -609,6 +609,103 @@ static uint32_t answer(uint32_t n)
     return word(REPORT_AT + 16 * n + 8);
 }
 
+/* ---- when the back end submits (docs/technical/nv2a-vulkan-submits.md) ----
+ * Each needs a switch read at start: main() sets it when the test runs on its
+ * own, and it does nothing otherwise. */
+
+extern void nv2a_pb_exec_idle_poll(void);
+
+/* The executor's idle passes, until the answer is in. */
+static int answered_polling(uint32_t n)
+{
+    unsigned ms;
+
+    for (ms = 0; ms < 2000 && !answered(n); ms++) {
+        nv2a_pb_exec_idle_poll();
+        Sleep(1);
+    }
+    return answered(n);
+}
+
+/* A submit switch is on: unset (its default) when it has one, or above 0. */
+static int switch_on(const char *name, int has_default)
+{
+    const char *e = getenv(name);
+
+    return e ? atoi(e) > 0 : has_default;
+}
+
+/* RECOMP_NV2A_REPORT_QUIET_US, by default: not when the walk catches up, once
+ * it is quiet. */
+static void test_report_quiet(void)
+{
+    Nv2aVkStats was, st;
+
+    if (!switch_on("RECOMP_NV2A_REPORT_QUIET_US", 1))
+        return;
+    flip();
+    clear(0xFF000000u);
+    nv2a_vk_stats(&was);
+    count_on();
+    rect(0, 0, 10, 10, 0xFFFFFFFFu);
+    ask(0);
+    nv2a_pb_exec_idle();
+    nv2a_vk_stats(&st);
+    CHECK(st.early == was.early);                /* not yet */
+    CHECK(answered_polling(0) && word(REPORT_AT + 8) == 100);
+    nv2a_vk_stats(&st);
+    CHECK(st.early == was.early + 1 && st.flushes == was.flushes);
+    flip();
+}
+
+/* RECOMP_NV2A_SUBMIT_AGE_US: an answer nobody waits for still comes. */
+static void test_rhythm_age(void)
+{
+    Nv2aVkStats was, st;
+
+    if (!switch_on("RECOMP_NV2A_SUBMIT_AGE_US", 0) || switch_on("RECOMP_NV2A_REPORT_QUIET_US", 1))
+        return;
+    flip();
+    clear(0xFF000000u);
+    nv2a_vk_stats(&was);
+    count_on();
+    rect(0, 0, 10, 10, 0xFFFFFFFFu);
+    ask(0);
+    CHECK(answered_polling(0) && word(REPORT_AT + 8) == 100);
+    nv2a_vk_stats(&st);
+    CHECK(st.rhythm_age >= was.rhythm_age + 1 && st.early == was.early);
+    flip();
+}
+
+/* RECOMP_NV2A_SUBMIT_DRAWS=4: a submission every 4 draws, until the frame's
+ * slots for it are used; never a wait, and the picture as drawn. */
+static void test_rhythm_draws(void)
+{
+    Nv2aVkStats was, st;
+    uint32_t i;
+
+    if (!switch_on("RECOMP_NV2A_SUBMIT_DRAWS", 0))
+        return;
+    flip();
+    nv2a_vk_stats(&was);
+    for (i = 0; i < 4; i++)
+        rect(0, 0, 4, 4, 0xFF000000u | i);
+    nv2a_vk_stats(&st);
+    CHECK(st.rhythm_draws == was.rhythm_draws + 1);
+    for (i = 0; i < 80; i++)
+        rect((float)(i % 8), 0, (float)(i % 8) + 1, 1, 0xFF000000u | i);
+    nv2a_vk_stats(&st);
+    CHECK(st.rhythm_draws == was.rhythm_draws + 11);    /* 16 slots, 4 kept */
+    CHECK(st.rhythm_capped == was.rhythm_capped + 1);
+    CHECK(st.flushes == was.flushes);
+    count_on();                                  /* a report still has room */
+    rect(10, 10, 12, 12, 0xFFFFFFFFu);
+    ask(0);
+    CHECK(answer(0) == 4);
+    flip();
+    CHECK(pixel(7, 0) == (0xFF000000u | 79) && pixel(0, 0) == (0xFF000000u | 72));
+}
+
 static void test_reports(void)
 {
     Nv2aVkStats was, st;
@@ -5065,6 +5162,9 @@ static void test_all(void)
     RUN(test_logic);
     RUN(test_alpha);
     RUN(test_reports);
+    RUN(test_report_quiet);
+    RUN(test_rhythm_age);
+    RUN(test_rhythm_draws);
     RUN(test_perf);
     RUN(test_formats);
     RUN(test_dither);
@@ -6337,6 +6437,38 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1)
         s_only = argv[1];
+    {
+        /* Every test runs with the submit switches off (0), answering each
+         * report when the walk catches up, as the tests were written; the
+         * switches' own tests turn theirs on, and test_report_quiet leaves
+         * both unset, so it runs with the defaults. */
+        static const char *const names[] = {
+            "RECOMP_NV2A_REPORT_QUIET_US", "RECOMP_NV2A_SUBMIT_AGE_US", "RECOMP_NV2A_SUBMIT_DRAWS",
+        };
+        static const struct { const char *test, *name, *value; } switches[] = {
+            { "test_report_quiet", "RECOMP_NV2A_REPORT_QUIET_US", NULL },
+            { "test_report_quiet", "RECOMP_NV2A_SUBMIT_AGE_US", NULL },
+            { "test_rhythm_age", "RECOMP_NV2A_SUBMIT_AGE_US", "50" },
+            { "test_rhythm_draws", "RECOMP_NV2A_SUBMIT_DRAWS", "4" },
+        };
+        unsigned i, j;
+
+        for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+            const char *value = "0";
+
+            for (j = 0; j < sizeof switches / sizeof switches[0]; j++)
+                if (s_only && strcmp(s_only, switches[j].test) == 0 && strcmp(names[i], switches[j].name) == 0)
+                    value = switches[j].value;
+#if defined(_WIN32)
+            _putenv_s(names[i], value ? value : "");    /* "" removes it */
+#else
+            if (value)
+                setenv(names[i], value, 1);
+            else
+                unsetenv(names[i]);
+#endif
+        }
+    }
     RUN(test_cache_file);
 #if defined(_WIN32)
     _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");

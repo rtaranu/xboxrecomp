@@ -986,14 +986,52 @@ void nv2a_batch_report(void *to, uint64_t time, uint32_t pixels)
 #endif
 }
 
+/* RECOMP_NV2A_REPORT_QUIET_US=<us>: the back end is told of a taken report
+ * once the walk has had nothing new for that long, when the title may be
+ * waiting for its answer, not each time the walk catches up. Unset: 25 us;
+ * 0: at once. (docs/technical/nv2a-vulkan-submits.md, part 2.) */
+#define REPORT_QUIET_US_DEFAULT 25
+static int64_t s_report_quiet_ns = -1;
+static uint64_t s_caught_up_ns;
+
+static int64_t report_quiet_ns(void)
+{
+    if (s_report_quiet_ns < 0) {
+        const char *e = getenv("RECOMP_NV2A_REPORT_QUIET_US");
+        int64_t us = e ? atoll(e) : REPORT_QUIET_US_DEFAULT;
+
+        s_report_quiet_ns = us > 0 ? us * 1000 : 0;
+    }
+    return s_report_quiet_ns;
+}
+
+static void report_idle(void)
+{
+    s_report_taken = 0;
+    if (s_batch_backend && s_batch_backend->idle)
+        s_batch_backend->idle();
+}
+
 /* From the thread that walks the pushbuffer, once it has walked all of it. */
 void nv2a_pb_exec_idle(void)
 {
     if (!s_report_taken)
         return;
-    s_report_taken = 0;
-    if (s_batch_backend && s_batch_backend->idle)
-        s_batch_backend->idle();
+    if (report_quiet_ns()) {
+        s_caught_up_ns = xbox_HostNowNs();
+        return;
+    }
+    report_idle();
+}
+
+/* From the same thread, on each pass that found nothing new to walk. */
+void nv2a_pb_exec_idle_poll(void)
+{
+    if (s_batch_backend && s_batch_backend->poll)
+        s_batch_backend->poll();
+    if (s_report_taken && report_quiet_ns()
+            && xbox_HostNowNs() - s_caught_up_ns >= (uint64_t)report_quiet_ns())
+        report_idle();
 }
 
 /* From the allocator, on the thread that freed the block. */

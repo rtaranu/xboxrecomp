@@ -2004,6 +2004,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                             g == put ? "" : "  (GPU behind)");
                     fflush(stderr);
                 }
+            } else {
+                extern void nv2a_pb_exec_idle_poll(void);
+
+                nv2a_pb_exec_idle_poll();
             }
         }
         if (s_nv2a_trace) {

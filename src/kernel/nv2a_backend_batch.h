@@ -28,7 +28,7 @@
 #include "nv2a_vsh_interp.h"
 
 /* Goes up with every change to the structures below. */
-#define NV2A_BATCH_VERSION 4u
+#define NV2A_BATCH_VERSION 5u
 
 /* What is being drawn into. Unlike Nv2aSurface's, the fields needed to find a
  * pixel in memory are all here. */
@@ -150,6 +150,9 @@ typedef struct {
     /* A 2D copy while the back end draws: its surfaces may be newer than
      * guest memory. Nonzero: done; 0: the copy is dropped. */
     int (*blit)(const Nv2aBlit *b);
+    /* The walk found nothing new on this pass. Called often, from the thread
+     * that walks: return at once unless there is something to do. */
+    void (*poll)(void);
 } Nv2aBatchBackend;
 
 /* Register (or, with NULL, remove) the back end; as nv2a_backend_register, to
