@@ -4,7 +4,7 @@
  *
  *   nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]
  *               [--bmp out.bmp] [--raw out.bin] [--expect in.bin]
- *               [--mem <hex va> <bytes> out.bin]
+ *               [--mem <hex va> <bytes> out.bin] [--frames prefix]
  *
  * --mode says how far the executor goes, and so where its time goes:
  *   walk       every command, no vertices (a batch back end takes each batch)
@@ -19,7 +19,8 @@
  * format it was drawn in (16-bit ones too); --expect compares it with a --raw
  * file and fails if a pixel differs. --mem writes guest memory as the last
  * pass left it (on vulkan, after the surfaces are stored): a target the frame
- * drew into and then sampled, for one.
+ * drew into and then sampled, for one. --frames writes every frame shown, as
+ * <prefix>0000.bmp on, in one pass (on vulkan each waits for the GPU: not timed).
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -131,6 +132,8 @@ static int find(const Resolved *in, uint32_t n, uint32_t offset, uint32_t *va)
 }
 
 static uint32_t s_shown_va, s_shown_pitch, s_flips;
+static const char *s_frames;            /* --frames: where each shown frame goes */
+static int s_vulkan;
 
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
 uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -356,15 +359,23 @@ static uint32_t run(size_t at, uint32_t method, uint32_t *p, uint32_t most, size
 /* One pass over the file. Returns the milliseconds its commands took, the
  * ones that only set the state up excluded (at the start, and after each
  * gap where frames were left out). */
+static void frame_out(void);
+
 static double play(uint32_t *words)
 {
     size_t at, next;
-    uint32_t type;
+    uint32_t type, flips = s_flips;
     double spent = 0.0, from = now_ms();
     int setting_up = 0;
 
     *words = 0;
     for (at = 8; (type = record(at, &next)) != 0; at = next) {
+        if (s_flips != flips && s_frames) {     /* --frames: the one just shown */
+            spent += now_ms() - from;
+            frame_out();
+            from = now_ms();
+        }
+        flips = s_flips;
         if (type == NV2A_CAPTURE_WORD) {
             uint32_t subch = u32(at + 4), method = u32(at + 8), param = u32(at + 12);
             uint32_t p[128], n;
@@ -405,6 +416,8 @@ static double play(uint32_t *words)
             from = now_ms();
         }
     }
+    if (s_flips != flips && s_frames)
+        frame_out();
     return spent + (now_ms() - from);
 }
 
@@ -562,6 +575,45 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
     return fclose(f) == 0;
 }
 
+/* The shown surface's size and colour format. */
+static uint32_t shown_size(uint32_t *w, uint32_t *h, uint32_t *bytes)
+{
+    static uint32_t clip_w, clip_h;
+    uint32_t format = shown_format(w, h);
+
+    *bytes = format_bytes(format);
+    if (!*h || !*w) {                   /* not drawn here: the largest clip sent */
+        if (!clip_h) {
+            clip_h = shown_clip(0x0204);
+            clip_w = shown_clip(0x0200);
+        }
+        if (!*h)
+            *h = clip_h;
+        if (!*w)
+            *w = clip_w;
+    }
+    if (!*w || *w > s_shown_pitch / *bytes)
+        *w = s_shown_pitch / *bytes;
+    return format;
+}
+
+/* --frames: <prefix>NNNN.bmp, numbered by flip from 0 across passes. */
+static void frame_out(void)
+{
+    static unsigned n;
+    char name[1024];
+    uint32_t w, h, bytes, format;
+
+#if defined(XBOXRECOMP_NV2A_VK)
+    if (s_vulkan)
+        nv2a_vk_store();
+#endif
+    format = shown_size(&w, &h, &bytes);
+    snprintf(name, sizeof name, "%s%04u.bmp", s_frames, n++);
+    if (s_shown_va && h && !write_bmp(name, w, h, format, shown_row(0), s_shown_pitch))
+        fprintf(stderr, "cannot write %s\n", name);
+}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
@@ -580,6 +632,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--bmp-full") && i + 1 < argc) bmp_full = argv[++i];
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) s_frames = argv[++i];
         else if (!strcmp(argv[i], "--mem") && i + 3 < argc) {
             mem_va = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             mem_bytes = (uint32_t)strtoul(argv[i + 2], NULL, 0);
@@ -594,7 +647,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk]"
                         " [--repeat N]\n                   [--bmp out.bmp] [--bmp-full out.bmp]"
                         " [--raw out.bin]"
-                        " [--expect in.bin]\n                   [--mem <hex va> <bytes> out.bin]\n");
+                        " [--expect in.bin]\n                   [--mem <hex va> <bytes> out.bin]"
+                        " [--frames prefix]\n");
         return 2;
     }
     if (!memory_init() || !load(path)) {
@@ -605,6 +659,7 @@ int main(int argc, char **argv)
 #if defined(XBOXRECOMP_NV2A_VK)
         if (!nv2a_vk_init())
             return 77;                  /* no Vulkan here: a skipped test */
+        s_vulkan = 1;
 #else
         fprintf(stderr, "built without XBOXRECOMP_NV2A_VK\n");
         return 77;
@@ -617,7 +672,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "--bmp-full needs --mode vulkan\n");
         return 2;
     }
-    if (bmp || bmp_full || raw || expect)
+    if (bmp || bmp_full || raw || expect || s_frames)
         nv2a_pb_exec_set_capture(&s_hooks);     /* the shown surface's format */
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     for (i = 0; i < repeat; i++) {
@@ -676,14 +731,7 @@ int main(int argc, char **argv)
         if (f)
             fclose(f);
     }
-    format = shown_format(&w, &h);
-    bytes = format_bytes(format);
-    if (!h)                             /* not drawn here: the largest clip sent */
-        h = shown_clip(0x0204);
-    if (!w)
-        w = shown_clip(0x0200);
-    if (!w || w > s_shown_pitch / bytes)
-        w = s_shown_pitch / bytes;
+    format = shown_size(&w, &h, &bytes);
     if (bmp || bmp_full || raw || expect)
         printf("shown 0x%08X, %u bytes a row, %u x %u, colour format %u (%u bytes a pixel)\n",
                s_shown_va, s_shown_pitch, w, h, format, bytes);
