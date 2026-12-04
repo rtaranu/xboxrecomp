@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "nv2a_vk_present.h"
 #include "nv2a_vk_settings.h"
@@ -256,15 +257,16 @@ void nv2a_vk_present_watch(void (*fn)(const uint32_t *px, uint32_t w, uint32_t h
     s_watch = fn;
 }
 
-static void dump(const uint32_t *px, uint32_t w, uint32_t h)
+static void write_bmp(const char *name, const uint32_t *px, uint32_t w, uint32_t h)
 {
-    static unsigned n;
     uint32_t head[13] = { 0 };
-    char name[512];
+    char part[MAX_PATH + 8];
     FILE *f;
 
-    snprintf(name, sizeof name, "%s%04u.bmp", getenv("RECOMP_NV2A_VK_PRESENT_DUMP"), n++);
-    f = fopen(name, "wb");
+    /* under another name until it is whole, so whoever waits for it never
+     * reads half a file */
+    snprintf(part, sizeof part, "%s.part", name);
+    f = fopen(part, "wb");
     if (!f)
         return;
     head[0] = 54 + w * h * 4;
@@ -276,7 +278,71 @@ static void dump(const uint32_t *px, uint32_t w, uint32_t h)
     fwrite("BM", 1, 2, f);
     fwrite(head, 4, 13, f);
     fwrite(px, 4, (size_t)w * h, f);
+    if (fclose(f) == 0)
+        MoveFileExA(part, name, MOVEFILE_REPLACE_EXISTING);
+}
+
+static void dump(const uint32_t *px, uint32_t w, uint32_t h)
+{
+    static unsigned n;
+    char name[512];
+
+    snprintf(name, sizeof name, "%s%04u.bmp", getenv("RECOMP_NV2A_VK_PRESENT_DUMP"), n++);
+    write_bmp(name, px, w, h);
+}
+
+/* RECOMP_NV2A_VK_SHOT=<file>: each line appended to it is a path, and the next
+ * picture the window gets is written there as a BMP (to every path asked for
+ * since the last one). Read by the present thread only; nothing is read back
+ * from the card until a line comes. The picture is the title's next one, or
+ * the last one again once it has drawn none for SHOT_IDLE_MS; a thread of
+ * its own waits for the copy and writes the files.
+ * Limits: the file is only appended to, a line at a time, each under MAX_PATH
+ * and 4 KB; a failed write is not noticed; each picture in flight holds a
+ * thread and a buffer; shots in flight at exit are lost. */
+#define SHOT_POLL_MS 25u
+#define SHOT_IDLE_MS 100u
+#define SHOT_MAX 16
+static struct {
+    const char *file;
+    long long pos;              /* read up to */
+    ULONGLONG polled;
+    ULONGLONG since;            /* the first pending one came */
+    char next[SHOT_MAX][MAX_PATH];
+    int pending;                /* of next[] */
+    int said;                  /* that the window cannot be read */
+} s_shot;
+
+static void shot_poll(void)
+{
+    char buf[4096], *line, *end;
+    FILE *f;
+    size_t n;
+
+    if (!s_shot.file || GetTickCount64() - s_shot.polled < SHOT_POLL_MS)
+        return;
+    s_shot.polled = GetTickCount64();
+    f = fopen(s_shot.file, "rb");
+    if (!f)
+        return;
+    _fseeki64(f, s_shot.pos, SEEK_SET);
+    n = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
+    buf[n] = 0;
+    /* whole lines only; past SHOT_MAX pending, the last one is replaced */
+    for (line = buf; (end = strchr(line, '\n')) != NULL; line = end + 1) {
+        s_shot.pos += end + 1 - line;
+        *end = 0;
+        if (end > line && end[-1] == '\r')
+            end[-1] = 0;
+        if (*line) {
+            int i = s_shot.pending < SHOT_MAX ? s_shot.pending++ : SHOT_MAX - 1;
+
+            snprintf(s_shot.next[i], sizeof s_shot.next[i], "%s", line);
+            if (i == 0)
+                s_shot.since = s_shot.polled;
+        }
+    }
 }
 
 /* ---- the swap chain ------------------------------------------------------ */
@@ -502,19 +568,86 @@ static int read_make(Read *r)
     return 0;
 }
 
-static void read_done(Read *r, Slot *s)
-{
-    uint32_t *px = (uint32_t *)r->map;
-    uint32_t i, n = p.size.width * p.size.height;
+/* A shot's read-back, done by a thread of its own: it waits for the copy
+ * (p.blits reaching blit) and writes the files, so the present thread waits
+ * for neither the card nor the disk. */
+typedef struct {
+    Read read;
+    uint64_t blit;
+    uint32_t w, h;
+    int rgba, n;
+    char path[SHOT_MAX][MAX_PATH];
+} Shot;
 
-    vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
-    if (p.format.format == VK_FORMAT_R8G8B8A8_UNORM)
-        for (i = 0; i < n; i++)
-            px[i] = (px[i] & 0xFF00FF00u) | (px[i] >> 16 & 0xFFu) | (px[i] & 0xFFu) << 16;
-    s_watch(px, p.size.width, p.size.height);
+static void read_free(Read *r)
+{
     vkUnmapMemory(p.dev, r->mem);
     vkDestroyBuffer(p.dev, r->buffer, NULL);
     vkFreeMemory(p.dev, r->mem, NULL);
+}
+
+static void swizzle(uint32_t *px, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++)
+        px[i] = (px[i] & 0xFF00FF00u) | (px[i] >> 16 & 0xFFu) | (px[i] & 0xFFu) << 16;
+}
+
+static DWORD WINAPI shot_thread(LPVOID arg)
+{
+    Shot *t = (Shot *)arg;
+    VkSemaphoreWaitInfo wi = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
+    int k;
+
+    wi.semaphoreCount = 1;              /* until show() number blit is done */
+    wi.pSemaphores = &p.blits;
+    wi.pValues = &t->blit;
+    vkWaitSemaphores(p.dev, &wi, UINT64_MAX);
+    if (t->rgba)
+        swizzle((uint32_t *)t->read.map, (size_t)t->w * t->h);
+    for (k = 0; k < t->n; k++)
+        write_bmp(t->path[k], (const uint32_t *)t->read.map, t->w, t->h);
+    read_free(&t->read);
+    free(t);
+    return 0;
+}
+
+/* Hands r, with the copy queued for the pending shots, to a shot thread. */
+static void shot_start(Read *r, int rgba)
+{
+    Shot *t = (Shot *)malloc(sizeof *t);
+
+    t->read = *r;
+    t->blit = p.blit;
+    t->w = p.size.width;
+    t->h = p.size.height;
+    t->rgba = rgba;
+    t->n = s_shot.pending;
+    memcpy(t->path, s_shot.next, sizeof t->path);
+    s_shot.pending = 0;
+    CloseHandle(CreateThread(NULL, 0, shot_thread, t, 0, NULL));
+}
+
+/* For watch (1), on this thread; a shot (2) goes on to shot_start. */
+static void read_done(Read *r, Slot *s, int want)
+{
+    uint32_t *px = (uint32_t *)r->map;
+    int rgba = p.format.format == VK_FORMAT_R8G8B8A8_UNORM;
+
+    if (!(want & 1)) {
+        shot_start(r, rgba);
+        return;
+    }
+    vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    if (rgba)
+        swizzle(px, (size_t)p.size.width * p.size.height);
+    if (s_watch)
+        s_watch(px, p.size.width, p.size.height);
+    if (want & 2)
+        shot_start(r, 0);               /* the copy is done and swizzled */
+    else
+        read_free(r);
 }
 
 /* ---- the video overlay ---------------------------------------------------- */
@@ -729,7 +862,8 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
 }
 
 /* Puts a picture in the window, with the panel or not and the video overlay or
- * not; with that, it may be none. 0: not now. -1: never again. */
+ * not; with that, it may be none. watched: read it back for watch (1), a shot
+ * (2). 0: not now. -1: never again. */
 static int show(Picture *pic, int panel, int overlay, int watched)
 {
     Slot *s = &p.slot[p.next_slot];
@@ -767,7 +901,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
             return -1;
     }
     note_fill();
-    reading = watched && s_watch && p.can_read && read_make(&read);
+    reading = watched && p.can_read && read_make(&read);
     vkResetFences(p.dev, 1, &s->fence);
     record(s, from, i, panel, reading ? &read : NULL);
     waits[0] = s->acquired;
@@ -802,7 +936,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     if (pic)
         pic->blit = p.blit;
     if (reading)
-        read_done(&read, s);
+        read_done(&read, s, watched);
     p.next_slot = (p.next_slot + 1) % SLOTS;
     return 1;
 }
@@ -901,7 +1035,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         Picture *pic;
         VkSurfaceCapabilitiesKHR c;
         VkExtent2D size;
-        int ok, quiet, panel, overlay, again;
+        int ok, quiet, panel, overlay, again, shot;
 
         AcquireSRWLockExclusive(&s_lock);
         quiet = !oldest();
@@ -919,6 +1053,15 @@ static DWORD WINAPI present_thread(LPVOID unused)
              || (panel && GetTickCount64() - at >= (panel & MENU ? MENU_MS : PANEL_MS))
              || aspect != nv2a_vk_aspect_is() || filter != nv2a_vk_present_filter_is();
         nv2a_vk_settings_poll();
+        shot_poll();
+        if (s_shot.pending && !p.can_read && p.chain) {
+            if (!s_shot.said++)
+                fprintf(stderr, "[NV2A-VK] shot: the window's pictures cannot be read back\n");
+            s_shot.pending = 0;
+        }
+        shot = s_shot.pending ? 2 : 0;
+        /* The title's next picture, or the last again if it has stopped drawing. */
+        again |= shot && !pic && GetTickCount64() - s_shot.since >= SHOT_IDLE_MS;
         if (p.vsync != nv2a_vk_present_vsync_is()) {
             VkPresentModeKHR now = p.mode;
 
@@ -935,7 +1078,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (!pic && (shown || overlay) && again && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
-            ok = show(shown, panel, overlay, s_watch && s_watch_every == 1);
+            ok = show(shown, panel, overlay, (s_watch && s_watch_every == 1) | shot);
             at = GetTickCount64();
             was = panel;
             AcquireSRWLockExclusive(&s_lock);
@@ -945,7 +1088,7 @@ static DWORD WINAPI present_thread(LPVOID unused)
         if (pic && ok > 0) {
             aspect = nv2a_vk_aspect_is();
             filter = nv2a_vk_present_filter_is();
-            ok = show(pic, panel, overlay, s_watch && count++ % s_watch_every == 0);
+            ok = show(pic, panel, overlay, (s_watch && count++ % s_watch_every == 0) | shot);
             if (ok > 0)
                 nv2a_perf_shown(pic->frame);
             at = GetTickCount64();
@@ -998,6 +1141,15 @@ void nv2a_vk_present_start(VkInstance instance, VkPhysicalDevice phys, VkDevice 
     vkGetPhysicalDeviceMemoryProperties(phys, &p.mem);
     if (getenv("RECOMP_NV2A_VK_PRESENT_DUMP"))
         nv2a_vk_present_watch(dump, 120);
+    s_shot.file = getenv("RECOMP_NV2A_VK_SHOT");
+    if (s_shot.file && !*s_shot.file)
+        s_shot.file = NULL;
+    if (s_shot.file) {                  /* lines from before this process (a relaunch) are done */
+        struct __stat64 st;
+
+        if (_stat64(s_shot.file, &st) == 0)
+            s_shot.pos = st.st_size;
+    }
     /* A D3D11 swap chain would be in the way of one of Vulkan's. */
     xbox_FramebufferWindowSetExternal(2);
     xbox_FramebufferWindowOnOpen(window_opened);
