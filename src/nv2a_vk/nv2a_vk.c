@@ -254,6 +254,9 @@ static struct {
     VkShaderModule zeta_frag;           /* with stencils, if has_stencil_export */
     int has_stencil_export;
     VkShaderModule each_frag, each_depth_frag;  /* run for each sample; 0: no such card */
+    VkShaderModule x_vert, x_prog, x_fixed, x_frag, x_depth_frag, x_cutout_frag;
+    VkShaderModule x_each_frag, x_each_depth_frag;  /* the above, with the exact depth */
+    int has_exact_depth;                /* the card can (double, barycentrics) */
     int cpu_vertices, textures_via_ram;
     uint32_t scale;                     /* what is drawn is larger than the title's:
                                          * images by this, all other sizes not */
@@ -283,6 +286,7 @@ static volatile LONG s_scale = 1;       /* as asked for */
 static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
+static volatile LONG s_exact_depth;    /* as asked for */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
 static volatile LONG s_textures_written;    /* nv2a_vk_textures_written() calls */
@@ -3895,6 +3899,7 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_NOTHING (1ull << 43)                /* no colour surface */
 #define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
 #define KEY_FIXED  (1ull << 45)                 /* with bit 25: fixed.vert, not program.vert */
+#define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
 static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
                              uint32_t dst, uint32_t eq, int zeta, int depth_clamp,
                              int program, uint32_t cls, int two_sided)
@@ -4032,9 +4037,16 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     for (i = 0; i < 2; i++) {
         st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-        st[i].module = i ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag
+        st[i].module = i && (k & KEY_EXACT)
+                       ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.x_each_depth_frag
+                                                               : g.x_each_frag
+                          : k & KEY_DEPTH_REPLACE ? g.x_depth_frag
+                          : k & KEY_CUTOUT ? g.x_cutout_frag : g.x_frag)
+                     : i ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag
                             : k & KEY_DEPTH_REPLACE ? g.depth_frag
                             : k & KEY_CUTOUT ? g.cutout_frag : g.frag)
+                         : k & KEY_EXACT ? k & KEY_FIXED ? g.x_fixed
+                                         : (k >> 25) & 1 ? g.x_prog : g.x_vert
                          : k & KEY_FIXED ? k & KEY_RECIPROCAL ? g.w_fixed : g.fixed
                          : k & KEY_RECIPROCAL ? (k >> 25) & 1 ? g.w_prog : g.w_vert
                          : (k >> 25) & 1 ? g.prog : g.vert;
@@ -4122,7 +4134,7 @@ static VkPipeline pipeline_any(uint64_t k)
 {
     static Pipeline shared[128];
     uint64_t of = k & (1ull << 29 | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE | KEY_CUTOUT
-                       | KEY_EACH);
+                       | KEY_EACH | KEY_EXACT);
     VkPipeline out;
     uint32_t i;
 
@@ -5581,6 +5593,14 @@ static int draw(const Nv2aRawBatch *b)
         key |= KEY_FIXED;
     if (reciprocal)
         key |= KEY_RECIPROCAL;
+    /* Not with a polygon offset: Vulkan's depth bias is lost with the depth the
+     * fragment shader writes. */
+    else if (s_exact_depth && g.has_exact_depth && topo == TOPO_TRIANGLES
+             && !(b->regs[offset_on[fill[0]] / 4] & 1)
+             && !(b->regs[offset_on[fill[1]] / 4] & 1))
+        key |= KEY_EXACT;
+    if (s_exact_depth && !g.has_exact_depth)
+        say_once(21, "the card has no double or barycentrics: no exact depth", 0);
     if (g.surf == &s_nothing)
         key |= KEY_NOTHING;
     if (g.many)
@@ -6103,6 +6123,12 @@ void nv2a_vk_anisotropy(int most)
 
 int nv2a_vk_anisotropy_is(void) { return (int)s_aniso; }
 
+void nv2a_vk_exact_depth(int on) { InterlockedExchange(&s_exact_depth, on != 0); }
+
+int nv2a_vk_exact_depth_is(void) { return (int)s_exact_depth; }
+
+int nv2a_vk_exact_depth_can(void) { return g.has_exact_depth; }
+
 const char *nv2a_vk_card(void) { return g.props.deviceName; }
 
 uint32_t nv2a_vk_picture(uint32_t *w, uint32_t *h)
@@ -6512,9 +6538,10 @@ typedef struct {
     VkPhysicalDeviceCustomBorderColorFeaturesEXT border;
     VkPhysicalDeviceLineRasterizationFeaturesEXT lines;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT parts;
+    VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR bary;
 } Features;
 
-typedef struct { int border, smooth_lines, parts, stencil_export; } Extras;
+typedef struct { int border, smooth_lines, parts, stencil_export, exact; } Extras;
 
 static void features_chain(Features *x)
 {
@@ -6525,6 +6552,7 @@ static void features_chain(Features *x)
     x->border.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
     x->lines.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
     x->parts.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+    x->bary.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
     x->f.pNext = &x->v12;
     x->v12.pNext = &x->v13;
 }
@@ -6554,7 +6582,14 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         have.parts.pNext = have.v13.pNext;
         have.v13.pNext = &have.parts;
     }
+    extra->exact = has_extension(phys, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+    if (extra->exact) {
+        have.bary.pNext = have.v13.pNext;
+        have.v13.pNext = &have.bary;
+    }
     vkGetPhysicalDeviceFeatures2(phys, &have.f);
+    extra->exact = extra->exact && have.bary.fragmentShaderBarycentric
+                 && have.f.features.shaderFloat64;
     extra->parts = extra->parts && have.parts.graphicsPipelineLibrary;
     extra->border = extra->border && have.border.customBorderColors
                   && have.border.customBorderColorWithoutFormat;
@@ -6601,6 +6636,12 @@ static int usable(VkPhysicalDevice phys, Features *want, Extras *extra)
         want->parts.pNext = want->v13.pNext;
         want->v13.pNext = &want->parts;
     }
+    if (extra->exact) {
+        want->f.features.shaderFloat64 = VK_TRUE;
+        want->bary.fragmentShaderBarycentric = VK_TRUE;
+        want->bary.pNext = want->v13.pNext;
+        want->v13.pNext = &want->bary;
+    }
     return 1;
 }
 
@@ -6610,13 +6651,13 @@ static int create_device(void)
     VkQueueFamilyProperties fam[32];
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
-    const char *ext[8];
+    const char *ext[12];
     const char *const *more;
     uint32_t exts = 0, queues = 1;
     float one[2] = { 1.0f, 1.0f };
     Features want, chosen;
     uint32_t n = 16, i, k, q;
-    Extras extra = { 0, 0, 0 };
+    Extras extra = { 0, 0, 0, 0, 0 };
     int best = -1;
 
     if (vkEnumeratePhysicalDevices(g.instance, &n, list) < 0)
@@ -6663,6 +6704,8 @@ static int create_device(void)
     }
     if (extra.stencil_export)
         ext[exts++] = VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME;
+    if (extra.exact)
+        ext[exts++] = VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME;
     more =nv2a_vk_present_device_extensions(&n);
     for (i = 0; i < n; i++)
         ext[exts++] = more[i];
@@ -6687,6 +6730,7 @@ static int create_device(void)
     g.has_exact_counts = chosen.f.features.occlusionQueryPrecise != 0;
     g.has_logic_ops = chosen.f.features.logicOp;
     g.has_sample_shading = chosen.f.features.sampleRateShading;
+    g.has_exact_depth = extra.exact;
     g.has_wide_lines = chosen.f.features.wideLines != 0;
     g.has_fill_modes = chosen.f.features.fillModeNonSolid != 0;
     g.has_aniso = chosen.f.features.samplerAnisotropy != 0;
@@ -6871,6 +6915,28 @@ static int create_shaders(void)
         if (vkCreateShaderModule(g.dev, &ci, NULL, &g.each_depth_frag) != VK_SUCCESS)
             return 0;
     }
+    if (g.has_exact_depth) {
+        static const struct { const uint32_t *code; size_t size; VkShaderModule *to; } x[] = {
+            { nv2a_vk_x_vert_spv, sizeof nv2a_vk_x_vert_spv, &g.x_vert },
+            { nv2a_vk_x_prog_spv, sizeof nv2a_vk_x_prog_spv, &g.x_prog },
+            { nv2a_vk_x_fixed_spv, sizeof nv2a_vk_x_fixed_spv, &g.x_fixed },
+            { nv2a_vk_x_frag_spv, sizeof nv2a_vk_x_frag_spv, &g.x_frag },
+            { nv2a_vk_x_depth_frag_spv, sizeof nv2a_vk_x_depth_frag_spv, &g.x_depth_frag },
+            { nv2a_vk_x_cutout_frag_spv, sizeof nv2a_vk_x_cutout_frag_spv, &g.x_cutout_frag },
+            { nv2a_vk_x_each_frag_spv, sizeof nv2a_vk_x_each_frag_spv, &g.x_each_frag },
+            { nv2a_vk_x_each_depth_frag_spv, sizeof nv2a_vk_x_each_depth_frag_spv,
+              &g.x_each_depth_frag } };
+        size_t j;
+
+        for (j = 0; j < sizeof x / sizeof *x; j++) {
+            if (x[j].to == &g.x_each_frag && !g.has_sample_shading)
+                break;                          /* and the last */
+            ci.codeSize = x[j].size;
+            ci.pCode = x[j].code;
+            if (vkCreateShaderModule(g.dev, &ci, NULL, x[j].to) != VK_SUCCESS)
+                return 0;
+        }
+    }
     ci.codeSize = sizeof nv2a_vk_rearrange_vert_spv;
     ci.pCode = nv2a_vk_rearrange_vert_spv;
     if (vkCreateShaderModule(g.dev, &ci, NULL, &g.rearrange_vert) != VK_SUCCESS)
@@ -6982,6 +7048,9 @@ int nv2a_vk_init(void)
     e = getenv("RECOMP_NV2A_VK_ANISO");
     if (e)
         nv2a_vk_anisotropy(strcmp(e, "title") ? atoi(e) : 1);
+    e = getenv("RECOMP_NV2A_VK_EXACT_DEPTH");
+    if (e)
+        nv2a_vk_exact_depth(strcmp(e, "on") == 0 || strcmp(e, "1") == 0);
     e = getenv("RECOMP_NV2A_VK_ASPECT");
     if (e)
         aspect_named(e);
