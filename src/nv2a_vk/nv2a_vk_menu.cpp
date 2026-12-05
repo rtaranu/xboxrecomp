@@ -4,6 +4,7 @@
 #include "nv2a_vk.h"
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
+#include "nv2a_vk_audio.h"
 #include "imgui.h"
 #include <cmath>
 #include <windows.h>
@@ -327,6 +328,10 @@ void window(void)
                     ImGui::EndTable();
                 }
                 capture_status();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Audio")) {
+                nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

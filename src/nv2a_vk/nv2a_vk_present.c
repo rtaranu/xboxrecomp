@@ -103,6 +103,7 @@ int nv2a_vk_present_filter_is(void)
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_panel.h"
+#include "nv2a_vk_audio.h"
 #endif
 
 #define PICTURES 6
@@ -488,7 +489,12 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
 
 #define MENU 0x100
 
-static int panel_mode(void) { return nv2a_vk_panel_mode() | (nv2a_vk_menu_open() ? MENU : 0); }
+/* the menu, or a mark's note: drawn again every MENU_MS */
+static int panel_mode(void)
+{
+    return nv2a_vk_panel_mode()
+         | (nv2a_vk_menu_open() || nv2a_vk_audio_notice() ? MENU : 0);
+}
 
 /* Over the image, left in COLOR_ATTACHMENT_OPTIMAL. */
 static void panel_record(VkCommandBuffer cmd, uint32_t i, VkImageLayout now, VkAccessFlags2 wrote)
@@ -1241,7 +1247,7 @@ static const char *slot_make(Slot *s)
 }
 
 /* F1: the menu. F10: the performance panel. F8: a frame capture, when capture
- * is on (RECOMP_FRAME_CAPTURE, or the menu). */
+ * is on (RECOMP_FRAME_CAPTURE, or the menu). Pause: an audio mark. */
 static int key_pressed(unsigned key)
 {
     if (key == VK_F8 && nv2a_capture_on()) {
@@ -1255,6 +1261,10 @@ static int key_pressed(unsigned key)
     }
     if (key == VK_F1) {
         nv2a_vk_menu_show(!nv2a_vk_menu_open());
+        return 1;
+    }
+    if (key == VK_PAUSE) {
+        nv2a_vk_audio_mark();
         return 1;
     }
 #endif

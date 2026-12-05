@@ -9,6 +9,7 @@
 //   waits       what the renderer waited for
 #include "nv2a_vk_panel.h"
 #include "nv2a_vk_menu.h"
+#include "nv2a_vk_audio.h"
 #include "../kernel/nv2a_perf.h"
 #include "imgui.h"
 #include "backends/imgui_impl_vulkan.h"
@@ -416,10 +417,11 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
 {
     ImGuiContext *was = ImGui::GetCurrentContext();     // a title's renderer may have its own
     int mode = nv2a_vk_panel_mode(), menu = nv2a_vk_menu_open();
+    int notice = nv2a_vk_audio_notice();
     LARGE_INTEGER now, hz;
     float size;
 
-    if ((mode == NV2A_VK_PANEL_OFF && !menu) || !w || !h)
+    if ((mode == NV2A_VK_PANEL_OFF && !menu && !notice) || !w || !h)
         return;
     if (!s_ctx) {
         s_ctx = ImGui::CreateContext();
@@ -458,6 +460,8 @@ void nv2a_vk_panel_draw(const Nv2aVkPanel *p, VkCommandBuffer cmd, uint32_t w, u
         nv2a_vk_menu_draw();
     if (mode != NV2A_VK_PANEL_OFF)
         panel(float(w), mode);
+    if (notice)
+        nv2a_vk_audio_notice_draw();
     ImGui::Render();
     draw(ImGui::GetDrawData(), cmd);
     ImGui::SetCurrentContext(was);
