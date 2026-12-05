@@ -30,7 +30,7 @@ function(nv2a_vk_add_to target)
     target_compile_definitions(${target} PRIVATE XBOXRECOMP_NV2A_VK)
     if(WIN32 AND XBOXRECOMP_IMGUI)
         target_sources(${target} PRIVATE ${NV2A_VK_DIR}/nv2a_vk_panel.cpp
-            ${NV2A_VK_DIR}/nv2a_vk_menu.cpp
+            ${NV2A_VK_DIR}/nv2a_vk_menu.cpp ${NV2A_VK_DIR}/nv2a_vk_audio.cpp
             ${XBOXRECOMP_IMGUI}/imgui.cpp ${XBOXRECOMP_IMGUI}/imgui_draw.cpp
             ${XBOXRECOMP_IMGUI}/imgui_tables.cpp ${XBOXRECOMP_IMGUI}/imgui_widgets.cpp
             ${XBOXRECOMP_IMGUI}/backends/imgui_impl_vulkan.cpp)

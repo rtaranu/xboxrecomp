@@ -344,7 +344,8 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             s_fb_on_key(VK_F10);
         return 0;
     }
-    if (m == WM_KEYDOWN && w >= VK_F1 && w <= VK_F12 && !(l & (1 << 30)) && s_fb_on_key
+    if (m == WM_KEYDOWN && ((w >= VK_F1 && w <= VK_F12) || w == VK_PAUSE)
+        && !(l & (1 << 30)) && s_fb_on_key
         && s_fb_on_key((unsigned)w))
         return 0;
     if (s_fb_on_input && s_fb_on_input(m, w, l))
