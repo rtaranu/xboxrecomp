@@ -5353,7 +5353,8 @@ static void test_settings(void)
     for (i = 0; i < NV2A_VK_SETTINGS; i++)      /* the defaults */
         CHECK(nv2a_vk_setting_name(i) && nv2a_vk_setting_is(i)
               == (i == NV2A_VK_SET_ALPHA_TEST_AA ? 2 : i == NV2A_VK_SET_SCALE
-                  || i == NV2A_VK_SET_WIDESCREEN || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC));
+                  || i == NV2A_VK_SET_WIDESCREEN || i == NV2A_VK_SET_FILTER || i == NV2A_VK_SET_VSYNC
+                  || i == NV2A_VK_SET_SHARP_2D));
     CHECK(s_console_wide == 1 && !ini_is(""));
     CHECK(!nv2a_vk_setting_name(NV2A_VK_SETTINGS) && !nv2a_vk_setting_name(-1));
     for (v = 0; nv2a_vk_setting_value(NV2A_VK_SET_SCALE, v); v++)
