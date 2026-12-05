@@ -287,6 +287,7 @@ static volatile LONG s_aniso = 1;       /* likewise */
 static volatile LONG s_samples = 1, s_shade_samples;
 static volatile LONG s_alpha_test_aa = NV2A_VK_ALPHA_TEST_AA_SHARP;
 static volatile LONG s_exact_depth;    /* as asked for */
+static volatile LONG s_sharp_2d = 1;    /* likewise */
 static volatile LONG s_picture;         /* the last shown: its scale and size */
 static volatile LONG s_aspect = NV2A_VK_ASPECT_AUTO;
 static volatile LONG s_textures_written;    /* nv2a_vk_textures_written() calls */
@@ -3933,7 +3934,7 @@ static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t s
  * nothing, so that fewer differ. */
 static void specialized_words(const GpuDraw *d, uint32_t *w)
 {
-    uint32_t i, n = d->control & 0xF, planes = 0, earlier = 0, vectors = 0, depths = 0;
+    uint32_t i, n = d->control & 0xF, planes = 0, earlier = 0, vectors = 0, depths = 0, sharp = 0;
 
     memset(w, 0, SPECIALIZED_WORDS * sizeof *w);
     for (i = 0; i < 4; i++) {
@@ -3945,6 +3946,7 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
         w[42 + i] = d->stage[i].kind;
         w[46 + i] = d->stage[i].flags;
         depths |= d->stage[i].flags & 4;
+        sharp |= d->stage[i].flags & 32;
     }
     w[1] = d->stage_program & 0xFFFFF;
     w[2] = earlier ? d->other_stage & 0xFF0000 : 0;
@@ -3954,6 +3956,8 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
         if (((d->stage_program >> i) & 0x1F) == 10)
             w[4] |= d->flags & FLAG_RECIPROCAL;
     w[4] |= d->flags & FLAG_RANGE;
+    if (sharp)
+        w[4] |= d->flags & 0xFF0000;        /* the scale, for sharp() */
     w[5] = d->alpha_func;
     w[8] = vectors ? d->dot_mapping & 0x777 : 0;
     w[9] = depths ? d->shadow_func & 7 : 0;
@@ -5380,6 +5384,9 @@ static void fill_stage(GpuDraw *d, const Nv2aRawBatch *b, uint32_t st, uint32_t 
     s->smp = sampler_for(reg[0x08 / 4], reg[0x0C / 4], filter, bt->border, bt->border_color,
                          t.levels);
     s->flags |= (reg[0x0C / 4] >> 2) & 1;           /* ALPHA_KILL_ENABLE */
+    if (g.scale > 1 && s_sharp_2d && t.kind == 1 && !(s->flags & 4)
+        && ((filter >> 24) & 0xF) != 1)
+        s->flags |= 32;                 /* batch.frag's sharp(): it tells which draws */
     /* SET_TEXTURE_SET_BUMP_ENV_MAT holds D3D's 00, 01, 11, 10: a title's
      * plain (0.5, 0.5) scaling arrives as 0.5, 0, 0.5, 0. */
     s->bump[0] = as_float(reg[0x28 / 4]);
@@ -6128,6 +6135,10 @@ void nv2a_vk_exact_depth(int on) { InterlockedExchange(&s_exact_depth, on != 0);
 int nv2a_vk_exact_depth_is(void) { return (int)s_exact_depth; }
 
 int nv2a_vk_exact_depth_can(void) { return g.has_exact_depth; }
+
+void nv2a_vk_sharp_2d(int on) { InterlockedExchange(&s_sharp_2d, on != 0); }
+
+int nv2a_vk_sharp_2d_is(void) { return (int)s_sharp_2d; }
 
 const char *nv2a_vk_card(void) { return g.props.deviceName; }
 
@@ -7088,6 +7099,9 @@ int nv2a_vk_init(void)
     e = getenv("RECOMP_NV2A_VK_EXACT_DEPTH");
     if (e)
         nv2a_vk_exact_depth(strcmp(e, "on") == 0 || strcmp(e, "1") == 0);
+    e = getenv("RECOMP_NV2A_VK_SHARP_2D");
+    if (e)
+        nv2a_vk_sharp_2d(strcmp(e, "off") != 0 && strcmp(e, "0") != 0);
     e = getenv("RECOMP_NV2A_VK_ASPECT");
     if (e)
         aspect_named(e);

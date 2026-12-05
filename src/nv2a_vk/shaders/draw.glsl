@@ -6,7 +6,8 @@ struct Stage {
     uint smp;
     uint flags;         // 1: alpha kill, 2: the image has four border texels
                         // on each side, 4: depths, 8: four compared, 16: what
-                        // is there is 1 over each
+                        // is there is 1 over each, 32: a flat picture one
+                        // texel to a pixel sampled as drawn at 1x (sharp())
     vec2 scale;         // coordinates to normalised ones
     vec2 lum;           // bump luminance: scale, offset; or what a depth is
                         // taken times, both of them
