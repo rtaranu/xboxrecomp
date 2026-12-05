@@ -133,6 +133,13 @@ void nv2a_vk_store(void);
  * changes; it waits for the GPU. For tests. Returns how many surfaces there were. */
 uint32_t nv2a_vk_peek(uint32_t va, uint32_t bytes, uint8_t *out);
 
+/* The newest surface at va as drawn, before any scaling down: w x h pixels
+ * (its size times the drawing scale), `bytes` each, laid out as guest memory
+ * has them but in plain rows. malloc'd; NULL if there is none. For tools, on
+ * the executor's thread; it waits for the GPU. */
+uint8_t *nv2a_vk_read_scaled(uint32_t va, uint32_t *w, uint32_t *h, uint32_t *bytes,
+                             uint32_t *scale);
+
 /* The card, and the title's size of the last picture shown and how many times as
  * wide and high it was drawn; 0: none yet. For the menu; any thread. */
 const char *nv2a_vk_card(void);

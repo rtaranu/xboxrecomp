@@ -514,7 +514,9 @@ static void shown_bgr(const uint8_t *row, uint32_t x, uint32_t format, uint8_t *
     }
 }
 
-static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
+/* Rows of pixels in `format`, `pitch` bytes apart from `base`, as a BMP. */
+static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
+                     const uint8_t *base, size_t pitch)
 {
     uint8_t head[54] = { 'B', 'M' };
     uint32_t row = (w * 3 + 3) & ~3u, size = 54 + row * h, v, x, y;
@@ -533,7 +535,7 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
     fwrite(head, 1, sizeof head, f);
     for (y = h; y-- > 0; ) {
         for (x = 0; x < w; x++)
-            shown_bgr(shown_row(y), x, format, line + 3 * x);
+            shown_bgr(base + (size_t)y * pitch, x, format, line + 3 * x);
         fwrite(line, 1, row, f);
     }
     free(line);
@@ -543,16 +545,19 @@ static int write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
-    const char *mem_out = NULL;
+    const char *mem_out = NULL, *bmp_full = NULL;
     uint32_t mem_va = 0, mem_bytes = 0;
     int repeat = 1, i, status = 0;
     uint32_t words = 0, w, h, format, bytes;
+    uint8_t *full = NULL;               /* --bmp-full's picture */
+    uint32_t full_w = 0, full_h = 0, full_bytes = 0, scale = 1;
     double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) mode = argv[++i];
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--bmp") && i + 1 < argc) bmp = argv[++i];
+        else if (!strcmp(argv[i], "--bmp-full") && i + 1 < argc) bmp_full = argv[++i];
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
         else if (!strcmp(argv[i], "--mem") && i + 3 < argc) {
@@ -567,7 +572,8 @@ int main(int argc, char **argv)
     if (!path || !*path || (strcmp(mode, "draw") && strcmp(mode, "transform")
                             && strcmp(mode, "vulkan") && strcmp(mode, "walk"))) {
         fprintf(stderr, "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk]"
-                        " [--repeat N]\n                   [--bmp out.bmp] [--raw out.bin]"
+                        " [--repeat N]\n                   [--bmp out.bmp] [--bmp-full out.bmp]"
+                        " [--raw out.bin]"
                         " [--expect in.bin]\n                   [--mem <hex va> <bytes> out.bin]\n");
         return 2;
     }
@@ -587,7 +593,11 @@ int main(int argc, char **argv)
         s_transform = !strcmp(mode, "transform");
         nv2a_backend_register_batches(&s_taker);
     }
-    if (bmp || raw || expect)
+    if (bmp_full && strcmp(mode, "vulkan")) {
+        fprintf(stderr, "--bmp-full needs --mode vulkan\n");
+        return 2;
+    }
+    if (bmp || bmp_full || raw || expect)
         nv2a_pb_exec_set_capture(&s_hooks);     /* the shown surface's format */
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     for (i = 0; i < repeat; i++) {
@@ -626,6 +636,8 @@ int main(int argc, char **argv)
         if (st.checked)                 /* RECOMP_NV2A_VK_CHECK */
             printf("vulkan: checked %u passes, %u not as through guest memory\n", st.checked,
                    st.check_differ);
+        if (bmp_full && s_shown_va)     /* as drawn, before the store scales it down */
+            full = nv2a_vk_read_scaled(s_shown_va, &full_w, &full_h, &full_bytes, &scale);
         nv2a_vk_store();                /* for shown_row() */
     }
 #endif
@@ -652,15 +664,29 @@ int main(int argc, char **argv)
         w = shown_clip(0x0200);
     if (!w || w > s_shown_pitch / bytes)
         w = s_shown_pitch / bytes;
-    if (bmp || raw || expect)
+    if (bmp || bmp_full || raw || expect)
         printf("shown 0x%08X, %u bytes a row, %u x %u, colour format %u (%u bytes a pixel)\n",
                s_shown_va, s_shown_pitch, w, h, format, bytes);
-    if ((bmp || raw || expect) && (!s_shown_va || !h)) {
+    if ((bmp || bmp_full || raw || expect) && (!s_shown_va || !h)) {
         fprintf(stderr, "nothing was shown\n");
         return 1;
     }
-    if (bmp && !write_bmp(bmp, w, h, format))
+    if (bmp && !write_bmp(bmp, w, h, format, shown_row(0), s_shown_pitch))
         status = 1;
+    if (bmp_full) {                     /* the same part of it, at the drawing scale */
+        if (!full || full_bytes != bytes) {
+            fprintf(stderr, "--bmp-full: the shown surface is not on the card\n");
+            status = 1;
+        } else {
+            uint32_t fw = w * scale < full_w ? w * scale : full_w;
+            uint32_t fh = h * scale < full_h ? h * scale : full_h;
+
+            printf("full size %u x %u, scale %u\n", fw, fh, scale);
+            if (!write_bmp(bmp_full, fw, fh, format, full, (size_t)full_w * full_bytes))
+                status = 1;
+        }
+        free(full);
+    }
     if (raw) {
         FILE *f = fopen(raw, "wb");
         uint32_t y;
