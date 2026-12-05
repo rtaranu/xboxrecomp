@@ -6478,6 +6478,43 @@ uint32_t nv2a_vk_peek(uint32_t va, uint32_t bytes, uint8_t *out)
     return n;
 }
 
+uint8_t *nv2a_vk_read_scaled(uint32_t va, uint32_t *w, uint32_t *h, uint32_t *bytes,
+                             uint32_t *scale)
+{
+    Surface *s = NULL;
+    VkBufferImageCopy c = {0};
+    VkDeviceSize size;
+    uint8_t *out = NULL;
+    uint32_t i;
+
+    enter();
+    for (i = 0; i < MAX_SURFACES; i++)          /* the newest picture at va */
+        if (s_surfaces[i].used && s_surfaces[i].valid && s_surfaces[i].va == va
+            && (!s || s_surfaces[i].drawn > s->drawn))
+            s = &s_surfaces[i];
+    size = s ? (VkDeviceSize)s->w * g.scale * s->h * g.scale * s->bpp : 0;
+    if (s && !g.lost && readback_room(size) && (out = (uint8_t *)malloc((size_t)size))) {
+        end_rendering();
+        begin_recording();
+        surface_resolve(s);
+        to_layout(&s->img, COLOR_BIT, &s->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        c.imageSubresource.aspectMask = COLOR_BIT;
+        c.imageSubresource.layerCount = 1;
+        c.imageExtent.width = s->w * g.scale;
+        c.imageExtent.height = s->h * g.scale;
+        c.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(g.cmd, s->img.image, s->layout, g.back, 1, &c);
+        back_wait();
+        memcpy(out, g.back_map, (size_t)size);
+        *w = s->w * g.scale;
+        *h = s->h * g.scale;
+        *bytes = s->bpp;
+        *scale = g.scale;
+    }
+    leave();
+    return out;
+}
+
 void nv2a_vk_wait(void)
 {
     flush();
