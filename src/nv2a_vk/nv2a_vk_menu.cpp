@@ -109,6 +109,11 @@ const Text kText[NV2A_VK_SETTINGS] = {
       "Works out depth in double precision, for surfaces so close together that the "
       "graphics card's own precision makes them flicker through each other. Costs GPU time."
       "\nOnly on cards with double precision and fragment shader barycentrics.",
+      { "Off", "On" } },
+    { "Sharp 2D",
+      "At a scale of 2 or more, text, icons and menus drawn one texel to a game pixel look "
+      "as at 1x, only larger: sharp, without the faint lines a smoothed edge takes in from "
+      "what lies next to it in the game's picture (another letter, another icon).",
       { "Off", "On" } } };
 
 const char *label(int which, int value)
@@ -307,6 +312,7 @@ void window(void)
                     ImGui::BeginDisabled(!nv2a_vk_exact_depth_can());
                     choice(NV2A_VK_SET_EXACT_DEPTH);
                     ImGui::EndDisabled();
+                    choice(NV2A_VK_SET_SHARP_2D);
                     ImGui::EndTable();
                 }
                 ImGui::EndTabItem();

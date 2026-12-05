@@ -56,6 +56,8 @@ static int  aniso_is(void)       { return log2_of(nv2a_vk_anisotropy_is()); }
 static void aniso_set(int v)     { nv2a_vk_anisotropy(1 << v); }
 static int  exact_depth_is(void)  { return nv2a_vk_exact_depth_is(); }
 static void exact_depth_set(int v) { nv2a_vk_exact_depth(v); }
+static int  sharp_2d_is(void)    { return nv2a_vk_sharp_2d_is(); }
+static void sharp_2d_set(int v)  { nv2a_vk_sharp_2d(v); }
 static int  interval_is(void)    { return (int)nv2a_pb_flip_interval(); }
 static void interval_set(int v)  { nv2a_pb_flip_interval_set((unsigned)v); }
 
@@ -128,7 +130,8 @@ static const struct {
       capture_every_set },
     { "flip_interval", { "RECOMP_FLIP_INTERVAL" }, kInterval, interval_is, interval_set },
     { "exact_depth", { "RECOMP_NV2A_VK_EXACT_DEPTH" }, kOff, exact_depth_is,
-      exact_depth_set } };
+      exact_depth_set },
+    { "sharp_2d", { "RECOMP_NV2A_VK_SHARP_2D" }, kOff, sharp_2d_is, sharp_2d_set } };
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];
