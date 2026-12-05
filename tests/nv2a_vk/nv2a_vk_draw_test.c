@@ -6282,10 +6282,20 @@ static void test_present(void)
     flip();                                     /* where it counts from */
     nv2a_vk_wait();
     was = shown_stats();
-    nv2a_pb_exec_walk_begin();
-    flip();                                     /* for 101 */
-    Sleep(50);
-    CHECK(shown_stats().shown == was.shown);
+    {
+        /* The window shows a held picture anyway after DUE_MS (100 ms) on
+         * this clock; a busy machine can wake this thread later than that,
+         * so only a look taken sooner can tell. */
+        ULONGLONG t0 = GetTickCount64();
+        unsigned shown;
+
+        nv2a_pb_exec_walk_begin();
+        flip();                                 /* for 101 */
+        Sleep(50);
+        shown = shown_stats().shown;
+        if (GetTickCount64() - t0 < 100)
+            CHECK(shown == was.shown);
+    }
     s_vblanks = 101;
     CHECK(!nv2a_pb_exec_flip_poll());
     CHECK(shown_by(was.shown + 1));
