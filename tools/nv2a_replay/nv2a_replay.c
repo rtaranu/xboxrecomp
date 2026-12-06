@@ -108,8 +108,27 @@ static int memory_init(void)
 
 /* ---- what the executor needs from the runtime --------------------------- */
 
-static struct { uint32_t offset, va; } *s_res;
-static uint32_t s_res_count;
+typedef struct { uint32_t offset, va; } Resolved;
+static Resolved *s_res, *s_page;        /* each sorted by offset */
+static uint32_t s_res_count, s_page_count;
+
+static int find(const Resolved *in, uint32_t n, uint32_t offset, uint32_t *va)
+{
+    uint32_t lo = 0, hi = n;
+
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (in[mid].offset == offset) {
+            *va = in[mid].va;
+            return 1;
+        }
+        if (in[mid].offset < offset)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return 0;
+}
 
 static uint32_t s_shown_va, s_shown_pitch, s_flips;
 
@@ -131,23 +150,16 @@ int xbox_ContiguousViews(void **window, void **tiled, size_t *tiled_bytes,
     return 0;
 #endif
 }
-/* Every DMA offset means what it meant when the frame was captured. */
+/* Every DMA offset means what it meant when the frame was captured: its own
+ * record, or its page's. */
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
 {
-    uint32_t lo = 0, hi = s_res_count;
-
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (s_res[mid].offset == pa) {
-            *va = s_res[mid].va;
-            return 1;
-        }
-        if (s_res[mid].offset < pa)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return 0;
+    if (find(s_res, s_res_count, pa, va))
+        return 1;
+    if (!find(s_page, s_page_count, pa & ~0xFFFu, va))
+        return 0;
+    *va += pa & 0xFFFu;
+    return 1;
 }
 int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 1; }
 void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch)
@@ -248,7 +260,8 @@ static uint32_t record(size_t at, size_t *next)
     type = u32(at);
     switch (type) {
     case NV2A_CAPTURE_WORD:      *next = at + 16; break;
-    case NV2A_CAPTURE_RESOLVE:   *next = at + 12; break;
+    case NV2A_CAPTURE_RESOLVE:
+    case NV2A_CAPTURE_PAGE:      *next = at + 12; break;
     case NV2A_CAPTURE_STATE_END:
     case NV2A_CAPTURE_STATE_BEGIN: *next = at + 4; break;
     case NV2A_CAPTURE_MEM:
@@ -287,18 +300,25 @@ static int load(const char *path)
     fclose(f);
     if (s_size < 8 || memcmp(s_file, NV2A_CAPTURE_MAGIC, 8) != 0)
         return 0;
-    for (at = 8; (type = record(at, &next)) != 0; at = next)
+    for (at = 8; (type = record(at, &next)) != 0; at = next) {
         s_res_count += type == NV2A_CAPTURE_RESOLVE;
+        s_page_count += type == NV2A_CAPTURE_PAGE;
+    }
     s_res = malloc((s_res_count + 1) * sizeof *s_res);
-    if (!s_res)
+    s_page = malloc((s_page_count + 1) * sizeof *s_page);
+    if (!s_res || !s_page)
         return 0;
-    s_res_count = 0;
-    for (at = 8; (type = record(at, &next)) != 0; at = next)
-        if (type == NV2A_CAPTURE_RESOLVE) {
-            s_res[s_res_count].offset = u32(at + 4);
-            s_res[s_res_count++].va = u32(at + 8);
+    s_res_count = s_page_count = 0;
+    for (at = 8; (type = record(at, &next)) != 0; at = next) {
+        Resolved *to = type == NV2A_CAPTURE_RESOLVE ? &s_res[s_res_count++]
+                     : type == NV2A_CAPTURE_PAGE ? &s_page[s_page_count++] : NULL;
+        if (to) {
+            to->offset = u32(at + 4);
+            to->va = u32(at + 8);
         }
+    }
     qsort(s_res, s_res_count, sizeof *s_res, by_offset);
+    qsort(s_page, s_page_count, sizeof *s_page, by_offset);
     return 1;
 }
 
