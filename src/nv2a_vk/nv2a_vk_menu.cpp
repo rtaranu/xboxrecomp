@@ -142,6 +142,16 @@ const char *named(int which, const char *forced, char (&t)[64])
     return t;
 }
 
+// Values the menu does not offer; the file and the environment still take them.
+bool offered(int which, int value)
+{
+    if (which == NV2A_VK_SET_SCALE)
+        return value != 0;                      // fit the window
+    if (which == NV2A_VK_SET_AA)
+        return value != 1 && value != 4;        // MSAA 2x, SSAA 2x
+    return true;
+}
+
 // A row of two(): what it is on the left, what it can be in the rest.
 void choice(int which, bool first = false)
 {
@@ -162,6 +172,8 @@ void choice(int which, bool first = false)
         ImGui::SetItemDefaultFocus();           // for the keyboard
     if (list) {
         for (v = 0; nv2a_vk_setting_value(which, v); v++) {
+            if (!offered(which, v))
+                continue;
             if (ImGui::Selectable(label(which, v), v == is))
                 nv2a_vk_setting_choose(which, v);
             if (v == is)
@@ -272,6 +284,29 @@ void capture_status(void)
         ImGui::TextDisabled("Last: %s", base);
 }
 
+// A tab's settings for its Defaults button; fullscreen stays as it is.
+const int kBasic[] = { NV2A_VK_SET_SCALE, NV2A_VK_SET_AA, NV2A_VK_SET_ALPHA_TEST_AA,
+                       NV2A_VK_SET_ANISO, NV2A_VK_SET_VSYNC, NV2A_VK_SET_ASPECT,
+                       NV2A_VK_SET_WIDESCREEN, -1 };
+const int kAdvanced[] = { NV2A_VK_SET_FILTER, NV2A_VK_SET_SHARP_2D, NV2A_VK_SET_EXACT_DEPTH,
+                          NV2A_VK_SET_FLIP_INTERVAL, NV2A_VK_SET_PANEL, NV2A_VK_SET_CAPTURE_FRAMES,
+                          NV2A_VK_SET_CAPTURE_EVERY, -1 };
+
+void defaults(const int *which)
+{
+    ImGui::Spacing();
+    if (ImGui::Button("Defaults"))
+        for (; *which >= 0; which++)
+            nv2a_vk_setting_default(*which);
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+        ImGui::TextUnformatted("This tab's settings as they are with no nv2a.ini; an "
+                               "environment variable still wins. Fullscreen stays.");
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 void window(void)
 {
     const ImGuiViewport *view = ImGui::GetMainViewport();
@@ -287,11 +322,15 @@ void window(void)
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         status();
         if (ImGui::BeginTabBar("tabs")) {
-            if (ImGui::BeginTabItem("Display")) {
+            if (ImGui::BeginTabItem("Basic")) {
                 if (two("rows", left)) {
-                    choice(NV2A_VK_SET_ASPECT, true);
+                    choice(NV2A_VK_SET_SCALE, true);
+                    choice(NV2A_VK_SET_AA);
+                    if (alpha_test_aa_used())
+                        choice(NV2A_VK_SET_ALPHA_TEST_AA);
+                    choice(NV2A_VK_SET_ANISO);
                     choice(NV2A_VK_SET_VSYNC);
-                    choice(NV2A_VK_SET_FILTER);
+                    choice(NV2A_VK_SET_ASPECT);
                     ImGui::EndTable();
                 }
                 if (two("boxes", 0.0f)) {
@@ -299,41 +338,29 @@ void window(void)
                     box(NV2A_VK_SET_WIDESCREEN);
                     ImGui::EndTable();
                 }
+                defaults(kBasic);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Rendering")) {
+            if (ImGui::BeginTabItem("Advanced")) {
                 if (two("rows", left)) {
-                    choice(NV2A_VK_SET_SCALE, true);
-                    choice(NV2A_VK_SET_AA);
-                    ImGui::BeginDisabled(!alpha_test_aa_used());
-                    choice(NV2A_VK_SET_ALPHA_TEST_AA);
-                    ImGui::EndDisabled();
-                    choice(NV2A_VK_SET_ANISO);
-                    ImGui::BeginDisabled(!nv2a_vk_exact_depth_can());
-                    choice(NV2A_VK_SET_EXACT_DEPTH);
-                    ImGui::EndDisabled();
+                    choice(NV2A_VK_SET_FILTER, true);
                     choice(NV2A_VK_SET_SHARP_2D);
+                    if (nv2a_vk_exact_depth_can())
+                        choice(NV2A_VK_SET_EXACT_DEPTH);
+                    if (nv2a_pb_exec_flip_pacing())
+                        choice(NV2A_VK_SET_FLIP_INTERVAL);
+                    choice(NV2A_VK_SET_PANEL);
                     ImGui::EndTable();
                 }
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Debug")) {
-                if (two("rows", left)) {
-                    choice(NV2A_VK_SET_PANEL, true);
-                    ImGui::BeginDisabled(!nv2a_pb_exec_flip_pacing());
-                    choice(NV2A_VK_SET_FLIP_INTERVAL);
-                    ImGui::EndDisabled();
-                    ImGui::EndTable();
-                }
+                ImGui::Separator();
                 capture_switch();
-                if (two("capture", left)) {
-                    ImGui::BeginDisabled(!nv2a_capture_on());
+                if (nv2a_capture_on() && two("capture", left)) {
                     choice(NV2A_VK_SET_CAPTURE_FRAMES);
                     choice(NV2A_VK_SET_CAPTURE_EVERY);
-                    ImGui::EndDisabled();
                     ImGui::EndTable();
                 }
                 capture_status();
+                defaults(kAdvanced);
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Audio")) {

@@ -5832,11 +5832,24 @@ static void click(int x, int y)
 }
 
 /* On the first setting of the tab that is open. */
-static void pick_next(void)
+/* The value after the row's, picked from its list: the rows are 32 apart from
+ * y 125. */
+static void pick_next(int y)
 {
-    click(390, 125);
+    click(390, y);
     press(VK_DOWN);
     press(VK_RETURN);
+}
+/* Pixels in this part unlike the colour at (bx, by). */
+static unsigned unlike(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t bx, uint32_t by)
+{
+    uint32_t bg = at(bx, by), x, y;
+    unsigned n = 0;
+
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++)
+            n += at(x, y) != bg;
+    return n;
 }
 
 /* The menu: opened, worked by the keyboard and the mouse, closed. */
@@ -5865,39 +5878,40 @@ static void test_menu(void)
         CHECK(drawn(0, 100, 800, 400) > 10000);
     }
 
-    /* The first setting, the one after its value. */
-    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_AUTO);
+    /* The first setting (Basic's internal resolution), the one after its value. */
+    CHECK(nv2a_vk_scale_is() == 1);
     press(VK_RETURN);
     press(VK_DOWN);
     press(VK_RETURN);
-    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3);
+    CHECK(nv2a_vk_scale_is() == 2);
 
-    /* With the mouse, fullscreen's box and nothing beside it; the other tabs. */
+    /* With the mouse, fullscreen's box and nothing beside it, the aspect's
+     * row, then the Advanced tab's performance panel. */
     CHECK(s_full == 0);
-    click(220, 226);
+    click(220, 290);
     CHECK(s_full == 0);
-    click(41, 226);
+    click(41, 290);
     CHECK(s_full == 1);
-    click(124, 91);
-    pick_next();
-    CHECK(nv2a_vk_scale_is() == 2 && nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3);
-    click(190, 91);
-    pick_next();
+    pick_next(253);
+    CHECK(nv2a_vk_aspect_is() == NV2A_VK_ASPECT_4_3 && nv2a_vk_scale_is() == 2);
+    click(108, 91);
+    pick_next(253);
     CHECK(nv2a_vk_panel_mode() == NV2A_VK_PANEL_LINE);
     nv2a_vk_panel_set(NV2A_VK_PANEL_OFF);
-    click(54, 91);
+    click(48, 91);
 
-    /* What a setting is for, by itself after a while. */
-    CHECK(drawn(66, 252, 386, 256) == 0);
-    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 157));
+    /* What a setting is for, by itself after a while: the aspect's, over the
+     * window's background below its row. */
+    CHECK(unlike(300, 268, 430, 272, 500, 270) == 0);
+    s_on_input(WM_MOUSEMOVE, 0, MAKELPARAM(50, 253));
     for (i = 0; i < 20; i++) {
         Sleep(30);
         clear(0xFF665544u);
         flip();
     }
     nv2a_vk_wait();
-    WAIT_FOR(drawn(66, 252, 386, 256) > 1000);
-    CHECK(drawn(66, 252, 386, 256) > 1000);
+    WAIT_FOR(unlike(300, 268, 430, 272, 500, 270) > 400);
+    CHECK(unlike(300, 268, 430, 272, 500, 270) > 400);
 
     CHECK(s_on_input(WM_KEYDOWN, VK_ESCAPE, 0) && s_input_overlay == 0);
     CHECK(!s_on_input(WM_KEYDOWN, VK_ESCAPE, 0));

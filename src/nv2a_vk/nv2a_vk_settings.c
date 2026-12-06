@@ -137,6 +137,8 @@ static SRWLOCK s_lock = SRWLOCK_INIT;
 static char s_path[1024];
 static int s_saved[NV2A_VK_SETTINGS];   /* the file's value, and one more; 0: none */
 static int s_full, s_panel, s_windowed; /* as last seen */
+static int s_start[NV2A_VK_SETTINGS];   /* before the first file was read */
+static int s_started;
 
 static int valid(int which) { return which >= 0 && which < NV2A_VK_SETTINGS; }
 
@@ -220,6 +222,23 @@ void nv2a_vk_setting_choose(int which, int value)
     keep(which, value);
 }
 
+void nv2a_vk_setting_default(int which)
+{
+    if (!valid(which))
+        return;
+    k[which].set(s_start[which]);
+    if (which == NV2A_VK_SET_PANEL)
+        s_panel = panel_is();           /* or the poll saves it again */
+    if (which == NV2A_VK_SET_FULLSCREEN)
+        s_full = full_is();
+    AcquireSRWLockExclusive(&s_lock);
+    if (s_saved[which]) {
+        s_saved[which] = 0;
+        save();
+    }
+    ReleaseSRWLockExclusive(&s_lock);
+}
+
 static void line_read(char *line)
 {
     char *value = strchr(line, '=');
@@ -254,6 +273,9 @@ void nv2a_vk_settings_load_from(const char *path)
         fclose(f);
     }
     ReleaseSRWLockExclusive(&s_lock);
+    for (i = 0; !s_started && i < NV2A_VK_SETTINGS; i++)
+        s_start[i] = k[i].is();
+    s_started = 1;
     for (i = 0; i < NV2A_VK_SETTINGS; i++)
         if (s_saved[i] && i != NV2A_VK_SET_FULLSCREEN && !nv2a_vk_setting_forced(i))
             k[i].set(s_saved[i] - 1);
