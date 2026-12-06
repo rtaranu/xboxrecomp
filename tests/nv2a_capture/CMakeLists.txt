@@ -50,6 +50,25 @@ set_tests_properties(nv2a-capture-every PROPERTIES FIXTURES_SETUP captured-every
 add_test(NAME nv2a-replay-every COMMAND nv2a-replay ${E}-0.nvcap --expect ${E}.raw)
 set_tests_properties(nv2a-replay-every PROPERTIES FIXTURES_REQUIRED captured-every)
 
+# Offsets on more pages than a table of offsets held, resolved long before the
+# capture: every page in it, and the frame the same.
+add_executable(nv2a-capture-pages-test nv2a_capture_test.c ${K}/nv2a_capture.c
+    ${K}/nv2a_pb_exec.c ${K}/nv2a_vsh_interp.c ${K}/nv2a_combiner.c
+    ${K}/nv2a_flip_hold.c
+    ${K}/nv2a_perf.c)
+target_include_directories(nv2a-capture-pages-test PRIVATE ${K} ${K}/..)
+target_compile_definitions(nv2a-capture-pages-test PRIVATE CAPTURE_PAGES)
+if(MSVC)
+    target_compile_definitions(nv2a-capture-pages-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+elseif(NOT WIN32)
+    target_link_libraries(nv2a-capture-pages-test PRIVATE m pthread)
+endif()
+set(G ${CMAKE_CURRENT_BINARY_DIR}/pages)
+add_test(NAME nv2a-capture-pages COMMAND nv2a-capture-pages-test ${G})
+set_tests_properties(nv2a-capture-pages PROPERTIES FIXTURES_SETUP captured-pages TIMEOUT 30)
+add_test(NAME nv2a-replay-pages COMMAND nv2a-replay ${G}-0.nvcap --expect ${G}.raw)
+set_tests_properties(nv2a-replay-pages PROPERTIES FIXTURES_REQUIRED captured-pages)
+
 set(P ${CMAKE_CURRENT_BINARY_DIR}/frame)
 add_test(NAME nv2a-capture COMMAND nv2a-capture-test ${P})
 set_tests_properties(nv2a-capture PROPERTIES FIXTURES_SETUP captured)

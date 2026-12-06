@@ -76,8 +76,11 @@ enum {
                                  * the object table (RAMHT's register, RAMIN),
                                  * which subchannels and DMA objects are
                                  * looked up in */
-    NV2A_CAPTURE_STATE_BEGIN    /* frames were left out: up to the next
+    NV2A_CAPTURE_STATE_BEGIN,   /* frames were left out: up to the next
                                  * STATE_END, the state the next one starts from */
+    NV2A_CAPTURE_PAGE           /* DMA offset of a 4 KB page, guest address of
+                                 * its first byte: every offset in the page
+                                 * not given a RESOLVE of its own */
 };
 
 #ifdef __cplusplus

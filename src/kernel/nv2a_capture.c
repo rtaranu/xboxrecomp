@@ -52,10 +52,22 @@ static uint8_t  s_set[REGS];
 static float    s_attr_now[16][4];
 static int      s_attr_known;
 
-/* DMA offsets seen, open addressing, kept from boot. */
-#define RESOLVES 65536u
-static struct { uint32_t offset, va; } s_res[RESOLVES];
-static uint8_t s_res_used[RESOLVES];
+/* What each DMA offset seen since boot resolved to, by 4 KB page: offsets
+ * resolve a page at a time, so a page's first answer holds for all of it, and
+ * an offset that disagrees is kept on its own. Found by indexing, never
+ * searched; leaves of 4 MB are made when first needed. */
+#define PAGE_BITS 12u
+#define LEAF_BITS 10u
+typedef struct {
+    uint32_t va[1u << PAGE_BITS];       /* offsets the page's address is wrong for */
+    uint8_t  set[1u << PAGE_BITS];
+} Exceptions;
+typedef struct {
+    uint32_t va;                        /* of the page's first byte */
+    uint32_t known;
+    Exceptions *own;
+} Page;
+static Page *s_leaf[1u << (32u - PAGE_BITS - LEAF_BITS)];
 
 /* Ranges written to the file, with the hash of what was written. */
 #define RANGES 65536u
@@ -420,23 +432,85 @@ static void put_resolve(uint32_t offset, uint32_t va)
     put(va);
 }
 
+static void put_page(uint32_t offset, uint32_t va)
+{
+    put(NV2A_CAPTURE_PAGE);
+    put(offset);
+    put(va);
+}
+
+static Page *page_of(uint32_t offset)
+{
+    uint32_t top = offset >> (PAGE_BITS + LEAF_BITS);
+
+    if (!s_leaf[top]) {
+        s_leaf[top] = (Page *)calloc(1u << LEAF_BITS, sizeof(Page));
+        if (!s_leaf[top]) {
+            static int said;
+            if (!said++)
+                fprintf(stderr, "[CAPTURE] out of memory for the address table: a "
+                        "capture may miss addresses set before it\n");
+            return NULL;
+        }
+    }
+    return &s_leaf[top][(offset >> PAGE_BITS) & ((1u << LEAF_BITS) - 1)];
+}
+
 /* Written as they come, not at the end: a title that relaunches itself or
  * exits mid-capture never reaches finish(), and without them the replay
  * reads every vertex and texture from the wrong place. */
 static void on_resolved(uint32_t offset, uint32_t va)
 {
-    uint32_t slot = (offset * 2654435761u) >> 16, tries;
+    uint32_t in = offset & ((1u << PAGE_BITS) - 1);
+    Page *p = page_of(offset);
 
-    for (tries = 0; tries < RESOLVES; tries++, slot = (slot + 1) & (RESOLVES - 1)) {
-        if (s_res_used[slot] && s_res[slot].offset != offset)
-            continue;
-        if (s_left && !(s_res_used[slot] && s_res[slot].va == va))
-            put_resolve(offset, va);
-        s_res_used[slot] = 1;
-        s_res[slot].offset = offset;
-        s_res[slot].va = va;
+    if (!p)
+        return;
+    if (!p->known) {
+        p->known = 1;
+        p->va = va - in;
+        if (s_left)
+            put_page(offset - in, p->va);
         return;
     }
+    if (va == p->va + in) {
+        if (p->own && p->own->set[in]) {        /* back to the page's own */
+            p->own->set[in] = 0;
+            if (s_left)
+                put_resolve(offset, va);
+        }
+        return;
+    }
+    if (!p->own) {
+        p->own = (Exceptions *)calloc(1, sizeof *p->own);
+        if (!p->own)
+            return;
+    }
+    if (p->own->set[in] && p->own->va[in] == va)
+        return;
+    p->own->set[in] = 1;
+    p->own->va[in] = va;
+    if (s_left)
+        put_resolve(offset, va);
+}
+
+/* Every page and exception known, for a capture's opening state. */
+static void put_resolves(void)
+{
+    uint32_t top, i, in;
+
+    for (top = 0; top < sizeof s_leaf / sizeof s_leaf[0]; top++)
+        for (i = 0; s_leaf[top] && i < (1u << LEAF_BITS); i++) {
+            const Page *p = &s_leaf[top][i];
+            uint32_t offset = (top << LEAF_BITS | i) << PAGE_BITS;
+
+            if (!p->known)
+                continue;
+            put_page(offset, p->va);
+            for (in = 0; p->own && in < (1u << PAGE_BITS); in++)
+                if (p->own->set[in])
+                    put_resolve(offset + in, p->own->va[in]);
+        }
 }
 
 /* Methods that act, or whose last value alone means nothing: not part of the
@@ -478,9 +552,7 @@ static void save_state(void)
     for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
         for (k = 0; k < 4; k++)
             put_float(0x0B80 + 4 * k, constants[i][k]);
-    for (i = 0; i < RESOLVES; i++)
-        if (s_res_used[i])
-            put_resolve(s_res[i].offset, s_res[i].va);
+    put_resolves();
     if (s_set[0x1E9C / 4])
         put_word(0x1E9C, s_val[0x1E9C / 4]);
     if (s_set[0x1EA4 / 4])

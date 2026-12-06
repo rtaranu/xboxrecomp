@@ -38,6 +38,13 @@ uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
  * model 2: a replay that ignores what was resolved draws somewhere else. */
 int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va)
 {
+#if defined(CAPTURE_PAGES)
+    if (pa >= 0x0F000000u && pa < 0x30000000u) {     /* resolved, never read */
+        *va = pa + ((pa & ~0xFFFu) == 0x0F000000u && (pa & 0xFFFu) >= 0x800u
+                    ? 0x00200000u : 0x00100000u);
+        return 1;
+    }
+#endif
     if (pa < 0x01000000u || pa >= 0x01000000u + MEM_BYTES)
         return 0;
     *va = pa - 0x01000000u;
@@ -270,7 +277,7 @@ static int zeta_saved_first(const char *path)
             } else if (fseek(f, (long)r[1], SEEK_CUR) != 0) {
                 break;
             }
-        } else if (r[0] == NV2A_CAPTURE_RESOLVE) {
+        } else if (r[0] == NV2A_CAPTURE_RESOLVE || r[0] == NV2A_CAPTURE_PAGE) {
             if (fread(r, 4, 2, f) != 2)
                 break;
         } else if (r[0] == NV2A_CAPTURE_STATE_END) {
@@ -283,24 +290,55 @@ static int zeta_saved_first(const char *path)
     return found;
 }
 
-#if defined(CAPTURE_EVERY)
-/* How many records of `type` the file has. */
+#if defined(CAPTURE_PAGES)
+/* Offsets the title resolved long before the capture: more pages than any
+ * table of offsets kept, a few offsets in each, and one page whose second half
+ * resolves elsewhere. */
+#define PAGES_AT  0x10000000u
+#define PAGES     70000u
+#define PAGES_TO  0x00100000u           /* added to each one */
+#define MIXED_AT  0x0F000000u           /* its second half: twice that */
+
+static uint32_t s_page_seen[PAGES];
+static uint32_t s_mixed_page, s_mixed_own;
+#endif
+
+#if defined(CAPTURE_EVERY) || defined(CAPTURE_PAGES)
+/* How many records of `type` the file has; CAPTURE_PAGES also notes the
+ * pages and offsets of the state it opens with. */
 static unsigned records(const char *path, uint32_t type)
 {
     uint32_t r[3];
     unsigned n = 0;
+    int opening = 1;
     FILE *f = fopen(path, "rb");
 
     if (!f || fseek(f, 8, SEEK_SET) != 0)
         return 0;
     while (fread(r, 4, 1, f) == 1) {
+        uint32_t kind = r[0];
         n += r[0] == type;
+        opening &= r[0] != NV2A_CAPTURE_STATE_END;
         if (r[0] == NV2A_CAPTURE_WORD) {
             if (fread(r, 4, 3, f) != 3)
                 break;
-        } else if (r[0] == NV2A_CAPTURE_RESOLVE) {
+        } else if (r[0] == NV2A_CAPTURE_RESOLVE || r[0] == NV2A_CAPTURE_PAGE) {
             if (fread(r, 4, 2, f) != 2)
                 break;
+#if defined(CAPTURE_PAGES)
+            if (!opening)
+                continue;
+            if (kind == NV2A_CAPTURE_PAGE && r[0] >= PAGES_AT
+                && (r[0] - PAGES_AT) / 4096u < PAGES && r[1] == r[0] + PAGES_TO)
+                s_page_seen[(r[0] - PAGES_AT) / 4096u]++;
+            if (kind == NV2A_CAPTURE_PAGE && r[0] == MIXED_AT && r[1] == MIXED_AT + PAGES_TO)
+                s_mixed_page++;
+            if (kind == NV2A_CAPTURE_RESOLVE && r[0] == MIXED_AT + 0x900
+                && r[1] == MIXED_AT + 0x900 + 2 * PAGES_TO)
+                s_mixed_own++;
+#else
+            (void)kind;
+#endif
         } else if (r[0] == NV2A_CAPTURE_MEM || r[0] == NV2A_CAPTURE_REGS) {
             if (fread(r, 4, 2, f) != 2 || fseek(f, (long)r[1], SEEK_CUR) != 0)
                 break;
@@ -408,6 +446,43 @@ int main(int argc, char **argv)
         return 2;
     fclose(f);
     printf("captured one in two\n");
+    return 0;
+#elif defined(CAPTURE_PAGES)
+    nv2a_capture_init();
+    setup();
+    for (i = 0; i < PAGES; i++) {                   /* three offsets a page */
+        method(0x1B00, PAGES_AT + i * 4096u + 0x10u);
+        method(0x1B00, PAGES_AT + i * 4096u + 0x800u);
+        method(0x1B00, PAGES_AT + i * 4096u + 0xFF0u);
+    }
+    method(0x1B00, MIXED_AT + 0x100);
+    method(0x1B00, MIXED_AT + 0x900);
+    method(0x1B00, 0x01000000u + TEX_AT);            /* the frame's texture again */
+    frame(0);
+    nv2a_capture_request();
+    frame(1);                                        /* sees the request at its end */
+    frame(2);                                        /* captured */
+    memcpy(drawn, s_mem + COLOR_AT, sizeof drawn);
+    frame(3);
+    snprintf(go, sizeof go, "%s-0.nvcap", argv[1]);
+    records(go, NV2A_CAPTURE_PAGE);
+    for (i = 0; i < PAGES; i++)
+        if (s_page_seen[i] != 1) {
+            fprintf(stderr, "FAIL: page %u is in the capture's state %u times, not once\n",
+                    i, s_page_seen[i]);
+            return 1;
+        }
+    if (s_mixed_page != 1 || s_mixed_own != 1) {
+        fprintf(stderr, "FAIL: the page that resolves two ways: page %u, own offset %u\n",
+                s_mixed_page, s_mixed_own);
+        return 1;
+    }
+    snprintf(env, sizeof env, "%s.raw", argv[1]);
+    f = fopen(env, "wb");
+    if (!f || fwrite(drawn, W * 4, H, f) != H)
+        return 2;
+    fclose(f);
+    printf("captured %u pages resolved before it\n", PAGES);
     return 0;
 #endif
     nv2a_capture_init();
