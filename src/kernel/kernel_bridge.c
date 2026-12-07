@@ -519,6 +519,11 @@ struct bridge_thread_start {
  * and, on one loader thread, the tail of a texture someone else had allocated
  * next to that thread's TIB, which faulted inside the CRT.
  *
+ * The block is exactly TlsDataSize bytes below `top` (16-aligned), not
+ * rounded down: callers ask for 16k + 4 bytes (XAPI 20, 36, 148, 180; nxdk
+ * the same) and expect TlsData + 4 on a 16-byte boundary, where the first
+ * dword is the block's self-pointer. nxdk's thread startup asserts it.
+ *
  * `kthread` is the object fs:[0x28] names for this thread; `top` is where the
  * block ends. Returns the new fs:[4], 0 when there was nothing to do. */
 static uint32_t bridge_layout_tls(uint32_t kthread, uint32_t top,
@@ -528,7 +533,7 @@ static uint32_t bridge_layout_tls(uint32_t kthread, uint32_t top,
 
     if (!kthread || !top || !tls_size || (tls_size & 3) || tls_size > 0x10000)
         return 0;
-    data = (top - tls_size) & ~0xFu;
+    data = top - tls_size;
     memset(XBOX_TO_NATIVE(data), 0, top - data);
     BRIDGE_MEM32(kthread + 0x28) = data;              /* KTHREAD.TlsData */
     BRIDGE_MEM32(g_fs_base + 0x04) = data + tls_size; /* NtTib.StackBase */
