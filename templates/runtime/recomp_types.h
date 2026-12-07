@@ -1618,6 +1618,16 @@ void xbox_GuestCpuPreempt(uint32_t va);
 #define RECOMP_BACK_EDGE(va) \
     do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt)) \
              xbox_GuestCpuPreempt(va); } while (0)
+/* A poll loop's back edge (one block that only reads `addr` and compares):
+ * the quantum check, and under RECOMP_CPU=one, with a thread ready at any
+ * priority, a device wait when `addr` is a register the device model answers
+ * slowly (kernel_guest_cpu.c). */
+extern int32_t g_xbox_guest_cpu_ready;
+void xbox_GuestCpuPoll(uint32_t va, uint32_t addr);
+#define RECOMP_POLL_EDGE(va, addr) \
+    do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt) \
+             | RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_ready)) \
+             xbox_GuestCpuPoll((va), (addr)); } while (0)
 
 /**
  * RECOMP_ICALL - Indirect call through the dispatch table.

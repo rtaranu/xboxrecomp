@@ -906,8 +906,22 @@ typedef struct {
     long isrs;          /* interrupt routines run on the CPU */
     long dpc_drains;    /* DPC queue drains on the CPU */
     long idle_holds;    /* times a device or the timer thread held the idle CPU */
+    long dev_waits;     /* device waits that gave the CPU to a ready thread */
+    long dev_wait_us;   /* their length */
     uint32_t taken_ordinal;
 } XboxCpuStats;
+/* A poll loop on a device register the model answers slowly (stage 5): with
+ * a thread ready at any priority, the owner gives the CPU up until the
+ * device's next change (xbox_CpuDeviceEvent, from the device model) or 1 ms.
+ * 1 if it gave the CPU up. */
+int      xbox_CpuDeviceWait(uint32_t va);
+void     xbox_CpuDeviceEvent(void);
+/* The register list (xbox_memory_layout.c): a name for a register on it,
+ * else NULL; and whether a poll of it waits on the model now. */
+const char *xbox_DevicePollName(uint32_t addr);
+int      xbox_DevicePollSlowNow(uint32_t addr);
+extern int32_t g_xbox_guest_cpu_ready;     /* RECOMP_CPU=one: a thread is ready */
+void     xbox_GuestCpuPoll(uint32_t va, uint32_t addr);
 /* Interrupt level, lines and DPCs on the one CPU (kernel_cpu.c). The level
  * and the flag count only on the CPU's holder; the rest from any thread. */
 void     xbox_CpuIrql(int irql);

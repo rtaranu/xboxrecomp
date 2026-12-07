@@ -83,6 +83,9 @@ extern ptrdiff_t g_xbox_mem_offset;
 static CRITICAL_SECTION s_lock;
 static CONDITION_VARIABLE s_clock_cv;
 static CONDITION_VARIABLE s_settle_cv;  /* a thread came back from a wait */
+static CONDITION_VARIABLE s_dev_cv;     /* a device changed (device waits) */
+static volatile LONG s_dev_waiters;
+static long s_dev_gen;                  /* under s_lock */
 static volatile LONG64 s_wait_mask;     /* a bit per object waited on */
 static int s_settle_ms = CPU_SETTLE_MS;
 static int s_dump;
@@ -164,6 +167,7 @@ static BOOL CALLBACK cpu_init(PINIT_ONCE o, PVOID p, PVOID *c)
     InitializeCriticalSection(&s_lock);
     InitializeConditionVariable(&s_clock_cv);
     InitializeConditionVariable(&s_settle_cv);
+    InitializeConditionVariable(&s_dev_cv);
     for (i = 0; i < XSCHED_MAX_THREADS; i++)
         InitializeConditionVariable(&s_t[i].cv);
     xsched_init(&s_s);
@@ -254,6 +258,7 @@ static void changed(void)
             ready++;
     if (!ready)
         s_probe = 0;
+    InterlockedExchange((volatile LONG *)&g_xbox_guest_cpu_ready, ready > 0);
     InterlockedExchange(&s_attn, xsched_attention(&s_s));
     word_set();
     mirror();
@@ -1154,6 +1159,62 @@ void xbox_CpuSafePoint(void)
     safe_point(me, XBOX_GUEST_CPU_KERNEL);
 }
 
+/* ── Device waits (stage 5) ──────────────────────────────── */
+
+/* The owner polls a device register our model answers slowly. On the
+ * console the poll is short and lower threads wait it out; here it can
+ * last a frame, so the owner gives the CPU to the best ready thread, lower
+ * ones included, until the device's next change or 1 ms, then takes it back
+ * by priority. Never raised, with interrupts off or holding the idle CPU. */
+int xbox_CpuDeviceWait(uint32_t va)
+{
+    int me = t_idp1 - 1;
+    uint64_t t0, until, now;
+    long gen;
+
+    (void)va;
+    if (s_mode <= 0 || me < 0 || t_st != ST_RUN || t_holder)
+        return 0;
+    if (xbox_IrqlThisThreadBlocksDpcs() || !xbox_IrqIfSet())
+        return 0;
+    EnterCriticalSection(&s_lock);
+    if (s_s.owner != me || !s_ready || s_evict == me) {
+        LeaveCriticalSection(&s_lock);
+        return 0;
+    }
+    gen = s_dev_gen;
+    InterlockedIncrement(&s_dev_waiters);
+    if (xsched_block(&s_s, me))
+        cpu_idle_state();
+    changed();
+    t0 = xbox_HostNowNs();
+    until = t0 + 1000000u;
+    while (s_dev_gen == gen && (now = xbox_HostNowNs()) < until)
+        SleepConditionVariableCS(&s_dev_cv, &s_lock,
+                                 (DWORD)((until - now + 999999u) / 1000000u));
+    InterlockedDecrement(&s_dev_waiters);
+    s_stats.dev_waits++;
+    s_stats.dev_wait_us += (long)((xbox_HostNowNs() - t0) / 1000u);
+    xsched_wake(&s_s, me);
+    changed();
+    WakeAllConditionVariable(&s_settle_cv);
+    wait_cpu(me);
+    LeaveCriticalSection(&s_lock);
+    return 1;
+}
+
+/* A device model changed what a device wait polls (the NV2A model: the
+ * flush bit cleared, the read position moved). */
+void xbox_CpuDeviceEvent(void)
+{
+    if (!InterlockedCompareExchange(&s_dev_waiters, 0, 0))
+        return;
+    EnterCriticalSection(&s_lock);
+    s_dev_gen++;
+    WakeAllConditionVariable(&s_dev_cv);
+    LeaveCriticalSection(&s_lock);
+}
+
 /* ── Interrupt level, lines and DPCs ─────────────────────── */
 
 /* The caller's IRQL changed (kernel_hal.c). Only the CPU's holder's level
@@ -1352,8 +1413,9 @@ void xbox_CpuReport(void)
     if (s.taken)
         fprintf(stderr, " (last in ordinal %u)", s.taken_ordinal);
     fprintf(stderr, "; routines %.0f/s, DPC drains %.0f/s, idle CPU held"
-            " %.0f/s\n", s.isrs / secs, s.dpc_drains / secs,
-            s.idle_holds / secs);
+            " %.0f/s; device waits %.0f/s, %.0f ms/s\n", s.isrs / secs,
+            s.dpc_drains / secs, s.idle_holds / secs, s.dev_waits / secs,
+            s.dev_wait_us / 1000.0 / secs);
     if (s.samples_guest + s.samples_call) {
         fprintf(stderr, "  [CPU] with a thread ready the owner was in a"
                 " kernel call %ld ms, in guest code %ld ms",

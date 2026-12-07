@@ -1460,8 +1460,11 @@ static void nv2a_ack_busy_bits(int flip_held)
         }
         /* Interlocked: the vblank-ack thread and the guest change other
          * bits of the same word meanwhile. */
-        if (*r & mask)
+        if (*r & mask) {
             InterlockedAnd((volatile LONG *)r, (LONG)~mask);
+            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH && xbox_CpuOne())
+                xbox_CpuDeviceEvent();
+        }
     }
 }
 
@@ -1480,8 +1483,38 @@ void xbox_Nv2aAckKickoff(void)
     if (!g_nv2a_memory)
         return;
     r = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
-    if (*r & 0x00010000)
+    if (*r & 0x00010000) {
         InterlockedAnd(r, ~(LONG)0x00010000);
+        if (xbox_CpuOne())
+            xbox_CpuDeviceEvent();
+    }
+}
+
+/* Device polls the NV2A model answers more slowly than the console's GPU
+ * (RECOMP_CPU=one device waits, kernel_guest_cpu.c). The PFB flush bit:
+ * the console clears it within microseconds (the stress title's
+ * io.kick_flush); here the walker answers it, and not at all while a flip is
+ * held. The GPU's read position: it stays put while a flip is held, until
+ * the vblank. NULL: not a register on the list. */
+const char *xbox_DevicePollName(uint32_t addr)
+{
+    if (addr == XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH)
+        return "NV2A PFB flush";
+    if (addr == XBOX_NV2A_BASE + NV2A_USER_DMA_GET)
+        return "NV2A DMA_GET";
+    return NULL;
+}
+
+/* Whether a poll of `addr` (on the list) waits on this model now. */
+int xbox_DevicePollSlowNow(uint32_t addr)
+{
+    extern int nv2a_pb_exec_flip_held(void);
+
+    if (addr == XBOX_NV2A_BASE + NV2A_ACK_PFB_FLUSH)
+        return 1;
+    if (addr == XBOX_NV2A_BASE + NV2A_USER_DMA_GET)
+        return nv2a_pb_exec_flip_held();
+    return 0;
 }
 
 /* One word of the NV2A register file (offset from the register base), or NULL
@@ -1985,6 +2018,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     get_written = put;
                     nv2a_pb_exec_idle();
                 }
+                if (xbox_CpuOne())
+                    xbox_CpuDeviceEvent();      /* GET moved */
                 nv2a_perf_phase(NV2A_PERF_TITLE);
                 last_put = put; last_put_ms = now_ms;
                 /* GET as well as PUT. A title that stops submitting has either

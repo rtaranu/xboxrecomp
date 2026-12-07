@@ -24,7 +24,7 @@ import sys
 # at startup, so a by-value import would freeze the fallback layout.
 from .config import va_to_file_offset, is_code_address
 from . import config as _config
-from .disasm import Disassembler
+from .disasm import Disassembler, LOOP_JUMPS
 from .function_split import split_function
 from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
@@ -487,6 +487,71 @@ def load_label_db(labels_json_path):
 _BACK_EDGE_GOTO_RE = re.compile(r"goto loc_([0-9A-Fa-f]{8});")
 
 
+# A poll loop's body: reads and register arithmetic only. The destination
+# of every mnemonic here except test and cmp is written.
+_POLL_READS_ONLY = frozenset({"test", "cmp"})
+_POLL_OK = frozenset({
+    "mov", "movzx", "movsx", "test", "cmp", "and", "or", "xor", "add", "sub",
+    "inc", "dec", "neg", "not", "shl", "shr", "sar", "lea", "nop", "pause",
+})
+_FULL_REG = {}
+for _full, _parts in (("eax", "ax al ah"), ("ecx", "cx cl ch"),
+                      ("edx", "dx dl dh"), ("ebx", "bx bl bh"),
+                      ("esi", "si sil"), ("edi", "di dil"),
+                      ("ebp", "bp bpl"), ("esp", "sp spl")):
+    _FULL_REG[_full] = _full
+    for _p in _parts.split():
+        _FULL_REG[_p] = _full
+
+
+def _poll_address(bb):
+    """The C expression for the address a poll loop reads, or None.
+
+    A poll loop is one block that jumps back to its own start and only
+    reads memory, does register arithmetic and compares: no store, no call,
+    no lock, no segment override, and the registers that form the address it
+    reads are not written inside it. Under RECOMP_CPU=one the runtime asks
+    whether that address is a device register our model answers slowly
+    (RECOMP_POLL_EDGE)."""
+    insns = bb.instructions
+    if len(insns) < 2 or not insns[-1].is_cond_jump or insns[-1].jump_target != bb.start:
+        return None
+    if insns[-1].mnemonic in LOOP_JUMPS or insns[-1].mnemonic in ("jcxz", "jecxz"):
+        return None
+    first = None
+    written = set()
+    for insn in insns[:-1]:
+        if insn.mnemonic not in _POLL_OK or insn.lock:
+            return None
+        for k, op in enumerate(insn.operands):
+            if op.type != "mem":
+                continue
+            if op.mem_seg:
+                return None
+            if k == 0 and insn.mnemonic not in _POLL_READS_ONLY:
+                return None                     # a store
+            if insn.mnemonic != "lea" and first is None:
+                first = op
+        written.update(_FULL_REG.get(r, r) for r in insn.regs_written)
+    if first is None:
+        return None
+    if first.mem_base and _FULL_REG.get(first.mem_base) is None:
+        return None
+    if first.mem_index and _FULL_REG.get(first.mem_index) is None:
+        return None
+    if ({first.mem_base, first.mem_index} - {None}) & written:
+        return None
+    parts = []
+    if first.mem_base:
+        parts.append(first.mem_base)
+    if first.mem_index:
+        parts.append("%s * %du" % (first.mem_index, first.mem_scale))
+    disp = first.mem_disp & 0xFFFFFFFF
+    if disp or not parts:
+        parts.append("0x%Xu" % disp)
+    return "(uint32_t)(%s)" % " + ".join(parts)
+
+
 def _mark_back_edges(bb, stmts):
     """The block's statements with every jump back to the block's start or
     earlier -- a loop's back edge -- calling RECOMP_BACK_EDGE first, the guest
@@ -497,11 +562,15 @@ def _mark_back_edges(bb, stmts):
     before the block's start is the only backward target a jump at its end
     can have."""
     va = bb.instructions[-1].address if bb.instructions else bb.start
+    poll = _poll_address(bb)
 
     def mark(m):
         target = int(m.group(1), 16)
         if target > bb.start:
             return m.group(0)
+        if poll and target == bb.start:
+            return "{ RECOMP_POLL_EDGE(0x%08Xu, %s); goto loc_%08X; }" % (
+                va, poll, target)
         return "{ RECOMP_BACK_EDGE(0x%08Xu); goto loc_%08X; }" % (va, target)
 
     out = None
