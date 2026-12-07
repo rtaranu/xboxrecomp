@@ -390,7 +390,14 @@ static int apu_call_isr(void)
     g_esp -= 4; *(uint32_t *)(g_apu_ram_ptr + g_esp) = 0xDEADBEEFu;
     if (apu_ssl_log_on())
         apu_ssl_logf("isr in, ISTS %08X", qatomic_read(&g_state->regs[NV_PAPU_ISTS]));
-    { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+    {
+        /* The IRQL KeInitializeInterrupt was given (+12), as
+         * xbox_InterruptIrql reads it. */
+        int level = *(uint8_t *)(g_apu_ram_ptr + kint + 12);
+        int _irql = xbox_IrqlEnterInterrupt(level > 2 ? level : 16);
+        fn();
+        xbox_IrqlLeaveInterrupt(_irql);
+    }
     if (apu_ssl_log_on())
         apu_ssl_logf("isr out");
     {

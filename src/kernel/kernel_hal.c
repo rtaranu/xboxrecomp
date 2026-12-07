@@ -1079,17 +1079,18 @@ KIRQL __stdcall xbox_KeRaiseIrqlToDpcLevel(void)
 /* ============================================================================
  * KeTickCount
  *
- * Exported as a data pointer, not a function. The Xbox kernel increments
- * this every ~1ms (approximating the Xbox tick interval).
- * Updated lazily when read, using GetTickCount.
+ * Exported as a data pointer, not a function. The console's clock interrupt
+ * adds one every millisecond.
  * ============================================================================ */
 
 volatile ULONG xbox_KeTickCount = 0;
 
-/* Call this periodically or on-demand to update KeTickCount */
-static void xbox_update_tick_count(void)
+/* What KeTickCount reads now: whole milliseconds on the performance counter,
+ * since the host booted as GetTickCount counts. GetTickCount itself moves in
+ * 15.6 ms steps on Windows, whatever timeBeginPeriod asks. */
+ULONG xbox_TickCountNow(void)
 {
-    xbox_KeTickCount = GetTickCount();
+    return (ULONG)(xbox_HostNowNs() / 1000000ull);
 }
 
 /* ============================================================================
@@ -1367,10 +1368,11 @@ VOID __stdcall xbox_HalDisableSystemInterrupt(ULONG BusInterruptLevel, KIRQL Irq
 
 ULONG __stdcall xbox_HalGetInterruptVector(ULONG BusInterruptLevel, PKIRQL Irql)
 {
-    (void)BusInterruptLevel;
+    /* As the bridge answers (kernel_bridge.c): vector 0x30 plus the level,
+     * IRQL 26 minus it. */
     if (Irql)
-        *Irql = PASSIVE_LEVEL;
-    return 0;
+        *Irql = (KIRQL)(BusInterruptLevel <= 26 ? 26 - BusInterruptLevel : 0);
+    return 0x30 + BusInterruptLevel;
 }
 
 /* ============================================================================
