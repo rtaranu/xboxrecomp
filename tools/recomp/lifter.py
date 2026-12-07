@@ -1562,6 +1562,14 @@ class Lifter:
             elif bare not in ("xadd", "cmpxchg", "cmpxchg8b"):
                 return self._lift_locked(insn, bare, ops)
 
+        # ── Interrupt flag ──
+        # On the console nothing preempts the code between a cli and its sti.
+        # The runtime keeps interrupt routines and DPCs out for that long.
+        if m == "cli":
+            return ["xbox_GuestInterruptsOff(); /* cli */"]
+        if m == "sti":
+            return ["xbox_GuestInterruptsOn(); /* sti */"]
+
         # ── NOP ──
         if m == "nop" or (m == "lea" and nops == 2 and
                           ops[0].type == "reg" and ops[1].type == "mem" and

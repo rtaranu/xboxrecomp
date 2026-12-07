@@ -328,16 +328,27 @@ extern RECOMP_TLS uint32_t g_eflags; /* EFLAGS image: pushfd, popfd, calls */
  * here.
  *
  * recomp_pushfd builds the pushed word from g_eflags, with DF from g_df,
- * which std/cld keep. cli and sti do not update IF (they have no lift that
- * touches it), so a pushfd after them reports the IF of the last popfd image:
- * set, unless the guest popped it clear. */
+ * which std/cld keep. IF is the thread's interrupt flag: cli and sti lift to
+ * xbox_GuestInterruptsOff and On, which clear and set it, and a popfd that
+ * changes it calls the same pair, so `pushfd; cli; ...; popfd` gives the
+ * interrupts back only if they were on at the pushfd. */
 #define RECOMP_EFL_WRITABLE 0x00247FD5u
+#define RECOMP_EFL_IF       0x00000200u
+void xbox_GuestInterruptsOff(void);
+void xbox_GuestInterruptsOn(void);
 static inline uint32_t recomp_pushfd(void) {
     return (g_eflags & ~0x400u) | 0x2u | (g_df ? 0x400u : 0u);
 }
 static inline void recomp_popfd(uint32_t v) {
+    uint32_t was = g_eflags;
     g_eflags = (v & RECOMP_EFL_WRITABLE) | 0x2u;
     g_df = (int)((v >> 10) & 1u);
+    if ((was ^ v) & RECOMP_EFL_IF) {
+        if (v & RECOMP_EFL_IF)
+            xbox_GuestInterruptsOn();
+        else
+            xbox_GuestInterruptsOff();
+    }
 }
 
 /* cpuid: out[0..3] = eax, ebx, ecx, edx for leaf `leaf` (subleaf unused).
@@ -1437,6 +1448,9 @@ extern volatile uint64_t g_icall_guard_misses;
 #endif
 extern int32_t g_xbox_guest_cpu_preempt;
 void xbox_GuestCpuPreempt(uint32_t va);
+/* cli and sti lift to xbox_GuestInterruptsOff and On (declared above
+ * recomp_popfd): no interrupt routine or DPC runs on another thread between
+ * them (kernel_hal.c). */
 #define RECOMP_BACK_EDGE(va) \
     do { if (RECOMP_LOAD_RELAXED32(&g_xbox_guest_cpu_preempt)) \
              xbox_GuestCpuPreempt(va); } while (0)
