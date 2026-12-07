@@ -57,6 +57,9 @@
  * waiter at its poll, cleared by the hand-off; the one relaxed load the
  * check costs is the price of a turn bounded without a kernel call. */
 int32_t g_xbox_guest_cpu_preempt;
+/* Read by RECOMP_POLL_EDGE beside it: under RECOMP_CPU=one, a thread is
+ * ready at any priority (kernel_cpu.c sets it). */
+int32_t g_xbox_guest_cpu_ready;
 
 static int32_t preempt_get(void)
 {
@@ -436,6 +439,62 @@ void xbox_GuestCpuPreempt(uint32_t va)
     InterlockedIncrement(&s_preempts);
     guest_cpu_handoff(XBOX_GUEST_CPU_PREEMPT, va);
     guest_cpu_acquire(0);
+}
+
+/* Each poll loop is logged once under RECOMP_CPU=one: the address it reads
+ * and whether it is a device wait. */
+#define POLL_SITES 256
+static uint32_t s_poll_sites[POLL_SITES];
+static SRWLOCK s_poll_lock = SRWLOCK_INIT;
+
+static void poll_note(uint32_t va, uint32_t addr, const char *device)
+{
+    unsigned i, h = (va * 2654435761u) >> 24;
+    int seen = 0;
+
+    AcquireSRWLockShared(&s_poll_lock);
+    for (i = 0; i < POLL_SITES; i++) {
+        uint32_t v = s_poll_sites[(h + i) % POLL_SITES];
+        if (v == va || !v) {
+            seen = v == va;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&s_poll_lock);
+    if (seen || i == POLL_SITES)
+        return;
+    AcquireSRWLockExclusive(&s_poll_lock);
+    for (i = 0; i < POLL_SITES; i++) {
+        uint32_t *v = &s_poll_sites[(h + i) % POLL_SITES];
+        if (*v == va)
+            break;
+        if (!*v) {
+            *v = va;
+            fprintf(stderr, "  [CPU] poll loop 0x%08X reads 0x%08X: %s%s\n",
+                    va, addr, device ? "a device wait, " : "not a device wait",
+                    device ? device : "");
+            fflush(stderr);
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&s_poll_lock);
+}
+
+/* RECOMP_POLL_EDGE: a loop that only reads `addr` and compares. Under
+ * RECOMP_CPU=one a poll of a register the device model answers slowly
+ * gives the CPU to a ready thread (xbox_CpuDeviceWait); every other poll is
+ * a plain back edge, at strict priority, as the console runs it. */
+void xbox_GuestCpuPoll(uint32_t va, uint32_t addr)
+{
+    if (xbox_CpuOne()) {
+        const char *device = xbox_DevicePollName(addr);
+
+        poll_note(va, addr, device);
+        if (device && xbox_DevicePollSlowNow(addr) && xbox_CpuDeviceWait(va))
+            return;
+    }
+    if (preempt_get())
+        xbox_GuestCpuPreempt(va);
 }
 
 /* Guest code a bridge runs on a guest thread (an unwind handler, a

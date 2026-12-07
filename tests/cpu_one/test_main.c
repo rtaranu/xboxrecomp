@@ -23,7 +23,12 @@
  *  - a spinning thread stops when it is suspended, by the owner or by a
  *    thread inside a blocking call;
  *  - a thread created suspended is found by any of its handles before it
- *    has run, and not by a handle value that named another thread.
+ *    has run, and not by a handle value that named another thread;
+ *  - a poll loop on RAM keeps strict priority; one on a device register
+ *    the model answers slowly (the PFB flush bit) lets a lower thread run,
+ *    and the owner takes the CPU back from it by priority;
+ *  - D3D's patch list (a cmpxchg chain against a routine's two plain moves)
+ *    loses no record: a device line's routine runs only on the owner.
  * A watchdog fails the test instead of hanging it.
  */
 #include "kernel.h"
@@ -511,6 +516,138 @@ static void case_stale_handle(void)
     CloseHandle(j_go);
 }
 
+/* ── Polls: RAM at strict priority, a slow device register yields ── */
+
+#define PFB_FLUSH_VA 0xFD100410u        /* on the device list */
+#define RAM_VA       0x00100000u
+
+static void poll_edge(uint32_t va, uint32_t addr)
+{
+    if (word() | (int32_t)InterlockedCompareExchange(
+            (volatile LONG *)&g_xbox_guest_cpu_ready, 0, 0))
+        xbox_GuestCpuPoll(va, addr);
+}
+
+static volatile LONG k_ran, k_stop, k_spinning;
+static void k_once(void) { k_ran = 1; }
+static void k_spin(void)
+{
+    k_spinning = 1;
+    while (!k_stop)
+        back_edge(0x2100);
+}
+
+static void case_device_poll(void)
+{
+    Start s, s2;
+    HANDLE th;
+    ULONGLONG t0;
+    XboxCpuStats st;
+
+    th = spawn(&s, k_once, 0);
+    t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 60)
+        poll_edge(0x2000, RAM_VA);
+    check(!k_ran, "a poll of RAM keeps strict priority: the lower thread waits");
+    xbox_CpuStatsGet(&st, 1);
+    t0 = GetTickCount64();
+    while (!k_ran && GetTickCount64() - t0 < 2000)
+        poll_edge(0x2004, PFB_FLUSH_VA);
+    check(k_ran, "a poll of the PFB flush bit gives the CPU to the lower thread");
+    call_wait(159, th);
+    CloseHandle(th);
+
+    /* A lower thread that never blocks: the owner is back by priority at
+     * its back edge once the wait ends (the 1 ms cap here). */
+    th = spawn(&s2, k_spin, 0);
+    t0 = GetTickCount64();
+    while (!k_spinning && GetTickCount64() - t0 < 2000)
+        poll_edge(0x2004, PFB_FLUSH_VA);
+    check(k_spinning && !k_stop,
+          "the owner takes the CPU back from a lower thread that spins");
+    xbox_CpuStatsGet(&st, 0);
+    check(st.dev_waits >= 2, "the device waits are counted");
+    k_stop = 1;
+    call_wait(159, th);
+    CloseHandle(th);
+}
+
+/* ── D3D's patch list (reduced; branch fable's tests/irq_exclusive) ── */
+
+/* The thread chains a record with a cmpxchg from 0 and trusts the pending
+ * routine to find it; the routine reads the link and clears it with two
+ * plain moves. A routine run beside the thread loses a record chained
+ * between the moves. On the CPU it runs only at the owner's safe points. */
+static volatile LONG p_link, p_chained, p_consumed, p_stop, p_posts;
+extern ptrdiff_t g_xbox_mem_offset;
+
+static void p_routine(void)
+{
+    LONG x = p_link;                    /* mov eax, [link] */
+    int i;
+
+    for (i = 0; i < 64; i++)            /* the routine's work between */
+        YieldProcessor();
+    p_link = 0;                         /* mov [link], ... */
+    if (x)
+        p_consumed++;
+}
+
+/* A device model raising its line, from its own host thread. */
+static DWORD WINAPI p_device(LPVOID p)
+{
+    int i;
+
+    (void)p;
+    while (!p_stop) {
+        if (xbox_IrqPost(XBOX_IRQ_APU) != XBOX_IRQ_POSTED)
+            InterlockedIncrement(&p_posts);     /* never under one */
+        for (i = 0; i < 2000; i++)
+            YieldProcessor();
+    }
+    return 0;
+}
+
+static void case_patch_list(void)
+{
+    XboxIrqStats st;
+    HANDLE dev;
+    ULONGLONG t0;
+    LONG i;
+
+    /* A routine runs on a worker stack, which the holder saves around it. */
+    g_xbox_mem_offset = (ptrdiff_t)VirtualAlloc(NULL, 16u << 20,
+                                                MEM_RESERVE | MEM_COMMIT,
+                                                PAGE_READWRITE);
+    g_fs_base = 0;                      /* IRQL off the KPCR */
+    xbox_IrqSetHandler(XBOX_IRQ_APU, p_routine);
+    xbox_IrqStatsGet(&st, 1);
+    dev = CreateThread(NULL, 0, p_device, NULL, 0, NULL);
+    t0 = GetTickCount64();
+    for (i = 1; GetTickCount64() - t0 < 1000; i++) {
+        back_edge(0x3000);
+        if (InterlockedCompareExchange(&p_link, i, 0) == 0) {
+            InterlockedIncrement(&p_chained);
+            while (p_link == i && GetTickCount64() - t0 < 1000)
+                back_edge(0x3004);
+        }
+    }
+    p_stop = 1;
+    WaitForSingleObject(dev, INFINITE);
+    CloseHandle(dev);
+    if (p_link)
+        p_consumed++;                   /* the last may still wait */
+    xbox_IrqStatsGet(&st, 1);
+    xbox_IrqSetHandler(XBOX_IRQ_APU, NULL);
+    printf("  (patch list: %ld chained, %ld routines on the owner)\n",
+           (long)p_chained, st.on_holder[XBOX_IRQ_APU]);
+    check(p_chained > 100 && p_chained == p_consumed,
+          "D3D's patch list: no record lost, and the thread gets on");
+    check(p_posts == 0 && st.forced[XBOX_IRQ_APU] == 0
+          && st.ungated[XBOX_IRQ_APU] == 0,
+          "every routine ran on the owner, none beside it");
+}
+
 int main(void)
 {
     int prev;
@@ -542,6 +679,10 @@ int main(void)
     case_suspend_spinner();
     case_early_handle();
     case_stale_handle();
+    xbox_CpuSetPriority(GetCurrentThread(), 1, &prev);
+    case_device_poll();
+    xbox_CpuSetPriority(GetCurrentThread(), 0, &prev);
+    case_patch_list();
 
     xbox_GuestCpuPart();
     printf(failures ? "cpu-one FAIL (%d)\n" : "cpu-one PASS\n", failures);
