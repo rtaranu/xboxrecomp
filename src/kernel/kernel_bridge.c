@@ -6218,6 +6218,9 @@ static HANDLE bridge_thread_host(uint32_t obj)
     HANDLE h = ke_shadow_lookup(obj);
     if (!h && obj && obj == g_thread_obj_va)
         h = GetCurrentThread();
+    /* What KeGetCurrentThread hands out: the main thread has no shadow. */
+    if (!h && obj && g_fs_base && obj == BRIDGE_MEM32(g_fs_base + 0x28))
+        h = GetCurrentThread();
     return h;
 }
 
@@ -9489,7 +9492,10 @@ static void bridge_KeGetCurrentIrql(void)
 /* --- KeGetCurrentThread (ordinal 104, 0 args = 0 bytes) --- */
 static void bridge_KeGetCurrentThread(void)
 {
-    g_eax = 0;
+    /* The object fs:[0x28] names: XDK code reads that word itself, code built
+     * with other toolchains (nxdk) calls the export and then reads
+     * KTHREAD.TlsData through it. */
+    g_eax = g_fs_base ? BRIDGE_MEM32(g_fs_base + 0x28) : 0;
 }
 
 /* --- KeSetDisableBoostThread (ordinal 144, 2 args = 8 bytes) --- */
