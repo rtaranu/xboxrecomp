@@ -1092,6 +1092,10 @@ below was looked at twice.*
   quantum/hand-off scheduler. With nothing set, the runtime and the generated
   code behave as in v0.14.0 —
   *[@apexJCL](https://github.com/apexJCL)* (#192)
+
+  On this fork the gate, `RECOMP_GUEST_CPUS` and the guest lock have since
+  given way to the one guest CPU (`docs/technical/one-guest-cpu.md`), the
+  only threading model: guest threads always take turns on it.
 - **The host time zone reaches the title.** `XC_MAX_OS` and the single
   time-zone queries return the host's bias, names and daylight dates instead
   of zeroes, so saves stop being stamped UTC —
@@ -1528,7 +1532,8 @@ happens; each surfaces later, somewhere else.*
   *[@BearddOddity](https://github.com/BearddOddity)* (#158)
 - **Opt-in guest synchronisation.** `RECOMP_TITLE_KEVENTS` gives a KEVENT a
   title built by writing its header a host event, instead of every wait on it
-  failing at once; `RECOMP_GUEST_LOCK` runs one guest thread at a time —
+  failing at once; `RECOMP_GUEST_LOCK` ran one guest thread at a time (on
+  this fork the one guest CPU always does, and the switch is gone) —
   *[@BearddOddity](https://github.com/BearddOddity)* (#160)
 - **Closing a directory mid-search leaked the host search**, and a reused
   handle value continued the old cursor —

@@ -63,19 +63,12 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_CONTIG_AVOID_IMAGE=1` | off | Keeps contiguous allocations out of the image range. Ignored under memory model 2 unless `RECOMP_CONTIG_TOP_DOWN=0`. | `xbox_memory_layout.c` |
 | `RECOMP_WIN_PLACEHOLDER` | off | Reserves the guest window with placeholders on Windows hosts where fixed bases are taken. | `xbox_memory_layout.c` |
 | `RECOMP_TITLE_KEVENTS=1` | off | Host events for every event a title builds inline instead of through `KeInitializeEvent`. Without it, only those the title sets with `KeSetEvent` (and the D3D wake event) get one. | `kernel_bridge.c` |
-| `RECOMP_GUEST_LOCK=1` | off | Only one guest thread runs guest code at a time. | `kernel_guest_cpu.c` |
-| `RECOMP_GUEST_QUANTUM=ms` | 4 | With the lock: milliseconds before the lock is handed over (0 = at every call). | `kernel_guest_cpu.c` |
-| `RECOMP_GUEST_CPU_TRACE[=ms]` | off | With the lock: periodic trace of who holds it. | `kernel_guest_cpu.c` |
-| `RECOMP_GUEST_CPUS` | all | `all`, or a core number: pin the title's threads to one core. | `kernel_thread.c` |
-| `RECOMP_CS_MODE=single` | per-section | Backs every critical section with one host lock. | `kernel_rtl.c` |
-| `RECOMP_CS_MODE=guest` | per-section | Runs critical sections on the guest's own structure (state at +0x10), falling back to the shadow for ones that don't read as critical sections. | `kernel_rtl.c` |
-| `RECOMP_WORKERS` | off | Runs requests of the title's worker threads inline. A bisecting tool for concurrency bugs. | `kernel_bridge.c` |
+| `RECOMP_CPU` | gone | Guest threads always take turns on one guest CPU (`docs/technical/one-guest-cpu.md`); `parallel` and the guest lock (`RECOMP_GUEST_LOCK`, `_QUANTUM`, `_CPU_TRACE`, `RECOMP_GUEST_CPUS`) are gone. Set, it prints one line and is ignored. | `kernel_cpu.c` |
+| `RECOMP_CPU_SETTLE_MS=N` | 2 | Milliseconds a guest thread that signals an object waits for the threads it woke to come back from their host waits, so a higher one runs before it goes on. | `kernel_cpu.c` |
+| `RECOMP_CPU_DUMP=1` | off | Every 5 s, prints each guest thread's state on the guest CPU. | `kernel_cpu.c` |
+| `RECOMP_CS_MODE` | gone | Every critical section is a host lock of its own; `single` (one lock for all) and `guest` (the guest's own bytes, #260) are gone with the one guest CPU. Set, it does nothing. | `kernel_rtl.c` |
+| `RECOMP_WORKERS` | gone | `inline` ran a title's worker threads on their caller, to tell a concurrency bug from the rest; threads take turns on the one guest CPU now. Set, it does nothing. | `kernel_bridge.c` |
 | `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight. The data is read synchronously either way. | `kernel_bridge.c` |
-| `RECOMP_DISPATCH_GATE=1` | off | The one-CPU gate: guest code runs only at safe points while interrupts are delivered. | `kernel_hal.c` |
-| `RECOMP_IRQ_SAFE_POINTS` | on with the gate | `0` disables safe-point delivery under the gate. | `kernel_hal.c` |
-| `RECOMP_IRQ_SAFE_FORCE` | off | Forces delivery at a safe point. | `kernel_hal.c` |
-| `RECOMP_IRQ_SAFE_MS=N` | 250 | Milliseconds the gate waits for a safe point. | `kernel_hal.c` |
-| `RECOMP_DPC_ON_RAISE` | on with the gate | `0` stops DPCs running when IRQL is raised. | `kernel_hal.c` |
 | `RECOMP_CPUID_NO_SIMD` | off | Hides SIMD from `cpuid`. | `kernel_hal.c` |
 | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
 | `RECOMP_DSP_ACK=va[,...]` | off | Guest addresses to acknowledge as the DSP's doorbell. | `xbox_memory_layout.c` |
@@ -94,7 +87,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_PB_REPORT_MS=N` | 10000 | Milliseconds between `[GPU]` reports (minimum 100). | `xbox_memory_layout.c` |
 | `RECOMP_PB_EXEC_VERBOSE` | off | Per-batch trace. | `nv2a_pb_exec.c` |
 | `RECOMP_PB_UNHANDLED_ALL` | top 10 | Lists every method the executor does not model, not only the top ten. | `nv2a_pb_exec.c` |
-| `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks: a ~50 Hz tick, or `paced` for the 60 Hz schedule. `0` or empty is off. | `kernel_bridge.c` |
+| `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks on the 60 Hz schedule. `0` or empty is off; any other value is on (the ~50 Hz tick `1` once selected is gone). | `kernel_bridge.c` |
 | `RECOMP_FLIP_PACING[=edge]` | off | Holds each flip to the vblank count. | `nv2a_pb_exec.c` |
 | `RECOMP_FLIP_INTERVAL=0-3` | 0 | With the above: every flip is held for so many vblanks (1, 2, 3: 60, 30, 20 fps) instead of what the title asks for; `0` as asked. A title that counts frames for its game time then runs fast or slow. Also the Vulkan renderer's F1 menu (Debug, Frame rate), saved in `nv2a.ini` as `flip_interval`. | `nv2a_pb_exec.c` |
 | `RECOMP_PGRAPH_TRAP=1` | off | Traps D3D's software methods (a `NO_OPERATION` with a value) to the title's own graphics interrupt handler, as the GPU does, and holds the pushbuffer until the handler acknowledges (100 ms at most). D3D8 3925 flips this way, so its `Present` never returns without it. Windows only. | `nv2a_pb_exec.c`, `xbox_memory_layout.c`, `kernel_bridge.c` |
