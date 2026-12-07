@@ -51,6 +51,7 @@ static volatile LONG s_fb_running;
 static int (*s_fb_on_key)(unsigned key);    /* its keys */
 static int (*s_fb_on_input)(unsigned message, uintptr_t w, intptr_t l);
 static volatile LONG s_fb_external;   /* a host renderer presents (video_player.h) */
+static volatile LONG s_fb_external_seen = -1;   /* as the window's thread last read it */
 static HWND volatile s_fb_hwnd;
 static void (*volatile s_fb_on_open)(void *hwnd);  /* a host renderer's, see OnOpen */
 static uint32_t      s_fb_va, s_fb_pitch, s_fb_width = 640, s_fb_height = 480;
@@ -648,11 +649,14 @@ static DWORD WINAPI fb_thread(LPVOID unused)
     while (InterlockedCompareExchange(&s_fb_running, 1, 1)) {
         MSG msg;
         int paced = 0;
+        LONG external;
         while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }
-        if (s_fb_external & 1) {
+        external = s_fb_external;
+        InterlockedExchange(&s_fb_external_seen, external);
+        if (external & 1) {
             /* A host renderer owns the window's pixels. */
         } else if (s_rgb && fb_copy_presented_frame(s_rgb)) {
             /* A finished frame, published by the flip. Copied into s_rgb so
@@ -731,7 +735,13 @@ void *xbox_FramebufferWindowHandle(void)
 
 void xbox_FramebufferWindowSetExternal(int on)
 {
+    int i;
+
     InterlockedExchange(&s_fb_external, on);
+    /* The window's thread has seen it when this returns (or 100 ms passed),
+     * so a renderer that takes the pixels is not drawn over. */
+    for (i = 0; i < 100 && s_fb_hwnd && s_fb_external_seen != on; i++)
+        Sleep(1);
 }
 
 void xbox_FramebufferWindowOnKey(int (*fn)(unsigned key)) { s_fb_on_key = fn; }
