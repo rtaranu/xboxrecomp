@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+project(kernel_release_counts_test C)
+# Windows: the bridges wrap Win32 mutexes and semaphores.
+set(CMAKE_C_STANDARD 11)
+add_subdirectory(../.. runtime)
+add_executable(kernel_release_counts_test test_main.c)
+target_include_directories(kernel_release_counts_test PRIVATE ../../src/kernel)
+target_link_libraries(kernel_release_counts_test PRIVATE xboxrecomp)
+enable_testing()
+add_test(NAME kernel_release_counts COMMAND kernel_release_counts_test)

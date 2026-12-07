@@ -9822,15 +9822,20 @@ static void bridge_NtSetTimerEx(void)
     g_eax = SetWaitableTimer(h, &due, period, NULL, NULL, FALSE) ? 0 : 0xC000000Du;
 }
 
-/* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */
+/* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) ---
+ * (SignalHandle, WaitHandle, WaitMode, Alertable, Timeout). The stub returned
+ * success without signalling, so a thread waiting on SignalHandle never woke.
+ * Queued guest I/O APCs are not run here, unlike the plain waits: running them
+ * first would return before the signal. */
 static void bridge_NtSignalAndWaitForSingleObjectEx(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    g_eax = 0;
+    uint32_t alertable   = STACK_ARG(3);
+    uint32_t timeout_ptr = STACK_ARG(4);
+
+    g_eax = (uint32_t)xbox_NtSignalAndWaitForSingleObjectEx(
+        bridge_resolve_handle(STACK_ARG(0)), bridge_resolve_handle(STACK_ARG(1)),
+        (KPROCESSOR_MODE)STACK_ARG(2), (BOOLEAN)alertable,
+        XBOX_TO_NATIVE(timeout_ptr));
 }
 
 /* --- NtWriteFileGather (ordinal 237, 8 args = 32 bytes) --- */

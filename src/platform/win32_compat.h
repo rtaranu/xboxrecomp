@@ -150,6 +150,7 @@ BOOL   ReleaseSemaphore(HANDLE h, LONG releaseCount, PLONG previousCount);
 HANDLE CreateMutexA(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCSTR name);
 HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCWSTR name);
 BOOL   ReleaseMutex(HANDLE h);
+LONG   w32_MutantCount(HANDLE h);   /* NT's mutant count; no Win32 call has it */
 
 /* ---- Waiting ---------------------------------------------------------- */
 DWORD WaitForSingleObject(HANDLE h, DWORD ms);
@@ -414,6 +415,7 @@ int   WideCharToMultiByte(UINT cp, DWORD flags, LPCWSTR wide, int wideCount,
 #define ERROR_DIR_NOT_EMPTY           145u
 #define ERROR_MORE_DATA               234u
 #define ERROR_NOT_OWNER               288u
+#define ERROR_TOO_MANY_POSTS          298u
 #define ERROR_MR_MID_NOT_FOUND        317u
 #define ERROR_INVALID_ADDRESS         487u
 #define ERROR_IO_PENDING              997u

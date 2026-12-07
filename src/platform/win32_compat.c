@@ -956,9 +956,14 @@ BOOL ReleaseSemaphore(HANDLE h, LONG releaseCount, PLONG previousCount)
     w32_object *o = obj_from_handle(h);
     if (!o || o->kind != K_SEM) return FALSE;
     pthread_mutex_lock(&o->lock);
+    /* Win32: a release past the maximum fails and changes nothing. */
+    if (o->sem_max && o->sem_count + releaseCount > o->sem_max) {
+        pthread_mutex_unlock(&o->lock);
+        SetLastError(ERROR_TOO_MANY_POSTS);
+        return FALSE;
+    }
     if (previousCount) *previousCount = (LONG)o->sem_count;
     o->sem_count += releaseCount;
-    if (o->sem_max && o->sem_count > o->sem_max) o->sem_count = o->sem_max;
     pthread_cond_broadcast(&o->cond);
     pthread_mutex_unlock(&o->lock);
     return TRUE;
@@ -979,6 +984,18 @@ HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL initialOwner, LPCWSTR name)
 {
     (void)name;
     return CreateMutexA(sa, initialOwner, NULL);
+}
+
+/* NT's count for a mutant: 1 free, 0 owned once, -n owned n + 1 times. */
+LONG w32_MutantCount(HANDLE h)
+{
+    w32_object *o = obj_from_handle(h);
+    LONG n;
+    if (!o || o->kind != K_MUTEX) return 0;
+    pthread_mutex_lock(&o->lock);
+    n = o->mtx_owner ? 1 - o->mtx_recursion : 1;
+    pthread_mutex_unlock(&o->lock);
+    return n;
 }
 
 BOOL ReleaseMutex(HANDLE h)

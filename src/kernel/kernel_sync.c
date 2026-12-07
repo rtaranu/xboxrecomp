@@ -167,10 +167,14 @@ NTSTATUS __stdcall xbox_NtReleaseSemaphore(
     PLONG PreviousCount)
 {
     if (!ReleaseSemaphore(SemaphoreHandle, ReleaseCount, PreviousCount)) {
+        DWORD err = GetLastError();
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
             "NtReleaseSemaphore: failed for handle %p (error %u)",
-            SemaphoreHandle, GetLastError());
-        return STATUS_INVALID_HANDLE;
+            SemaphoreHandle, err);
+        /* A release past the maximum changes nothing and says so, as the
+         * console's kernel does. */
+        return err == ERROR_TOO_MANY_POSTS ? (NTSTATUS)0xC0000047L /* STATUS_SEMAPHORE_LIMIT_EXCEEDED */
+                                           : STATUS_INVALID_HANDLE;
     }
 
     return STATUS_SUCCESS;
@@ -257,6 +261,32 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObjectEx(
     result = WaitForSingleObjectEx(Handle, ms, Alertable);
     if (wait_log_on())
         wait_log("NtWaitForSingleObjectEx", Handle, ms, result, t0);
+    return xbox_wait_result_to_ntstatus(result, 1);
+}
+
+/*
+ * Signals one object (event: set; semaphore: release one; mutant: release)
+ * and waits on another. The host's SignalObjectAndWait takes the same three
+ * kinds of object, and no other host thread runs between the two steps.
+ * A signal that fails returns its status and waits for nothing.
+ */
+NTSTATUS __stdcall xbox_NtSignalAndWaitForSingleObjectEx(
+    HANDLE SignalHandle,
+    HANDLE WaitHandle,
+    KPROCESSOR_MODE WaitMode,
+    BOOLEAN Alertable,
+    PLARGE_INTEGER Timeout)
+{
+    (void)WaitMode;
+    DWORD result = SignalObjectAndWait(SignalHandle, WaitHandle,
+                                       xbox_nt_timeout_to_ms(Timeout), Alertable);
+    if (result == WAIT_FAILED) {
+        switch (GetLastError()) {
+        case ERROR_TOO_MANY_POSTS: return (NTSTATUS)0xC0000047L; /* STATUS_SEMAPHORE_LIMIT_EXCEEDED */
+        case ERROR_NOT_OWNER:      return (NTSTATUS)0xC0000046L; /* STATUS_MUTANT_NOT_OWNED */
+        default:                   return STATUS_INVALID_HANDLE;
+        }
+    }
     return xbox_wait_result_to_ntstatus(result, 1);
 }
 
@@ -656,14 +686,36 @@ NTSTATUS __stdcall xbox_NtCreateMutant(
     return STATUS_SUCCESS;
 }
 
+/* A mutant's count as NT keeps it: 1 free, 0 owned once, -1 owned twice and
+ * so on. Win32 has no call for it: ntdll's NtQueryMutant on Windows, the
+ * shim's own recursion count elsewhere. 0 if neither answers. */
+static LONG mutant_count(HANDLE h)
+{
+#ifdef _WIN32
+    typedef LONG (NTAPI *query_fn)(HANDLE, int, PVOID, ULONG, PULONG);
+    static query_fn query;
+    static volatile LONG looked;
+    struct { LONG CurrentCount; BOOLEAN OwnedByCaller; BOOLEAN AbandonedState; } info;
+
+    if (!looked) {          /* two first callers store the same pointer */
+        HMODULE nt = GetModuleHandleA("ntdll.dll");
+        query = nt ? (query_fn)(void *)GetProcAddress(nt, "NtQueryMutant") : NULL;
+        InterlockedExchange(&looked, 1);
+    }
+    if (query && query(h, 0 /* MutantBasicInformation */, &info, sizeof info, NULL) >= 0)
+        return info.CurrentCount;
+    return 0;
+#else
+    return w32_MutantCount(h);
+#endif
+}
+
 NTSTATUS __stdcall xbox_NtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount)
 {
-    /*
-     * ReleaseMutex reports the previous count only through its own bookkeeping,
-     * which Win32 does not expose. Callers overwhelmingly use PreviousCount as
-     * an ignore-me out-param; report 0 (the count before this release took it
-     * to unheld) rather than leaving the caller's storage uninitialised.
-     */
+    /* The count before this release; read first, only this thread can
+     * change it while it owns the mutant. */
+    LONG prev = PreviousCount ? mutant_count(MutantHandle) : 0;
+
     if (!ReleaseMutex(MutantHandle)) {
         DWORD err = GetLastError();
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
@@ -674,7 +726,7 @@ NTSTATUS __stdcall xbox_NtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount
     }
 
     if (PreviousCount)
-        *PreviousCount = 0;
+        *PreviousCount = prev;
 
     return STATUS_SUCCESS;
 }
