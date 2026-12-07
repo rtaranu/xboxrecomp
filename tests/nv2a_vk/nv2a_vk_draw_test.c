@@ -6105,7 +6105,7 @@ static void test_present(void)
 
     /* Four thirds of the window's height, centred; the surface's 32 rows are
      * the first 32 of 480, its 64 columns all 640. */
-    CHECK(s_external == 3);
+    CHECK(s_external == 2);     /* the window draws until our first picture */
     nv2a_vk_present_watch(seen, 1);
     test_overlay_first();
     s_seen_count = 0;
@@ -6116,6 +6116,7 @@ static void test_present(void)
     flip();
     nv2a_vk_wait();
     CHECK(s_seen_count == 1 && s_seen_w == 800 && s_seen_h == 480);
+    CHECK(s_external == 3);
     CHECK(at(82, 2) == 0x102030 && at(718, 29) == 0x102030);
     CHECK(at(170, 12) == 0xFF8000 && at(230, 12) == 0xFF8000 && at(255, 12) == 0x102030);
     CHECK(at(77, 2) == 0 && at(722, 2) == 0);           /* the bars, and below */

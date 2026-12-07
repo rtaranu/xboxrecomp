@@ -152,6 +152,7 @@ typedef struct {
 
 static struct {
     int opened;
+    int took;                   /* the window's pixels are ours (show) */
     volatile LONG closed;       /* the window; the title goes on */
     VkInstance instance;
     VkPhysicalDevice phys;
@@ -891,6 +892,13 @@ static int show(Picture *pic, int panel, int overlay, int watched)
         from = &p.over;
     if (!from)
         return 0;
+    /* Until our first picture the window draws the title's framebuffer
+     * itself, which is all a title that never flips has. Its drawing stops
+     * before ours starts, or both draw. */
+    if (!p.took) {
+        xbox_FramebufferWindowSetExternal(3);   /* with the video overlay */
+        p.took = 1;
+    }
     for (tries = 0;; tries++) {
         if (!p.chain || tries) {
             int made = tries < 3 ? chain_make() : 0;
@@ -1312,9 +1320,7 @@ static const char *open_window(void)
         return "no swap chain";
     p.ready = CreateEventA(NULL, FALSE, FALSE, NULL);
     p.idle = CreateEventA(NULL, FALSE, FALSE, NULL);
-    /* The window's own drawing stops before ours starts, or both draw. */
-    xbox_FramebufferWindowSetExternal(3);       /* with the video overlay */
-    th = p.ready && p.idle ? CreateThread(NULL, 0, present_thread, NULL, 0, NULL) : NULL;
+    th =p.ready && p.idle ? CreateThread(NULL, 0, present_thread, NULL, 0, NULL) : NULL;
     if (!th)
         return "no thread";
     CloseHandle(th);
