@@ -225,9 +225,8 @@ static void kernel_data_init(void)
     BRIDGE_MEM16(XBOX_KERNEL_DATA_BASE + KDATA_KRNL_VERSION + 4) = 5849;
     BRIDGE_MEM16(XBOX_KERNEL_DATA_BASE + KDATA_KRNL_VERSION + 6) = 0;
 
-    /* KeTickCount (ordinal 156) - initialized to current tick count.
-     * A background thread in main.c updates this every ~1ms. */
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT) = GetTickCount();
+    /* KeTickCount (ordinal 156): the NV2A ack thread keeps it current. */
+    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT) = xbox_TickCountNow();
 
     /* LaunchDataPage (ordinal 164).
      *
@@ -2902,6 +2901,7 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
  */
 static void bridge_KeSynchronizeExecution(void)
 {
+    uint32_t kint    = STACK_ARG(0);
     uint32_t routine = STACK_ARG(1);
     uint32_t context = STACK_ARG(2);
     recomp_func_t fn;
@@ -2934,7 +2934,10 @@ static void bridge_KeSynchronizeExecution(void)
     xbox_DispatchGateEnter();
     {
         int took = xbox_GuestCpuEnterCallback();
+        /* At the routine's level, as the interrupt's spinlock raises it. */
+        int irql = xbox_IrqlEnterInterrupt(xbox_InterruptIrql(kint));
         fn();
+        xbox_IrqlLeaveInterrupt(irql);
         xbox_GuestCpuLeaveCallback(took);
     }
     xbox_DispatchGateLeave();
@@ -3096,7 +3099,8 @@ static int kernel_call_isr(uint32_t vector)
     g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = kint;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
-    { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
+    { int _irql = xbox_IrqlEnterInterrupt(xbox_InterruptIrql(kint));
+      fn(); xbox_IrqlLeaveInterrupt(_irql); }
     return (int)(g_eax & 1u);
 }
 
@@ -3792,17 +3796,21 @@ static void bridge_KeInitializeDpc(void)
  * D3D8 entry point that owns the wait, not to synthesise NV2A interrupts.
  */
 
+#define XBOX_VECTOR_BASE 0x30
+static void kernel_timer_start(void);
+
 /* ULONG HalGetInterruptVector(ULONG BusInterruptLevel, PKIRQL Irql) */
 static void bridge_HalGetInterruptVector(void)
 {
     uint32_t level   = STACK_ARG(0);
     uint32_t irql_va = STACK_ARG(1);
 
-    if (irql_va) {
-        /* IRQL is conventionally the vector for device interrupts. */
-        BRIDGE_MEM8(irql_va) = (uint8_t)level;
-    }
-    g_eax = level;
+    /* The console gave bus level 3 vector 0x33 and IRQL 23 (the stress
+     * title's irq.connect); the same rule for every level, vector 0x30 plus
+     * the level and IRQL 26 minus it, is my assumption. */
+    if (irql_va)
+        BRIDGE_MEM8(irql_va) = (uint8_t)(level <= 26 ? 26 - level : 0);
+    g_eax = XBOX_VECTOR_BASE + level;
 }
 
 /* VOID KeInitializeInterrupt(PKINTERRUPT, ServiceRoutine, ServiceContext,
@@ -3813,6 +3821,7 @@ static void bridge_KeInitializeInterrupt(void)
     uint32_t routine      = STACK_ARG(1);
     uint32_t context      = STACK_ARG(2);
     uint32_t vector       = STACK_ARG(3);
+    uint32_t irql         = STACK_ARG(4);
 
     if (!bridge_buf_ok(interrupt_va, 44, "KeInitializeInterrupt")) {
         g_eax = 0;
@@ -3824,10 +3833,12 @@ static void bridge_KeInitializeInterrupt(void)
     BRIDGE_MEM32(interrupt_va + 0)  = routine;
     BRIDGE_MEM32(interrupt_va + 4)  = context;
     BRIDGE_MEM32(interrupt_va + 8)  = vector;
+    BRIDGE_MEM8(interrupt_va + 12)  = (uint8_t)irql;
     g_eax = 0;
 }
 
-/* The interrupt objects a title has connected, by vector.
+/* The interrupt objects a title has connected, by bus level (the vector
+ * less XBOX_VECTOR_BASE), which is what the device models ask for.
  *
  * KeInitializeInterrupt already writes the service routine, its context and
  * the vector into the guest KINTERRUPT; connecting is what says the title is
@@ -3848,19 +3859,34 @@ static void bridge_KeConnectInterrupt(void)
 
     if (interrupt_va) {
         uint32_t vector = BRIDGE_MEM32(interrupt_va + 8);
-        if (vector < XBOX_MAX_VECTORS) {
-            g_connected_isr[vector] = interrupt_va;
-            fprintf(stderr, "  [KERNEL] KeConnectInterrupt: vector %u -> "
-                            "routine 0x%08X context 0x%08X\n",
-                    vector, BRIDGE_MEM32(interrupt_va + 0),
+        /* A vector below the base is taken as a bus level: what
+         * HalGetInterruptVector returned before it gave the console's. */
+        uint32_t level = vector >= XBOX_VECTOR_BASE ? vector - XBOX_VECTOR_BASE
+                                                    : vector;
+        if (level < XBOX_MAX_VECTORS) {
+            g_connected_isr[level] = interrupt_va;
+            fprintf(stderr, "  [KERNEL] KeConnectInterrupt: vector 0x%X irql %u"
+                            " -> routine 0x%08X context 0x%08X\n",
+                    vector, BRIDGE_MEM8(interrupt_va + 12),
+                    BRIDGE_MEM32(interrupt_va + 0),
                     BRIDGE_MEM32(interrupt_va + 4));
             fflush(stderr);
         }
+        kernel_timer_start();       /* it raises the vertical blank */
     }
     g_eax = 1;  /* connected -- see the note above */
 }
 
-/* The KINTERRUPT a title connected on this vector, or 0. Device models use it
+/* The IRQL a connected routine runs at: the one KeInitializeInterrupt was
+ * given, or 16 for one at or below DISPATCH_LEVEL (a title that made up its
+ * own). */
+int xbox_InterruptIrql(uint32_t kint)
+{
+    int irql = kint ? BRIDGE_MEM8(kint + 12) : 0;
+    return irql > 2 ? irql : 16;
+}
+
+/* The KINTERRUPT a title connected on this bus level, or 0. Device models use it
  * to find the routine to call; the routine and its context are at +0 and +4. */
 uint32_t xbox_GetConnectedInterrupt(uint32_t vector)
 {
@@ -4172,6 +4198,24 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
     return 0;
 }
 
+static INIT_ONCE g_timer_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK kernel_timer_init(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&g_timer_lock);
+    g_timer_started = 1;
+    CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+    return TRUE;
+}
+
+/* The timer thread also raises the vertical blank, so it starts at the
+ * first KeSetTimer or KeConnectInterrupt, whichever comes first. */
+static void kernel_timer_start(void)
+{
+    InitOnceExecuteOnce(&g_timer_once, kernel_timer_init, NULL, NULL);
+}
+
 /* Shared by KeSetTimer and KeSetTimerEx; period is 0 for the former. */
 static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
                              long period_ms, uint32_t dpc_va)
@@ -4180,12 +4224,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     int i, free_slot = -1;
     uint32_t was_set = 0;
 
-    if (!g_timer_started) {
-        InitializeCriticalSection(&g_timer_lock);
-        g_timer_started = 1;
-        CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
-    }
-
+    kernel_timer_start();
     EnterCriticalSection(&g_timer_lock);
     for (i = 0; i < XBOX_MAX_TIMERS; i++) {
         if (g_timers[i].timer_va == timer_va) { free_slot = i; was_set = 1; break; }
@@ -9487,11 +9526,11 @@ static void bridge_KiUnlockDispatcherDatabase(void)
 }
 
 /* --- KeGetCurrentIrql (ordinal 103, 0 args = 0 bytes)
- * Stack-based with 0 args (not the Kf* fastcall form). IRQL is unmounted, so
- * report PASSIVE_LEVEL. */
+ * Stack-based with 0 args (not the Kf* fastcall form). The level this thread
+ * runs at: a DPC's DISPATCH_LEVEL, a routine's device level. */
 static void bridge_KeGetCurrentIrql(void)
 {
-    g_eax = 0;  /* PASSIVE_LEVEL */
+    g_eax = (uint32_t)xbox_IrqlCurrent();
 }
 
 /* --- KeGetCurrentThread (ordinal 104, 0 args = 0 bytes) --- */

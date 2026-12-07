@@ -944,7 +944,10 @@ static int ohci_isr_call(int index)
         static volatile LONG slow_logged;
         uint64_t t0 = xbox_HostNowNs(), ms;
         uint32_t reads0 = s_hc[index].reads;
-        int _irql = xbox_IrqlEnterInterrupt(16);
+        /* The IRQL KeInitializeInterrupt was given (+12), as
+         * xbox_InterruptIrql reads it. */
+        int level = *(uint8_t *)(mem + kinterrupt + 12);
+        int _irql = xbox_IrqlEnterInterrupt(level > 2 ? level : 16);
 
         fn();
         xbox_IrqlLeaveInterrupt(_irql);

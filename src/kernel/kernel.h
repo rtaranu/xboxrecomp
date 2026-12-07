@@ -909,6 +909,8 @@ void    xbox_IrqlLeaveInterrupt(int saved);
 int     xbox_IrqlThisThreadBlocksDpcs(void);
 /* This thread's IRQL (KPCR.Irql), for tests and reports. */
 int     xbox_IrqlCurrent(void);
+/* The IRQL a connected KINTERRUPT's routine runs at (kernel_bridge.c). */
+int     xbox_InterruptIrql(uint32_t kint);
 /* This thread's level and gate state, and every raised thread (stderr). */
 void    xbox_IrqlReportThread(void);
 
@@ -1011,6 +1013,7 @@ BOOLEAN __stdcall xbox_KeConnectInterrupt(PXBOX_KINTERRUPT Interrupt);
 
 /* KeTickCount - exported as a data pointer, not a function */
 extern volatile ULONG xbox_KeTickCount;
+ULONG xbox_TickCountNow(void);  /* its value now, in 1 ms steps */
 
 /* ============================================================================
  * Xbox Identity & Stubs (kernel_xbox.c)
