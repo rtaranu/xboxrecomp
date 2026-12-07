@@ -699,6 +699,7 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
     }
     /* Contended: the holder is a guest thread that needs the CPU to leave
      * it (RECOMP_GUEST_LOCK), so tell the waiters the CPU is free now. */
+    xbox_CpuBlockedOn(cs);      /* the one guest CPU: the leave looks for us */
     xbox_GuestCpuBlocked();
     EnterCriticalSection(cs);
     xbox_cs_note_owner(cs);
@@ -793,6 +794,7 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         cs_watch("drop", CriticalSection);
         xbox_cs_clear_owner(cs);
         LeaveCriticalSection(cs);
+        xbox_CpuSignalled((HANDLE)cs, 1, 1);   /* NT's EVENT_INCREMENT (assumed) */
     }
     }
 }

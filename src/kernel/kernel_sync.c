@@ -106,6 +106,7 @@ NTSTATUS __stdcall xbox_NtSetEvent(HANDLE EventHandle, PLONG PreviousState)
             EventHandle, GetLastError());
         return STATUS_INVALID_HANDLE;
     }
+    xbox_CpuSignalled(EventHandle, 0, 1);    /* EVENT_INCREMENT: read, Win32 SetEvent */
 
     return STATUS_SUCCESS;
 }
@@ -120,11 +121,11 @@ LONG __stdcall xbox_KeSetEvent(PVOID Event, LONG Increment, BOOLEAN Wait)
 {
     HANDLE hEvent = (HANDLE)Event;
 
-    (void)Increment;
     (void)Wait;
 
     /* We can't easily query previous state, so just set and return 0 */
     SetEvent(hEvent);
+    xbox_CpuSignalled(hEvent, 0, (int)Increment);
     return 0;
 }
 
@@ -176,6 +177,8 @@ NTSTATUS __stdcall xbox_NtReleaseSemaphore(
         return err == ERROR_TOO_MANY_POSTS ? (NTSTATUS)0xC0000047L /* STATUS_SEMAPHORE_LIMIT_EXCEEDED */
                                            : STATUS_INVALID_HANDLE;
     }
+    xbox_CpuSignalled(SemaphoreHandle, ReleaseCount > 0 ? (int)ReleaseCount : 1,
+                      1);     /* NT's SEMAPHORE_INCREMENT (assumed) */
 
     return STATUS_SUCCESS;
 }
@@ -235,7 +238,7 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObject(
 {
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
-    DWORD result = WaitForSingleObjectEx(Handle, ms, Alertable);
+    DWORD result = xbox_CpuWait(&Handle, 1, FALSE, ms, Alertable);
     if (wait_log_on())
         wait_log("NtWaitForSingleObject", Handle, ms, result, t0);
     return xbox_wait_result_to_ntstatus(result, 1);
@@ -258,7 +261,7 @@ NTSTATUS __stdcall xbox_NtWaitForSingleObjectEx(
     (void)WaitMode;
 
     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
-    result = WaitForSingleObjectEx(Handle, ms, Alertable);
+    result = xbox_CpuWait(&Handle, 1, FALSE, ms, Alertable);
     if (wait_log_on())
         wait_log("NtWaitForSingleObjectEx", Handle, ms, result, t0);
     return xbox_wait_result_to_ntstatus(result, 1);
@@ -304,7 +307,7 @@ NTSTATUS __stdcall xbox_NtWaitForMultipleObjectsEx(
     /* WaitType: 0 = WaitAll, 1 = WaitAny (matches NT definitions) */
     bWaitAll = (WaitType == 0) ? TRUE : FALSE;
 
-    result = WaitForMultipleObjectsEx(Count, Handles, bWaitAll, ms, Alertable);
+    result = xbox_CpuWait(Handles, Count, bWaitAll, ms, Alertable);
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 
@@ -332,7 +335,7 @@ NTSTATUS __stdcall xbox_KeWaitForSingleObject(
     HANDLE hObject = (HANDLE)Object;
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
     ULONGLONG t0 = wait_log_on() ? GetTickCount64() : 0;
-    DWORD result = WaitForSingleObjectEx(hObject, ms, Alertable);
+    DWORD result = xbox_CpuWait(&hObject, 1, FALSE, ms, Alertable);
     if (wait_log_on())
         wait_log("KeWaitForSingleObject", hObject, ms, result, t0);
     return xbox_wait_result_to_ntstatus(result, 1);
@@ -356,8 +359,8 @@ NTSTATUS __stdcall xbox_KeWaitForMultipleObjects(
     DWORD ms = xbox_nt_timeout_to_ms(Timeout);
 
     /* Objects[] is an array of PVOID which we treat as HANDLE[] */
-    DWORD result = WaitForMultipleObjectsEx(Count, (HANDLE*)Objects,
-                                            bWaitAll, ms, Alertable);
+    DWORD result = xbox_CpuWait((HANDLE*)Objects, Count, bWaitAll, ms,
+                                Alertable);
     return xbox_wait_result_to_ntstatus(result, Count);
 }
 
@@ -727,6 +730,7 @@ NTSTATUS __stdcall xbox_NtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount
 
     if (PreviousCount)
         *PreviousCount = prev;
+    xbox_CpuSignalled(MutantHandle, 1, 1);   /* NT's MUTANT_INCREMENT (assumed) */
 
     return STATUS_SUCCESS;
 }

@@ -841,6 +841,89 @@ typedef struct {
 void     xbox_GuestCpuStatsGet(XboxGuestCpuStats *out, int reset);
 void     xbox_GuestCpuReport(void);     /* the [GUEST] line, once per 600 vblanks */
 
+/* Guest threads on the one guest CPU (kernel_cpu.c, RECOMP_CPU=one): the
+ * scheduler of kernel_sched.c decides which guest thread runs guest code,
+ * by priority, quantum and suspend count. The xbox_GuestCpu* entry points
+ * above lead here when it is on. Off (RECOMP_CPU=parallel, the default),
+ * every call returns 0 or -1 and changes nothing. */
+int      xbox_CpuOne(void);
+void     xbox_CpuReloadConfig(void);            /* tests */
+/* The creating thread makes the new thread's slot (so a resume or a
+ * priority can name it at once), binds the host handles the title may use
+ * for it, and the new thread adopts the slot before it joins. */
+int      xbox_CpuThreadCreate(int suspended);   /* the slot, -1 when off */
+void     xbox_CpuThreadBind(int id, HANDLE h);
+void     xbox_CpuThreadBindHandle(HANDLE known, HANDLE also);   /* a duplicate */
+void     xbox_CpuThreadAdopt(int id);
+void     xbox_CpuThreadDrop(int id);
+/* 1 when the handle names a guest thread and the scheduler did it. */
+int      xbox_CpuSuspend(HANDLE h, unsigned long *prev);
+int      xbox_CpuResume(HANDLE h, unsigned long *prev);
+int      xbox_CpuSetPriority(HANDLE h, int relative, int *prev);   /* the base */
+int      xbox_CpuGetPriority(HANDLE h, int *relative);             /* the base */
+int      xbox_CpuSetCurrentPriority(HANDLE h, int priority, int *prev);
+int      xbox_CpuSetNoBoost(HANDLE h, int disable, int *prev);
+int      xbox_CpuBoost(HANDLE h, int increment);
+/* The guest thread object (KTHREAD) of a slot, or of the calling thread:
+ * the scheduler's Priority, BasePriority and DisableBoost are written into
+ * it as they change. */
+void     xbox_CpuThreadObject(int id, uint32_t va);
+void     xbox_CpuThreadObjectSelf(uint32_t va);
+void     xbox_CpuSafePoint(void);               /* after an sti */
+/* For a game's hand-written code on a guest thread that is about to block
+ * on the host outside a kernel call (its own lock, a sleep): the CPU goes
+ * to the next thread for that long. Leave takes what Enter returned. */
+int      xbox_GuestHostCallEnter(void);
+void     xbox_GuestHostCallLeave(int entered);
+void     xbox_CpuJoin(void);
+void     xbox_CpuPart(void);
+int      xbox_CpuHeld(void);
+int      xbox_CpuRelease(int kind, uint32_t where);
+void     xbox_CpuAcquire(void);
+void     xbox_CpuBlocked(void);
+void     xbox_CpuBlockedOn(void *key);          /* ... on a lock a leave signals */
+/* A guest wait: keeps the CPU unless it blocks (kernel_cpu.c). */
+DWORD    xbox_CpuWait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable);
+int      xbox_CpuSleep(int zero);
+/* After a host signal on h (count 0: an event; else the most it wakes),
+ * with the wake's priority increment (xsched_boost). */
+void     xbox_CpuSignalled(HANDLE h, int count, int increment);
+void     xbox_CpuPreempt(uint32_t va);
+int      xbox_CpuEnterCallback(void);
+void     xbox_CpuLeaveCallback(int was);
+typedef struct {
+    long switches;      /* times the CPU went to another thread */
+    long preempts;      /* of those, at a loop back edge */
+    long blocks;        /* blocking calls that gave the CPU up */
+    long waits;         /* times a ready thread waited for the CPU */
+    long wait_us, max_wait_us;
+    long ready_ms;      /* milliseconds with a thread ready and not running */
+    long samples_call;  /* of those, the owner in a kernel call */
+    long samples_guest; /* and at a back edge of guest code */
+    long taken;         /* CPU taken from an owner stuck in a kernel call */
+    long settles;       /* signals that waited for the threads they woke */
+    long settle_misses; /* of those, given up after the time limit */
+    long isrs;          /* interrupt routines run on the CPU */
+    long dpc_drains;    /* DPC queue drains on the CPU */
+    long idle_holds;    /* times a device or the timer thread held the idle CPU */
+    uint32_t taken_ordinal;
+} XboxCpuStats;
+/* Interrupt level, lines and DPCs on the one CPU (kernel_cpu.c). The level
+ * and the flag count only on the CPU's holder; the rest from any thread. */
+void     xbox_CpuIrql(int irql);
+void     xbox_CpuInterrupts(int on);            /* cli, sti, popfd */
+void     xbox_CpuPost(int line, int irql);      /* a device line */
+void     xbox_CpuDpcQueued(void);
+void     xbox_CpuMarkDpcThread(void);           /* the timer thread */
+void     xbox_CpuIdleDeliver(void);             /* the timer thread's pass */
+/* What the holder runs (kernel_hal.c): a posted line's routine, the DPC
+ * queue; and IF in this thread's EFLAGS image. */
+void     xbox_IrqRunLine(int line);
+void     xbox_IrqRunDpcs(void);
+int      xbox_IrqIfSet(void);
+void     xbox_CpuStatsGet(XboxCpuStats *out, int reset);
+void     xbox_CpuReport(void);
+
 /* ============================================================================
  * Synchronization (kernel_sync.c)
  * ============================================================================ */
