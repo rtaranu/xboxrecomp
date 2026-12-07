@@ -17,6 +17,7 @@ import argparse
 import concurrent.futures
 import glob
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -39,6 +40,12 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # vblank_ack's DPC checks allow 20 ms of wall time: 5 runs in 10 failed
 # beside 16 busy processes on 16 cores, none in 10 alone.
 TIMED = {"cpu_one", "vblank_ack"}
+# Tests that compile Vulkan pipelines: each is run once with no time limit
+# before its ctest, to fill the driver's shader cache (NVIDIA: GLCache, per
+# exe). A rebuilt test exe or changed SPIR-V starts it cold: test_combiners
+# took ~28 s cold and 0.7 s warm, and beside the other builds cold ones
+# passed ctest's 60 s limit.
+WARM = {"nv2a_vk"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("projects", nargs="*")
@@ -109,6 +116,37 @@ def ctest(name, jobs):
     return []
 
 
+def warm(name, jobs):
+    """Each of a project's tests once, untimed, its result ignored: only
+    what the driver caches matters."""
+    b = os.path.join(args.out, name)
+    log = os.path.join(b, "warm.log")
+    t = time.time()
+    try:
+        tests = json.loads(subprocess.run(
+            ["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release", "--show-only=json-v1"],
+            cwd=ROOT, capture_output=True, text=True).stdout)["tests"]
+    except (ValueError, KeyError):
+        tests = []
+
+    def go(test):
+        props = {p["name"]: p["value"] for p in test.get("properties", [])}
+        env = dict(os.environ, **dict(e.split("=", 1) for e in props.get("ENVIRONMENT", [])))
+        try:
+            return subprocess.run(test["command"], cwd=props.get("WORKING_DIRECTORY", ROOT), env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  creationflags=LOW, timeout=600).returncode
+        except subprocess.TimeoutExpired:
+            return "timeout"
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        codes = list(pool.map(go, [t for t in tests if t.get("command")]))
+    spent[log] = time.time() - t
+    with open(log, "w") as f:
+        f.write(f"{len(codes)} tests run once, untimed, in {spent[log]:.1f} s; "
+                f"{sum(c != 0 for c in codes)} did not exit 0 (not counted)\n")
+
+
 def one(p):
     """Configure, build and test one project: (name, passed, refusal, failures).
     A TIMED project is only built here; its ctest runs at the end."""
@@ -126,6 +164,8 @@ def one(p):
         build += ["--", "-k", "0", "-j", str(per_job)]
     if run(build, log) != 0:
         fails.append(f"{name}: build: {first(log, ('error', 'Error'))}")
+    if name in WARM and not fails:
+        warm(name, os.cpu_count() or 2)
     if name not in TIMED:
         fails += ctest(name, os.cpu_count() or 2)
     return name, not fails, "", fails
@@ -176,7 +216,7 @@ steps = sorted(spent.items(), key=lambda kv: -kv[1])
 with open(os.path.join(args.out, "times.txt"), "w") as f:
     for log, t in steps:
         f.write(f"{t:7.1f} s  {os.path.relpath(log, args.out)}\n")
-for kind in ("configure", "build", "ctest", "pytest"):
+for kind in ("configure", "build", "warm", "ctest", "pytest"):
     print(f"{kind}: {sum(t for log, t in steps if kind in os.path.basename(log)):.0f} s in all")
 
 print(f"\n{passed} projects passed, {len(refused)} refuse this host, "
