@@ -111,7 +111,7 @@ static void guest_cpu_config(void)
     const char *q = getenv("RECOMP_GUEST_QUANTUM");
     long qms = q && *q ? strtol(q, NULL, 0) : 4;
 
-    s_on = e && *e == '1';
+    s_on = e && *e == '1' && !xbox_CpuOne();   /* RECOMP_CPU=one replaces it */
     s_trace_ns = t ? (uint64_t)(*t ? strtoul(t, NULL, 0) : 1) * 1000000ull : 0;
     s_quantum_ns = (uint64_t)(qms >= 0 ? qms : 4) * 1000000ull;   /* 0: hand over at every call */
     if (s_on) {
@@ -143,6 +143,7 @@ int xbox_GuestCpuOn(void)
 void xbox_GuestCpuReloadConfig(void)
 {
     InitOnceExecuteOnce(&s_once, guest_cpu_init, NULL, NULL);
+    xbox_CpuReloadConfig();
     guest_cpu_config();
 }
 
@@ -329,12 +330,18 @@ static int ordinal_may_block(uint32_t ordinal)
 void xbox_GuestCpuJoin(void)
 {
     t_guest = 1;
+    if (xbox_CpuOne()) {
+        xbox_CpuJoin();
+        return;
+    }
     if (xbox_GuestCpuOn() && !t_held)
         guest_cpu_acquire(0);
 }
 
 void xbox_GuestCpuPart(void)
 {
+    if (xbox_CpuOne())
+        xbox_CpuPart();
     if (t_held)
         guest_cpu_handoff(XBOX_GUEST_CPU_EXIT, 0);
     t_guest = 0;
@@ -342,6 +349,8 @@ void xbox_GuestCpuPart(void)
 
 int xbox_GuestCpuHeld(void)
 {
+    if (xbox_CpuOne())
+        return xbox_CpuHeld();
     return t_held;
 }
 
@@ -352,6 +361,8 @@ int xbox_GuestCpuIsGuestThread(void)
 
 int xbox_GuestCpuRelease(int kind, uint32_t where)
 {
+    if (xbox_CpuOne())
+        return xbox_CpuRelease(kind, where);
     if (!t_held)
         return 0;
     if (kind == XBOX_GUEST_CPU_KERNEL) {
@@ -378,6 +389,10 @@ int xbox_GuestCpuRelease(int kind, uint32_t where)
 
 void xbox_GuestCpuAcquire(void)
 {
+    if (xbox_CpuOne()) {
+        xbox_CpuAcquire();
+        return;
+    }
     if (!t_held && xbox_GuestCpuOn())
         guest_cpu_acquire(1);
 }
@@ -388,6 +403,10 @@ void xbox_GuestCpuAcquire(void)
  * while, so the waiters learn now instead of at their next poll. */
 void xbox_GuestCpuBlocked(void)
 {
+    if (xbox_CpuOne()) {
+        xbox_CpuBlocked();
+        return;
+    }
     if (t_held || !t_guest || !s_waiting || !xbox_GuestCpuOn())
         return;
     EnterCriticalSection(&s_lock);
@@ -404,6 +423,10 @@ void xbox_GuestCpuBlocked(void)
  * it still waits. */
 void xbox_GuestCpuPreempt(uint32_t va)
 {
+    if (xbox_CpuOne()) {
+        xbox_CpuPreempt(va);
+        return;
+    }
     if (!t_held)
         return;
     if (!s_waiting || xbox_IrqlThisThreadBlocksDpcs()) {
@@ -421,6 +444,8 @@ void xbox_GuestCpuPreempt(uint32_t va)
  * call. 1 when this took it, for the leave. */
 int xbox_GuestCpuEnterCallback(void)
 {
+    if (xbox_CpuOne())
+        return xbox_CpuEnterCallback();
     if (!t_guest || t_held || !xbox_GuestCpuOn())
         return 0;
     guest_cpu_acquire(1);
@@ -429,6 +454,10 @@ int xbox_GuestCpuEnterCallback(void)
 
 void xbox_GuestCpuLeaveCallback(int took)
 {
+    if (xbox_CpuOne()) {
+        xbox_CpuLeaveCallback(took);
+        return;
+    }
     if (took && t_held)
         guest_cpu_soft_release(XBOX_GUEST_CPU_CALLBACK, 0, 0);
 }
@@ -471,6 +500,10 @@ void xbox_GuestCpuReport(void)
     XboxGuestCpuStats s;
     char w[32];
 
+    if (xbox_CpuOne()) {
+        xbox_CpuReport();
+        return;
+    }
     if (!xbox_GuestCpuOn())
         return;
     xbox_GuestCpuStatsGet(&s, 1);

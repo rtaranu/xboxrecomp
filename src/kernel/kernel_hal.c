@@ -63,11 +63,16 @@ extern ptrdiff_t g_xbox_mem_offset;
 static XBOX_THREAD_LOCAL int t_release_due;
 static void irql_release_due(void);
 
+static int s_cpu_one;   /* RECOMP_CPU=one (irq_config) */
+
 static void irql_publish(void)
 {
     if (g_fs_base)
         *(volatile uint8_t *)((uintptr_t)g_xbox_mem_offset + g_fs_base
                               + 0x24) = (uint8_t)g_current_irql;
+    /* Under RECOMP_CPU=one the holder's level is the CPU's. */
+    if (xbox_CpuOne())
+        xbox_CpuIrql((int)g_current_irql);
     if (t_release_due)
         irql_release_due();
 }
@@ -379,6 +384,22 @@ static void irq_config(void)
 
     v = getenv("RECOMP_DISPATCH_GATE");
     s_gate_on = (v && *v) ? atoi(v) != 0 : 0;
+    s_cpu_one = xbox_CpuOne();
+    if (s_cpu_one) {
+        /* The one guest CPU orders routines and DPCs itself (kernel_cpu.c):
+         * no gate, no DPCs on raise, every device line posted to it. */
+        if (s_gate_on) {
+            fprintf(stderr, "  [IRQ] RECOMP_DISPATCH_GATE ignored: routines"
+                    " and DPCs run on the one guest CPU (RECOMP_CPU=one)\n");
+            fflush(stderr);
+        }
+        s_gate_on = 0;
+        s_irq_mode = 1;
+        s_irq_force = 0;
+        s_irq_wait_ns = 250000000ull;
+        s_dpc_on = 0;
+        return;
+    }
     v = getenv("RECOMP_IRQ_SAFE_POINTS");
     s_irq_mode = s_gate_on && ((v && *v) ? atoi(v) != 0 : 1);
     v = getenv("RECOMP_IRQ_SAFE_FORCE");
@@ -570,7 +591,7 @@ static int irq_run_line(int line)
 {
     void (*run)(void) = s_irq_run[line];
     IrqRegs saved;
-    int slot, irql;
+    int slot, irql, was_in_isr;
 
     if (!run)
         return 1;                       /* nothing to run it with: dropped */
@@ -588,15 +609,64 @@ static int irq_run_line(int line)
     irq_regs_save(&saved);
     g_esp = XBOX_WORKER_STACK_TOP(slot);
     g_eax = g_ecx = g_edx = g_ebx = g_esi = g_edi = 0;
+    was_in_isr = t_in_isr;          /* a higher line nests (RECOMP_CPU=one) */
     t_in_isr = 1;
     irql = xbox_IrqlEnterInterrupt(16);
     run();
     xbox_IrqlLeaveInterrupt(irql);
-    t_in_isr = 0;
+    t_in_isr = was_in_isr;
     irq_regs_restore(&saved);
     xbox_worker_stack_free(slot);
     InterlockedIncrement(&s_irq.on_holder[line]);
     return 1;
+}
+
+/* ── RECOMP_CPU=one: what the CPU's holder runs (kernel_cpu.c) ── */
+
+/* A line the scheduler handed the holder. Its post time is the wait's
+ * start; with no worker stack free it is dropped, and said once. */
+void xbox_IrqRunLine(int line)
+{
+    if (line >= 0 && line < XBOX_IRQ_LINES)
+        irq_run_line(line);
+}
+
+/* The DPC queue, on this thread's stack, the registers kept as around a
+ * routine: the holder may be at a kernel call's entry. */
+void xbox_IrqRunDpcs(void)
+{
+    IrqRegs saved;
+    int was = t_in_dpc;
+
+    irq_regs_save(&saved);
+    t_in_dpc = 1;
+    xbox_DpcDrainHere();
+    t_in_dpc = was;
+    irq_regs_restore(&saved);
+}
+
+/* IF in this thread's EFLAGS image. */
+int xbox_IrqIfSet(void)
+{
+    return (g_eflags & 0x200u) != 0;
+}
+
+/* The bus level behind each line (the device models' own numbers), for the
+ * IRQL its routine runs at. */
+static const uint8_t s_line_bus[XBOX_IRQ_LINES] = { 3, 5, 1, 3 };
+uint32_t xbox_GetConnectedInterrupt(uint32_t level);
+
+static int irq_post_cpu(int line)
+{
+    uint64_t now = xbox_HostNowNs();
+
+    if (s_irq_post_hook)
+        s_irq_post_hook(line);
+    s_irq_post_ns[line] = now;
+    InterlockedIncrement(&s_irq.posted[line]);
+    xbox_CpuPost(line, xbox_InterruptIrql(
+                     xbox_GetConnectedInterrupt(s_line_bus[line])));
+    return XBOX_IRQ_POSTED;
 }
 
 static void irq_run_pending(void)
@@ -646,6 +716,10 @@ void xbox_IrqSafePoint(void)
 void xbox_GuestInterruptsOff(void)
 {
     g_eflags &= ~0x200u;
+    if (xbox_CpuOne()) {
+        xbox_CpuInterrupts(0);          /* the CPU's flag, no gate */
+        return;
+    }
     if (t_ints_off)
         return;
     xbox_DispatchGateEnter();
@@ -655,10 +729,15 @@ void xbox_GuestInterruptsOff(void)
 void xbox_GuestInterruptsOn(void)
 {
     g_eflags |= 0x200u;
+    if (xbox_CpuOne()) {
+        xbox_CpuInterrupts(1);          /* a safe point */
+        return;
+    }
     if (!t_ints_off)
         return;
     t_ints_off = 0;
     xbox_DispatchGateLeave();
+    xbox_CpuSafePoint();    /* a thread switch held back by the cli */
 }
 
 /* After a full release: a post that landed between the release's safe point
@@ -755,6 +834,8 @@ int xbox_IrqPost(int line)
     LONG bit = 1L << line, was;
     uint64_t now;
 
+    if (xbox_CpuOne())
+        return irq_post_cpu(line);      /* run already, or by the holder */
     if (!xbox_DispatchGateOn())
         return XBOX_IRQ_UNGATED;        /* no gate, nobody to post to */
     if (gate_try())

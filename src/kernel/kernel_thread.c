@@ -175,9 +175,11 @@ NTSTATUS __stdcall xbox_KeDelayExecutionThread(
 
     if (Interval->QuadPart == 0) {
         /* Zero interval = yield the thread's time slice */
-        SwitchToThread();
+        if (!xbox_CpuSleep(1))
+            SwitchToThread();
         return STATUS_SUCCESS;
     }
+    xbox_CpuSleep(0);   /* on the one guest CPU: it goes to the next thread */
 
     if (Interval->QuadPart < 0) {
         /* Negative = relative time in 100ns units. Convert to milliseconds. */
@@ -368,6 +370,16 @@ NTSTATUS __stdcall xbox_NtSuspendThread(
      * the two are not interchangeable: -1 must become an error status rather
      * than a suspend count of 0xFFFFFFFF.
      */
+    {
+        unsigned long count;
+
+        /* On the one guest CPU a suspend is a count in its scheduler. */
+        if (xbox_CpuSuspend(ThreadHandle, &count)) {
+            if (PreviousSuspendCount)
+                *PreviousSuspendCount = (ULONG)count;
+            return STATUS_SUCCESS;
+        }
+    }
     prev = SuspendThread(ThreadHandle);
     if (prev == (DWORD)-1) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
@@ -391,6 +403,15 @@ NTSTATUS __stdcall xbox_NtResumeThread(
     DWORD prev;
 
     /* Mirror of NtSuspendThread: (DWORD)-1 is failure, not a count. */
+    {
+        unsigned long count;
+
+        if (xbox_CpuResume(ThreadHandle, &count)) {
+            if (PreviousSuspendCount)
+                *PreviousSuspendCount = (ULONG)count;
+            return STATUS_SUCCESS;
+        }
+    }
     prev = ResumeThread(ThreadHandle);
     if (prev == (DWORD)-1) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
