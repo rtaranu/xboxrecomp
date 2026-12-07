@@ -1,0 +1,8 @@
+# nxdk build output (README.md): objects, the PE before cxbe, the XBE, the ISO
+*.obj
+*.d
+*.exe
+*.lib
+*.pdb
+*.iso
+bin/

@@ -1,0 +1,170 @@
+STRESS begin v9
+atomic.plain.inc invariant ok total=0x02000000
+atomic.plain.dec invariant ok total=0xfe000000
+atomic.plain.add invariant ok total=0x06000000
+atomic.plain.sub invariant ok total=0xfa000000
+atomic.plain.xadd invariant ok total=0x02000000
+atomic.plain.cmpxchg invariant ok total=0x02000000
+atomic.plain.or_and invariant ok misses=0 word=0
+atomic.plain.xor invariant ok misses=0 word=0
+atomic.plain.bts_btr invariant ok misses=0 word=0
+atomic.lock.inc invariant ok total=0x02000000
+atomic.lock.dec invariant ok total=0xfe000000
+atomic.lock.add invariant ok total=0x06000000
+atomic.lock.sub invariant ok total=0xfa000000
+atomic.lock.xadd invariant ok total=0x02000000
+atomic.lock.cmpxchg invariant ok total=0x02000000
+atomic.lock.cmpxchg8b invariant ok total=0x0000000101f00000
+atomic.lock.or_and invariant ok misses=0 word=0
+atomic.lock.xor invariant ok misses=0 word=0
+atomic.lock.bts_btr invariant ok misses=0 word=0
+atomic.xchg.spinlock invariant ok inside_together=0 total=0x02000000
+who.low_never_runs invariant ok low_during_spin=0
+who.raise_priority_lock invariant ok together=0 total=60000
+who.lower_self exact trace=mbn
+who.raise_other exact trace=mbn
+who.prio_on_waiting exact trace=mncb
+who.prio_on_suspended exact trace=mncb
+who.priority_readback exact q0=0 pri0=8 base0=8 setbase_old=0 q1=2 pri1=10 base1=10 setpri_old=10 pri2=12 base2=10 boost_pri=12 disable_old=0 disable=1 lowest_q=-2 lowest_pri=8 lowest_base=6
+who.turns_two measured turn_ticks=20 order=ABABABABABAB
+who.turns_three measured turn_ticks=20 order=ABCABCABCABC
+who.yield_level exact trace=mbn
+who.yield_below exact trace=mbn
+who.sleep0_level exact trace=mbn
+who.sleep0_below exact trace=mnb
+who.boost_on_wake exact pri=10 base=8
+wake.set_auto.above exact trace=atb
+wake.set_auto.level exact trace=abt
+wake.set_auto.below exact trace=abt
+wake.set_manual.above exact trace=atb
+wake.set_manual.level exact trace=abt
+wake.set_manual.below exact trace=abt
+wake.pulse.above exact trace=atb
+wake.pulse.level exact trace=abt
+wake.pulse.below exact trace=abt
+wake.semaphore.above exact trace=atb
+wake.semaphore.level exact trace=abt
+wake.semaphore.below exact trace=abt
+wake.mutant.above exact trace=atb
+wake.mutant.level exact trace=abt
+wake.mutant.below exact trace=abt
+wake.critical_section.above exact trace=atb
+wake.critical_section.level exact trace=abt
+wake.critical_section.below exact trace=abt
+wake.resume.above exact trace=abt
+wake.resume.level exact trace=abt
+wake.resume.below exact trace=abt
+wake.thread_end.above exact trace=aetb
+wake.thread_end.level exact trace=aebt
+wake.thread_end.below exact trace=aebt
+wake.dpc_set_auto.above exact trace=abtc
+wake.dpc_set_auto.level exact trace=abtc
+wake.dpc_set_auto.below exact trace=abct
+wake.dpc_set_manual.above exact trace=abtc
+wake.dpc_set_manual.level exact trace=abtc
+wake.dpc_set_manual.below exact trace=abct
+wake.dpc_pulse.above exact trace=abtc
+wake.dpc_pulse.level exact trace=abtc
+wake.dpc_pulse.below exact trace=abct
+wake.dpc_semaphore.above exact trace=abtc
+wake.dpc_semaphore.level exact trace=abtc
+wake.dpc_semaphore.below exact trace=abct
+wake.create.above exact trace=abt
+wake.create.level exact trace=abt
+wake.create.below exact trace=abt
+wake.timer.above exact ran_during_spin=yes
+wake.timer.level exact ran_during_spin=yes
+wake.timer.below exact ran_during_spin=no
+wake.order_same_priority exact order=xyz
+wake.order_rising_priority exact order=xyz
+wake.wait_any exact ret=0 e0=consumed e1=signaled
+wake.wait_all exact ret=0 e0=consumed e1=consumed
+wake.wait_all_one_missing exact ret=0x102 e0=signaled
+wake.signal_and_wait exact status=0x00000000
+wake.signal_then_wait exact status=0x00000102
+wake.zero_timeout exact ret=0x102 trace=abt
+wake.timeout_50ms measured ticks=51 ret=0x102
+wake.set_before_wait exact ret=0x0
+suspend.counts exact s1=0 s2=1 r1=2 r2=1 r3=0
+suspend.resume_first exact r0=0 s0=0 trace=at
+suspend.created_suspended exact before=0 after=1
+suspend.running_lower exact ran_before=yes stopped=yes ran_after=yes
+suspend.ready exact trace=at
+suspend.waiting exact trace=at
+suspend.self exact resume_ret=1 trace=sar
+suspend.owns_critical_section exact trace=halg
+suspend.owns_mutant exact trace=halg
+suspend.feeder invariant ok handled=20000 missing=0 twice=0 ended=1 found_suspended=13861 full_waits=6 drains=0
+lock.cs_contention invariant ok together=0 a=120000 b=120000 want=120000
+lock.cs_recursion exact free=1 self_try=1 held3=0 held2=0 held1=0 held0=1
+lock.cs_order exact trace=axyz
+lock.mutant_calls exact create=0x0 wait=0x0 rel1=0x0 prev1=-1 other=0xc0000046 prev_other=99 rel2=0x0 prev2=0 rel3=0xc0000046 prev3=99
+lock.mutant_abandoned exact wait=0x80 release=0x0
+lock.semaphore exact create=0x0 rel1=0x0 prev1=0 rel2=0x0 prev2=1 rel3=0xc0000047 prev3=99 waits=0,0,258 rel4=0xc0000047 prev4=99 wait4=258
+lock.inversion exact holder_ran_during_spin=no
+lock.read_write invariant ok overlaps=0 readers_together=yes
+lock.critical_region_suspend exact trace=ewal
+lock.tls_churn invariant ok mismatches=0
+irq.connect exact connected=1 vector=51 irql=23
+irq.vblank_rate measured per_1000_ticks=60
+irq.irql_readback exact passive=0 raised=2 old=0 in_dpc=2 in_isr=23
+irq.dpc_from_passive exact trace=da
+irq.dpc_from_dispatch exact trace=adb
+irq.dpc_from_dpc exact trace=12b
+irq.dpc_from_isr exact trace=id
+irq.dpc_order exact trace=123
+irq.dpc_twice_and_removed exact insert=1,0 runs=1 insert=1 remove=1,0 runs=0
+irq.timer_oneshot exact set=0,1 runs=1
+irq.timer_periodic measured runs_in_500_ticks=46
+irq.timer_cancel exact cancel=1 runs_after=0
+irq.timer_cancel_race invariant ok late_runs=0 cancelled=200
+irq.chain invariant ok isr=120 dpc=120 thread=120 ahead=0
+irq.spin_for_isr exact ended=yes
+irq.cli_sti invariant ok shared=740122 want=740122 isr_adds=60
+irq.synchronize_execution invariant ok shared=718529 want=718529 isr_adds=60
+irq.dispatch_list invariant ok broken=0 dpcs=250
+irq.isr_list invariant ok pushed=3840 popped=3840
+irq.raise_masks exact at_own=0 at_lower=1 below=yes
+irq.clock_in_isr exact ticks_in_5ms=yes
+irq.dpc_after_isr exact trace=ird dpc_irql=2
+irq.dpc_from_device_level exact trace=abdc
+irq.interrupt_flag exact start=1 inner=0 after_inner=0 after_outer=1
+irq.pushfd_cli_popfd invariant ok shared=787445 want=787445 isr_adds=60
+irq.after_popfd exact vblank_within_500_ticks=yes
+io.spin_on_vblank_word exact lower_ran=no
+io.spin_on_vblank_word.ticks measured ticks=486
+io.stall_processor exact lower_ran=no
+io.stall_processor.ticks measured ticks=232
+io.counter_busy_wait exact lower_ran=no
+io.counter_busy_wait.ticks measured ticks=300
+io.kick_flush exact lower_ran=no
+io.kick_flush.ticks measured ticks=1
+io.kick_flush.cleared exact timeouts=0
+io.kick_flush.longest measured us=53
+io.read_plain exact lower_ran=yes
+io.read_plain.ticks measured ticks=127
+io.read_plain.data invariant ok bad=0
+io.read_with_event exact status=0x0 iosb=0x0 info=65536 event=set data=ok
+io.read_with_apc exact status=0x0 before_wait=4 wait1=0x102 after1=4 wait2=0x102 after2=4 bad=0
+io.apc_alertable_wait exact queue=0x0 wait=0xc0 trace=rwa
+io.apc_plain_wait exact queue=0x0 wait=0x0 trace=aw
+io.apc_running exact queue=0x0 wait=0xffffffff trace=awrs
+io.sleep_1ms measured ticks_per_100=200
+io.sleep_0 measured ticks_per_10000=2
+boost.after_wait exact base=8 sleep=8 join=8 event=9 kevent0=8 kevent2=10 resume=8
+boost.decay exact seq=12,11,10,9,8
+boost.decay.ticks measured at1=14 at2=34 at3=54 at4=74
+boost.decay_shared exact seq=12,11,10,9,8
+boost.decay_shared.ticks measured at1=14 at2=34 at3=54 at4=91
+boost.resume.above exact trace=atb caller_pri=8 caller_base=8 cleared=-
+boost.resume.above.caller_noboost exact trace=atb caller_pri=8 caller_base=8 cleared=yes
+boost.create.above exact trace=abt caller_pri=8 caller_base=7 cleared=-
+boost.create.above.caller_noboost exact trace=atb caller_pri=7 caller_base=7 cleared=yes
+boost.dpc_set.level.inc1 exact trace=abtc waiter_pri=9 caller_pri=8
+boost.dpc_set.level.inc1.waiter_noboost exact trace=abct waiter_pri=8 caller_pri=9
+boost.dpc_set.level.inc0 exact trace=abct waiter_pri=8 caller_pri=9
+boost.set.level.inc0 exact trace=abt waiter_pri=8 caller_pri=8
+boost.set.level.inc2 exact trace=atb waiter_pri=10 caller_pri=9
+boost.set.level.inc2.waiter_noboost exact trace=abt waiter_pri=8 caller_pri=9
+boost.after_io exact main=8 write=9 flush=9 read=9 dbgprint=8 screen=8
+STRESS end v9
