@@ -1352,12 +1352,12 @@ uint64_t xbox_ReadTimeStampCounter(void)
  * and the XDK's XMV player only starts its clock on an even one: Burnout 3's
  * EA intro waited on its loading screen indefinitely.
  *
- * The count is xbox_VblankCount, the one vblank count, bumped once per tick
- * by the timer thread. Two regimes follow from it:
- *  - tick-driven (RECOMP_VBLANK=1, once the first vblank is counted): the pin
- *    is the count's parity and holds still between vblanks, however often
+ * The count is xbox_VblankCount, the one vblank count, bumped once per
+ * vblank by the timer thread. Two regimes follow from it:
+ *  - vblank-driven (RECOMP_VBLANK on, once the first vblank is counted): the
+ *    pin is the count's parity and holds still between vblanks, however often
  *    it is read;
- *  - no tick (before the first vblank, or the whole run with RECOMP_VBLANK
+ *  - no vblanks (before the first one, or the whole run with RECOMP_VBLANK
  *    off): the count is 0, so the pin toggles on every read instead. A
  *    reader waiting for either field still sees it; nothing is implied
  *    about vblank delivery.
