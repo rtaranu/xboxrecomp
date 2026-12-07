@@ -176,6 +176,7 @@ typedef struct {
     HANDLE go_mid, resume, done;  /* holder -> main, main -> holder, holder -> main */
     int half_edit;                /* park half-way through an edit */
     int release_only;             /* park, then lower without a safe point call */
+    int ints_off;                 /* hold the gate with a cli, not a raise */
     unsigned long tid;
     int after_point_runs;         /* s_runs right after its safe point call */
     int runs_at_resume;
@@ -189,7 +190,13 @@ static DWORD WINAPI holder_main(LPVOID p)
 
     g_fs_base = 0;                      /* no guest memory: keep IRQL off the KPCR */
     h->tid = (unsigned long)GetCurrentThreadId();
-    saved = xbox_IrqlEnterInterrupt(DISPATCH_LEVEL);   /* takes the gate */
+    if (h->ints_off) {
+        saved = 0;
+        xbox_GuestInterruptsOff();
+        xbox_GuestInterruptsOff();      /* one flag: a second cli adds nothing */
+    } else {
+        saved = xbox_IrqlEnterInterrupt(DISPATCH_LEVEL);   /* takes the gate */
+    }
     if (h->half_edit) {
         /* Step one of two: linked from the node, not yet from the list. */
         n->next = s_head.next;
@@ -208,7 +215,10 @@ static DWORD WINAPI holder_main(LPVOID p)
         xbox_IrqSafePoint();            /* its next kernel call, say */
         h->after_point_runs = (int)s_runs;
     }
-    xbox_IrqlLeaveInterrupt(saved);     /* the gate's release */
+    if (h->ints_off)
+        xbox_GuestInterruptsOn();       /* the sti */
+    else
+        xbox_IrqlLeaveInterrupt(saved); /* the gate's release */
     if (h->half_edit)
         list_remove(n);
     SetEvent(h->done);
@@ -333,6 +343,28 @@ static void non_holder(void)
     check(s_runs == 0, "non-holder: a safe point here runs nothing");
     holder_finish(&h, t);
     check(s_runs == 1 && s_run_tid == h.tid, "non-holder: the holder runs it");
+}
+
+/* A title's cli holds routines off through its own kernel calls, until
+ * the sti. */
+static void interrupts_off(void)
+{
+    Holder h = {0};
+    HANDLE t;
+
+    reset_counts();
+    h.half_edit = 1;
+    h.ints_off = 1;
+    t = holder_start(&h);
+    check(deliver(XBOX_IRQ_APU) == XBOX_IRQ_POSTED && s_runs == 0,
+          "cli: posted, nothing runs beside the thread");
+    holder_finish(&h, t);
+    check(h.after_point_runs == 0, "cli: a safe point before the sti runs nothing");
+    check(s_runs == 1 && s_run_tid == h.tid && s_saw_canary == 0,
+          "cli: the sti runs it, on the thread, with the edit finished");
+    check(xbox_DispatchGateTryEnter(), "cli: one sti gave the gate back");
+    xbox_DispatchGateLeave();
+    check(list_count_ok() == 0, "cli: the list is whole again");
 }
 
 static DWORD WINAPI clobber_holder(LPVOID p)
@@ -627,6 +659,7 @@ int main(void)
     race_shown();
     gate_release();
     non_holder();
+    interrupts_off();
     registers();
     nesting();
     coalescing();

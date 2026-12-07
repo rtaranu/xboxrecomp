@@ -341,6 +341,7 @@ static volatile LONG s_irq_pending;
 static void (*volatile s_irq_run[XBOX_IRQ_LINES])(void);
 static uint64_t s_irq_post_ns[XBOX_IRQ_LINES]; /* when the bit went up */
 static XBOX_THREAD_LOCAL int t_in_isr;
+static XBOX_THREAD_LOCAL int t_ints_off;    /* between a title's cli and sti */
 static void (*s_irq_post_hook)(int line);
 static void (*s_irq_release_hook)(void);   /* tests: the lower's window */
 static int s_irq_mode;          /* RECOMP_IRQ_SAFE_POINTS, under the gate */
@@ -628,11 +629,36 @@ void xbox_IrqSafePoint(void)
         return;
     if (!t_gate_depth)
         return;
-    if (t_in_isr || g_current_irql > DISPATCH_LEVEL) {
+    if (t_in_isr || t_ints_off || g_current_irql > DISPATCH_LEVEL) {
         InterlockedIncrement(&s_irq_points_refused);
         return;
     }
     irq_run_pending();
+}
+
+/* A title's cli and sti. On the console nothing runs between them but the
+ * thread itself. Here the thread holds the gate for that long, so no
+ * interrupt routine, no DPC and no thread at DISPATCH_LEVEL runs beside it,
+ * and what is posted meanwhile runs at the sti. Threads at PASSIVE_LEVEL
+ * still run. The interrupt flag is one bit, so the pair does not nest: it is
+ * IF in the thread's EFLAGS image, which pushfd reports and popfd restores
+ * through this pair (recomp_popfd). */
+void xbox_GuestInterruptsOff(void)
+{
+    g_eflags &= ~0x200u;
+    if (t_ints_off)
+        return;
+    xbox_DispatchGateEnter();
+    t_ints_off = 1;
+}
+
+void xbox_GuestInterruptsOn(void)
+{
+    g_eflags |= 0x200u;
+    if (!t_ints_off)
+        return;
+    t_ints_off = 0;
+    xbox_DispatchGateLeave();
 }
 
 /* After a full release: a post that landed between the release's safe point

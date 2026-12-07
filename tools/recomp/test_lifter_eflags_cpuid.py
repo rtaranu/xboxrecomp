@@ -206,6 +206,11 @@ RECOMP_TLS int g_df = 0;
 RECOMP_TLS uint32_t g_eflags = 0x00000202u;
 RECOMP_TLS uint32_t g_ebp, g_seh_ebp;
 void recomp_unimpl(const char *text, uint32_t va) { (void)text; (void)va; }
+/* What cli and sti lift to, and what a popfd that changes IF calls: in the
+ * runtime they also hold interrupts off; here only the flag. */
+static int s_offs, s_ons;
+void xbox_GuestInterruptsOff(void) { g_eflags &= ~0x200u; s_offs++; }
+void xbox_GuestInterruptsOn(void) { g_eflags |= 0x200u; s_ons++; }
 /* xbox_Cpuid reads RECOMP_CPUID_NO_SIMD; the test pins its value per build. */
 #define getenv(name) ((void)(name), (const char *)CPUID_NO_SIMD_ENV)
 %(cpuid)s
@@ -240,6 +245,17 @@ int main(void)
     printf("none %%08X df=%%d\n", recomp_pushfd(), g_df);
     g_df = 1;
     printf("df %%08X\n", recomp_pushfd());
+
+    /* pushfd; cli; popfd: the popfd gives IF back through the pair, and a
+     * popfd that leaves IF as it is calls nothing. */
+    recomp_popfd(0x202u);
+    s_offs = s_ons = 0;
+    v = recomp_pushfd();
+    xbox_GuestInterruptsOff();
+    recomp_popfd(v);
+    w = (g_eflags >> 9) & 1u;
+    recomp_popfd(v);
+    printf("iflag if=%%u offs=%%d ons=%%d\n", w, s_offs, s_ons);
 
     for (v = 0; v < 4; v++) {
         xbox_Cpuid(v, 0, r);
@@ -304,6 +320,11 @@ class RuntimeTest(unittest.TestCase):
     def test_pushfd_takes_df_from_g_df(self):
         # After popfd(0), std: DF is the only flag set, beside bit 1.
         self.assertEqual(self.masked["df"], "00000402")
+
+    def test_popfd_gives_if_back_through_the_pair(self):
+        # The cli is the one off; the first popfd the one on; the second,
+        # with IF already set, calls nothing.
+        self.assertEqual(self.masked["iflag"], "if=1 offs=1 ons=1")
 
     def test_cpuid_leaves(self):
         self.assertEqual(self.masked["vendor"], "GenuineIntel")

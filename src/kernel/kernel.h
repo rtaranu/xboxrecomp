@@ -899,6 +899,9 @@ int     xbox_IrqlEnterInterrupt(int level);     /* around host-run ISRs and DPCs
 int     xbox_DispatchGateOn(void);
 int     xbox_DispatchGateTryEnter(void);       /* the one-CPU gate: ISR delivery */
 void    xbox_DispatchGateEnter(void);
+/* A title's cli and sti: the thread holds the gate between them. */
+void    xbox_GuestInterruptsOff(void);
+void    xbox_GuestInterruptsOn(void);
 void    xbox_DispatchGateLeave(void);
 void    xbox_IrqlLeaveInterrupt(int saved);
 /* This thread is at DISPATCH_LEVEL or above, or holds the one-CPU gate. */

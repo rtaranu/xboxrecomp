@@ -209,3 +209,12 @@ class Cmpxchg8bTest(unittest.TestCase):
         tail = generated.split("cmpxchg8b */")[-1]
         self.assertIn("_fa", tail)
         self.assertNotIn("_flags", tail)
+
+
+class InterruptFlagTest(unittest.TestCase):
+    """cli and sti were unimplemented sites; they bracket the code a title
+    wants no interrupt routine to run beside."""
+
+    def test_cli_and_sti_call_the_runtime(self):
+        self.assertIn("xbox_GuestInterruptsOff();", _lift_ops("cli", []))
+        self.assertIn("xbox_GuestInterruptsOn();", _lift_ops("sti", []))
