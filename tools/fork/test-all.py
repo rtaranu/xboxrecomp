@@ -46,6 +46,10 @@ TIMED = {"cpu_one", "vblank_ack"}
 # took ~28 s cold and 0.7 s warm, and beside the other builds cold ones
 # passed ctest's 60 s limit.
 WARM = {"nv2a_vk"}
+# Tests at once, where fewer than every core is faster. nv2a_vk, cache
+# warm, alone: at 16 shader-compile.test_combiners took 25-43 s (0.4 s
+# alone) and the whole ctest 47 s; at 4, 1.2 s and 33 s.
+TEST_JOBS = {"nv2a_vk": 4}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("projects", nargs="*")
@@ -164,10 +168,11 @@ def one(p):
         build += ["--", "-k", "0", "-j", str(per_job)]
     if run(build, log) != 0:
         fails.append(f"{name}: build: {first(log, ('error', 'Error'))}")
+    width = TEST_JOBS.get(name, os.cpu_count() or 2)
     if name in WARM and not fails:
-        warm(name, os.cpu_count() or 2)
+        warm(name, width)
     if name not in TIMED:
-        fails += ctest(name, os.cpu_count() or 2)
+        fails += ctest(name, width)
     return name, not fails, "", fails
 
 
