@@ -499,7 +499,7 @@ static int bridge_run_io_apcs(uint32_t alertable, uint32_t wait_mode);
 struct bridge_thread_start {
     recomp_func_t fn;
     uint32_t ctx1, ctx2, stack_top, obj_va, tls_size;
-    int cpu_id;         /* its slot on the guest CPU, -1 without RECOMP_CPU=one */
+    int cpu_id;         /* its slot on the guest CPU */
 };
 
 /* Lay out a thread's TLS the way the Xbox kernel does.
@@ -795,8 +795,6 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
      * (kernel_hal.c) and shares one host core with the others
      * (kernel_thread.c). The timer, ack and device-model threads do
      * neither. */
-    xbox_DpcMarkGuestThread();
-    xbox_GuestThreadPin("guest-worker");
     xbox_CpuThreadAdopt(cpu_id);
     guest_cpu_join();
     bridge_run_thread_inline(fn, ctx1, ctx2);
@@ -948,16 +946,13 @@ static void bridge_PsCreateSystemThreadEx(void)
                             fs4 ? fs4 - tls_size : 0, fs4);
                     fflush(stderr);
                 }
-                xbox_DpcMarkGuestThread();
-                xbox_GuestThreadPin("guest-main");
-                g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
+                            g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context1;
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
                 /* The title's main thread runs inside this kernel call, which
-                 * let the guest CPU go (RECOMP_GUEST_LOCK): take it back for
-                 * the thread's whole life, as for any guest code a bridge
-                 * runs, or the main thread runs unlocked against every
-                 * worker, the race the lock is for. */
+                 * let the guest CPU go: take it back for the thread's whole
+                 * life, as for any guest code a bridge runs, or the main
+                 * thread runs beside every worker. */
                 {
                     int took = xbox_GuestCpuEnterCallback();
                     fn();
@@ -2914,8 +2909,8 @@ static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
  * ran -- the same failure as an unqueued DPC, and just as quiet: the driver
  * asks for exclusive access, is told it did not get it, and skips the work.
  *
- * The lock is the one-CPU gate the device models deliver ISRs under (one
- * for all interrupts, not the interrupt object's own).
+ * The lock is the routine's level on the one guest CPU, which keeps the
+ * interrupt's own routine out.
  */
 static void bridge_KeSynchronizeExecution(void)
 {
@@ -2940,16 +2935,9 @@ static void bridge_KeSynchronizeExecution(void)
     callback_regs_save(&saved);
     g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
-    /* The ISR's exclusion: the APU and OHCI models and the vblank deliver
-     * their ISRs holding the one-CPU gate when it is free and post them to
-     * its holder when it is not (xbox_IrqPost), so holding it here keeps the
-     * routine and those ISRs apart, as the interrupt's spinlock at DIRQL
-     * does. The leave is a safe point: what was posted meanwhile runs there,
-     * with the routine's result in g_eax saved around it. */
     /* The routine is the title's code on its own thread, so it holds the
-     * guest CPU too (kernel_guest_cpu.c), taken after the gate: the order
-     * everywhere is gate, then CPU, never the reverse. */
-    xbox_DispatchGateEnter();
+     * guest CPU (kernel_guest_cpu.c). Its level keeps the interrupt's own
+     * routine out, as the interrupt's spinlock at DIRQL does. */
     {
         int took = xbox_GuestCpuEnterCallback();
         /* At the routine's level, as the interrupt's spinlock raises it. */
@@ -2958,7 +2946,6 @@ static void bridge_KeSynchronizeExecution(void)
         xbox_IrqlLeaveInterrupt(irql);
         xbox_GuestCpuLeaveCallback(took);
     }
-    xbox_DispatchGateLeave();
     /* g_eax is whatever the routine returned, which is this call's result. */
     callback_regs_restore(&saved, 1);
 }
@@ -3048,13 +3035,7 @@ int xbox_DpcQueue(uint32_t dpc, uint32_t arg1, uint32_t arg2)
     BRIDGE_MEM8(dpc + 2) = 1;
     g_dpc_tail = next;
     LeaveCriticalSection(&g_dpc_lock);
-    /* The timer thread may be asleep to its next vblank edge, 10 ms away:
-     * a DPC that no guest thread picks up at a raise would wait it out.
-     * Under RECOMP_CPU=one the CPU runs it (kernel_cpu.c). */
-    if (xbox_CpuOne())
-        xbox_CpuDpcQueued();
-    else if (xbox_DpcOnRaise())
-        xbox_HostTimerWake();
+    xbox_CpuDpcQueued();                /* the CPU runs it (kernel_cpu.c) */
     return 1;
 }
 
@@ -3352,18 +3333,16 @@ static void kernel_vblank_arm(int raised)
 
 
 /* RECOMP_VBLANK: unset, empty or 0, no vblanks: 0 is off as it is for
- * RECOMP_FLIP_PACING and RECOMP_DISPATCH_GATE, so an A/B run's
+ * RECOMP_FLIP_PACING, so an A/B run's
  * RECOMP_VBLANK=0 does not quietly get the 60 Hz schedule a title's other
  * switches ask for. Any other value, the tick v0.14.0 had: a vblank
  * at most every 16 ms on GetTickCount64, checked on the timer thread's
  * 10 ms Sleep (about 50 Hz), raised with no regard for the enable registers
- * and acked by the nv2a-ack thread's passes. RECOMP_VBLANK=paced, or the
- * one-CPU gate on top of any RECOMP_VBLANK, selects the 60 Hz schedule
- * below instead: the absolute schedule on the performance counter, the
- * vblank-ack thread, PCRTC_INTR_EN_0 and PMC_INTR_EN_0 honoured, and
- * timeBeginPeriod(1) on Windows. The gate needs it (its DPCs come late,
- * and the tick's acks were lost behind them), and so does the flip hold
- * (RECOMP_FLIP_PACING), which holds flips to this count and would pace at
+ * and acked by the nv2a-ack thread's passes. RECOMP_VBLANK=paced selects
+ * the 60 Hz schedule below instead: the absolute schedule on the
+ * performance counter, the vblank-ack thread, PCRTC_INTR_EN_0 and
+ * PMC_INTR_EN_0 honoured, and timeBeginPeriod(1) on Windows. The flip hold
+ * (RECOMP_FLIP_PACING) needs it: it holds flips to this count and would pace at
  * the tick's 50 Hz; a title that sets none of them gets the tick as
  * before. */
 int xbox_VblankMode(const char *env, int paced_wanted)
@@ -3383,8 +3362,7 @@ static int kernel_vblank_mode(void)
 
     if (mode < 0)
         InterlockedExchange(&mode, xbox_VblankMode(getenv("RECOMP_VBLANK"),
-                                                   xbox_DispatchGateOn()
-                                                   || nv2a_pb_exec_flip_pacing()));
+                                                   nv2a_pb_exec_flip_pacing()));
     return (int)mode;
 }
 
@@ -3441,7 +3419,7 @@ static void kernel_vblank_count(long long now)
 
 
 /* The vblank ISR and what follows it, on whichever thread runs it: the
- * timer thread with the gate, or the gate holder at a safe point. */
+ * timer thread, or the CPU's holder at a safe point. */
 static void kernel_vblank_deliver(void)
 {
     static unsigned n;
@@ -3450,8 +3428,8 @@ static void kernel_vblank_deliver(void)
     /* Armed for a declined vblank too. The XDK ISR masks PMC_INTR_EN_0
      * and queues its DPC, which unmasks when it is done; until then
      * every vblank finds the mask down and is declined, but its status
-     * bit stays latched in PMC_INTR_0, as on hardware. The DPC, run late
-     * behind the one-CPU gate, then sees it, acks it and spins on it --
+     * bit stays latched in PMC_INTR_0, as on hardware. The DPC, run late,
+     * then sees it, acks it and spins on it --
      * and with the watch armed only on a claim, nothing cleared it
      * until the nv2a-ack pass, hundreds of milliseconds under a heavy
      * push buffer. */
@@ -3531,33 +3509,12 @@ static void kernel_vblank_raise(void)
         return;
     }
 
-    /* Under the one-CPU gate when it is free; never waits for it (this is
-     * the frame clock). Held, the ISR is posted to the holder and runs at
-     * its next safe point: tick_busy stays up until then, since until the
-     * ISR has run PCRTC_INTR_0's bit is this vblank, not an ack. A later
-     * tick while it is pending only advances the counter, as a latched
-     * line coalesces. */
-    switch (xbox_IrqSafePointsOn() ? xbox_IrqPost(XBOX_IRQ_VBLANK)
-                                   : XBOX_IRQ_UNGATED) {
-    case XBOX_IRQ_GATED:
-        kernel_vblank_deliver();
-        xbox_DispatchGateLeave();
-        break;
-    case XBOX_IRQ_UNGATED: {
-        /* No gate (the default: the try takes nothing, and the vblank runs
-         * at once as it always did), RECOMP_IRQ_SAFE_POINTS=0 (beside a
-         * holder, if any), or RECOMP_IRQ_SAFE_FORCE past RECOMP_IRQ_SAFE_MS. */
-        int gated = xbox_DispatchGateTryEnter();
-        if (!gated)
-            xbox_IrqNoteUngated(XBOX_IRQ_VBLANK);
-        kernel_vblank_deliver();
-        if (gated)
-            xbox_DispatchGateLeave();
-        break;
-    }
-    default:
-        break;                          /* the holder runs it */
-    }
+    /* Never waits (this is the frame clock). The ISR is posted to the CPU
+     * and runs at the holder's next safe point:
+     * tick_busy stays up until then, since until the ISR has run
+     * PCRTC_INTR_0's bit is this vblank, not an ack. A later tick while it
+     * is pending only advances the counter, as a latched line coalesces. */
+    xbox_IrqPost(XBOX_IRQ_VBLANK);
 }
 
 /* A software-method trap (xbox_Nv2aPgraphRaise) latched in PGRAPH: the
@@ -3589,24 +3546,7 @@ static void kernel_gpu_trap_tick(void)
         return;
     xbox_IrqSetHandler(XBOX_IRQ_PGRAPH, kernel_gpu_trap_deliver);
     /* As the vblank is delivered (kernel_vblank_raise). */
-    switch (xbox_IrqSafePointsOn() ? xbox_IrqPost(XBOX_IRQ_PGRAPH)
-                                   : XBOX_IRQ_UNGATED) {
-    case XBOX_IRQ_GATED:
-        kernel_gpu_trap_deliver();
-        xbox_DispatchGateLeave();
-        break;
-    case XBOX_IRQ_UNGATED: {
-        int gated = xbox_DispatchGateTryEnter();
-        if (!gated)
-            xbox_IrqNoteUngated(XBOX_IRQ_PGRAPH);
-        kernel_gpu_trap_deliver();
-        if (gated)
-            xbox_DispatchGateLeave();
-        break;
-    }
-    default:
-        break;
-    }
+    xbox_IrqPost(XBOX_IRQ_PGRAPH);
 }
 
 /* Vblank N is due at t0 + N * 1000 / 60 ms: an absolute schedule, so the
@@ -3656,8 +3596,8 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
     return 1;
 }
 
-/* RECOMP_VBLANK without the 60 Hz schedule: v0.14.0's tick, unchanged. On
- * the timer thread's plain 10 ms loop, so about every 20 ms. */
+/* RECOMP_VBLANK without the 60 Hz schedule: v0.14.0's tick, about every
+ * 16 ms on GetTickCount64, from the timer thread's loop. */
 static void kernel_vblank_tick(void)
 {
     static long long next_ms, last_ms;
@@ -3717,52 +3657,20 @@ static int dpc_pop(PendingDpc *d)
 }
 
 /* Run whatever is queued. Called from the timer thread, which has the guest
- * stack and TIB that a deferred routine needs. Returns 1 when it stopped on
- * a busy gate with DPCs still queued; *ran counts the DPCs it ran. */
+ * stack and TIB that a deferred routine needs. The CPU drains the queue;
+ * this thread only on an idle CPU. Returns 1 when DPCs stayed queued; *ran
+ * counts the DPCs it ran. */
 static int kernel_drain_dpcs(int *ran)
 {
     *ran = 0;
-    if (xbox_CpuOne()) {
-        /* The CPU drains them; this thread only on an idle CPU. */
-        xbox_CpuIdleDeliver();
-        return 0;
-    }
-    for (;;) {
-        PendingDpc d;
-        /* A DPC runs only while the one-CPU gate is free (no thread at
-         * DISPATCH_LEVEL, no ISR or KeSynchronizeExecution routine), and
-         * never waits for it: this thread is also the vblank and timer
-         * source, which a guest parked at DISPATCH must not stop. What is
-         * queued stays queued for the next tick, as DPCs wait on hardware
-         * until the processor drops below DISPATCH. */
-        if (!xbox_DispatchGateTryEnter()) {
-            /* An unlocked look: a DPC queued just after is picked up by the
-             * next pass anyway. */
-            return g_dpc_head != g_dpc_tail;
-        }
-        if (!dpc_pop(&d)) {
-            xbox_DispatchGateLeave();
-            return 0;
-        }
-        if (d.dpc && kernel_run_dpc(d.dpc, d.arg1, d.arg2))
-            (*ran)++;
-        xbox_DispatchGateLeave();
-    }
+    xbox_CpuIdleDeliver();
+    return 0;
 }
 
-/* The timer thread's drain, for tests/irq_progress: the timer thread itself
- * cannot start without a title's TLS image for its TIB. */
-int xbox_DpcDrainTimer(int *ran)
-{
-    return kernel_drain_dpcs(ran);
-}
-
-/* The queue, run on a guest thread that owns "the processor at DISPATCH":
- * its raise, before its critical region, and its release point
- * (kernel_hal.c, dpc_run_here). The caller holds the gate and is at or
- * below DISPATCH; kernel_run_dpc raises for the routine where it is not
- * there already. The routine runs on this thread's own guest stack, as the
- * kernel runs a DPC on the interrupted thread's. */
+/* The queue, run on the CPU's holder (kernel_hal.c xbox_IrqRunDpcs) where
+ * its level drops below DISPATCH. kernel_run_dpc raises for the routine
+ * where it is not there already. The routine runs on this thread's own
+ * guest stack, as the kernel runs a DPC on the interrupted thread's. */
 int xbox_DpcDrainHere(void)
 {
     int ran = 0;
@@ -4028,28 +3936,11 @@ static XboxTimer g_timers[XBOX_MAX_TIMERS];
 static CRITICAL_SECTION g_timer_lock;
 static int g_timer_started;
 
-/* Whether the timer thread runs the paced loop below (kernel_timer_loop_ns):
- * only for what needs it, the 60 Hz vblank (RECOMP_VBLANK=paced) and the
- * one-CPU gate (RECOMP_DISPATCH_GATE), whose DPCs wait on a busy gate.
- * Otherwise it is the plain 10 ms tick on GetTickCount64 it always was, with
- * RECOMP_VBLANK's tick on it, so a title that asks for neither is scheduled
- * as before. */
-static int kernel_timer_paced(void)
-{
-    static int paced = -1;
-
-    if (paced < 0)
-        paced = kernel_vblank_mode() == XBOX_VBLANK_PACED
-                || xbox_DispatchGateOn() || xbox_CpuOne();
-    return paced;
-}
-
 /* The clock the kernel timers' due times are kept on, the same one the loop
- * that fires them reads. */
+ * that fires them (kernel_timer_loop_ns) reads. */
 static long long kernel_timer_clock_ms(void)
 {
-    return kernel_timer_paced() ? kernel_clock_ms()
-                                : (long long)GetTickCount64();
+    return kernel_clock_ms();
 }
 
 /* Fire every kernel timer due at now_ms. Returns how many fired;
@@ -4082,20 +3973,10 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
         LeaveCriticalSection(&g_timer_lock);
         fired++;
 
-        /* Outside the lock: the routine can set or cancel timers. Like a
-         * queued DPC it runs only while the one-CPU gate is free; with a
-         * guest at DISPATCH it is queued instead, so the vblank and timer
-         * source never waits for the gate. */
-        if (dpc) {
-            if (xbox_CpuOne()) {
-                xbox_DpcQueue(dpc, 0, 0);   /* the one CPU runs it */
-            } else if (xbox_DispatchGateTryEnter()) {
-                kernel_run_dpc(dpc, 0, 0);
-                xbox_DispatchGateLeave();
-            } else {
-                xbox_DpcQueue(dpc, 0, 0);
-            }
-        }
+        /* Outside the lock: the routine can set or cancel timers. It is
+         * queued, and the CPU runs it. */
+        if (dpc)
+            xbox_DpcQueue(dpc, 0, 0);
 
         /* Wake anyone parked on the timer's shadow event; a timer with no
          * DPC is just a kernel sleep. */
@@ -4115,12 +3996,10 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
  * the next kernel timer and a 10 ms cap, on the nanosecond clock, then
  * raise what is due, drain DPCs and fire timers.
  *
- * A drain that finds the one-CPU gate busy leaves its DPCs queued (it never
- * waits for the gate: this thread is the frame clock, and a guest parked at
- * DISPATCH must not stop it). It used to find them again only at the next
- * vblank or the 10 ms tick, and the title's vblank callback, which runs in
- * such a DPC, came up to 10 ms late -- the flip landed late with it. Now the
- * next pass comes within 1 ms while DPCs wait on the gate. */
+ * DPCs still queued after a pass (the CPU's holder runs them where its
+ * level drops) bring the next pass within 1 ms: found again only at the
+ * next vblank or the 10 ms tick, the title's vblank callback, which runs in
+ * such a DPC, came up to 10 ms late -- the flip landed late with it. */
 static void kernel_timer_loop_ns(void)
 {
     const uint64_t ms = 1000000u;
@@ -4136,11 +4015,12 @@ static void kernel_timer_loop_ns(void)
          * drains at a raise runs now rather than at the next edge. */
         xbox_HostTimerSleepNs(wait);
         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
+        kernel_vblank_tick();             /* RECOMP_VBLANK=tick only */
         kernel_gpu_trap_tick();
         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
         now_ms = kernel_timer_clock_ms();
         kernel_fire_timers(now_ms, &timer_due);
-        if (g_dpc_head != g_dpc_tail)     /* a timer DPC queued on a busy gate */
+        if (g_dpc_head != g_dpc_tail)     /* DPCs still queued */
             busy = 1;
 
         now = xbox_HostNowNs();
@@ -4191,22 +4071,6 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
         g_fs_base = tib;
     }
     xbox_CpuMarkDpcThread();    /* runs DPCs on an idle one guest CPU */
-
-    if (!kernel_timer_paced()) {
-        /* Neither the 60 Hz vblank nor the gate: the 10 ms tick, the
-         * vblank tick when RECOMP_VBLANK asks for it, DPCs before due
-         * timers. */
-        for (;;) {
-            long long timer_due;
-            int ran;
-
-            Sleep(10);
-            kernel_vblank_tick();  /* the GPU's frame clock */
-            kernel_gpu_trap_tick();
-            kernel_drain_dpcs(&ran);
-            kernel_fire_timers(kernel_timer_clock_ms(), &timer_due);
-        }
-    }
 
 #ifdef _WIN32
     /* Sleep(1) is 15.6 ms on native Windows without this. The loop sleeps
@@ -10056,9 +9920,7 @@ static void bridge_PsCreateSystemThread(void)
             fn = recomp_lookup_manual(start_routine);
         if (fn) {
             if (is_first_call) {
-                xbox_DpcMarkGuestThread();
-                xbox_GuestThreadPin("guest-main");
-                g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
+                            g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context2;
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = start_context1;
                 g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
                 {   /* the main thread holds the guest CPU: see PsCreateSystemThreadEx */
@@ -11595,23 +11457,14 @@ static RECOMP_TLS int g_kernel_dispatch_slot = -1;
 
 static void kernel_thunk_dispatch_body(int slot);
 
-/* The guest CPU lock (RECOMP_GUEST_LOCK=1).
+/* The guest CPU (kernel_guest_cpu.c, kernel_cpu.c).
  *
  * The Xbox has one CPU: two guest threads never run guest code at the same
  * instant, and titles lean on that without knowing it -- a worker fills a
  * buffer and sets a flag with plain stores, and the reader trusts the order.
- * Here every guest thread runs on its own host core, and the lifted C gives
- * no ordering either. T()NY crashes somewhere different on every run
- * once its loader workers start.
- *
- * With the lock on, a guest thread holds it while it runs guest code and
- * lets go for the length of every kernel call -- the waits, sleeps and I/O
- * where the console's scheduler would switch threads anyway. Host threads
- * that only run a guest callback (vblank, interrupts) never take it.
- *
- * The lock itself, its hand-off to a waiting thread and the preemption at
- * the lifted code's loop back edges are kernel_guest_cpu.c; these are the
- * bridge's entry points. */
+ * A guest thread holds the guest CPU while it runs guest code and lets go
+ * for the length of every kernel call; these are the bridge's entry
+ * points. */
 
 /* Called once on each host thread that runs a guest thread, before its first
  * guest instruction. */
@@ -11630,7 +11483,7 @@ void guest_cpu_part(void)
  * APC, an unwind handler) makes its own kernel calls through here too: they
  * find the CPU as the bridge's callback entry left it and restore that, so
  * the routine returns into the bridge holding what it held. The slot is read
- * once: the release may run DPCs and routines here (RECOMP_CPU=one), and
+ * once: the release may run DPCs and routines here, and
  * their own kernel calls set it again. */
 static void kernel_thunk_dispatch(void)
 {
@@ -11647,12 +11500,6 @@ static void kernel_thunk_dispatch_body(int slot)
 {
     bridge_func_t bridge;
     ULONG ordinal;
-
-    /* A kernel call is the gate holder's safe point: an interrupt posted
-     * while it held the gate runs here, before the bridge reads its
-     * arguments or takes any lock (xbox_IrqPost). After the slot is read,
-     * since a kernel call in the routine sets it again. */
-    xbox_IrqSafePoint();
 
     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
         fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
@@ -11902,7 +11749,6 @@ void xbox_kernel_bridge_init(void)
     /* The caller goes on to run the title's entry point: a guest thread
      * from here, so its raises drain queued DPCs before it creates any
      * other thread. */
-    xbox_DpcMarkGuestThread();
     guest_cpu_join();
     fprintf(stderr, "  Kernel thunk bridge: resolving %d entries at 0x%08X\n",
             g_thunk_table_count, g_thunk_table_base);

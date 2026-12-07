@@ -1,5 +1,5 @@
 /*
- * kernel_cpu.c - guest threads on the one guest CPU (RECOMP_CPU=one).
+ * kernel_cpu.c - guest threads on the one guest CPU.
  *
  * The console has one processor, and kernel_sched.c is its scheduler as
  * plain logic. This file puts host threads behind it: every guest thread
@@ -90,7 +90,7 @@ static volatile LONG64 s_wait_mask;     /* a bit per object waited on */
 static int s_settle_ms = CPU_SETTLE_MS;
 static int s_dump;
 static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
-static int s_mode = -1;                 /* 1: RECOMP_CPU=one */
+static volatile LONG s_inited;          /* cpu_init has run */
 static XSched s_s;
 static CpuThread s_t[XSCHED_MAX_THREADS];
 static int s_last_owner = XSCHED_NONE;
@@ -172,43 +172,41 @@ static BOOL CALLBACK cpu_init(PINIT_ONCE o, PVOID p, PVOID *c)
         InitializeConditionVariable(&s_t[i].cv);
     xsched_init(&s_s);
     s_window_ns = xbox_HostNowNs();
-    s_mode = e && !strcmp(e, "one");
     if (getenv("RECOMP_CPU_SETTLE_MS"))
         s_settle_ms = atoi(getenv("RECOMP_CPU_SETTLE_MS"));
     s_dump = getenv("RECOMP_CPU_DUMP") && atoi(getenv("RECOMP_CPU_DUMP"));
-    if (e && *e && !s_mode && strcmp(e, "parallel")) {
-        fprintf(stderr, "  [CPU] RECOMP_CPU=%s: not one or parallel; parallel\n", e);
-        fflush(stderr);
-    }
-    if (s_mode && s_dump) {
+    if (s_dump) {
         HANDLE th = CreateThread(NULL, 0, cpu_dump_thread, NULL, 0, NULL);
 
         if (th)
             CloseHandle(th);
     }
-    if (s_mode) {
-        fprintf(stderr, "  [CPU] one guest CPU (RECOMP_CPU=one): guest threads"
-                " take turns by priority, %d ms quantum\n",
-                XSCHED_QUANTUM / XSCHED_TICK_CHARGE);
+    /* RECOMP_CPU chose between this and guest threads running in parallel,
+     * which is gone: an old command line says so once. */
+    if (e && *e) {
+        fprintf(stderr, "  [CPU] RECOMP_CPU=%s ignored: one guest CPU is the"
+                " only model\n", e);
         fflush(stderr);
     }
+    fprintf(stderr, "  [CPU] one guest CPU: guest threads take turns by"
+            " priority, %d ms quantum\n", XSCHED_QUANTUM / XSCHED_TICK_CHARGE);
+    fflush(stderr);
+    InterlockedExchange(&s_inited, 1);
     return TRUE;
 }
 
-int xbox_CpuOne(void)
+/* The CPU's state, made by whichever thread comes first: a guest thread
+ * joining, a device model posting a line, the timer thread. */
+static void cpu_ready(void)
 {
-    if (s_mode < 0)
+    if (!s_inited)
         InitOnceExecuteOnce(&s_once, cpu_init, NULL, NULL);
-    return s_mode;
 }
 
 /* Tests, after changing the environment and before any thread joined. */
 void xbox_CpuReloadConfig(void)
 {
-    const char *e = getenv("RECOMP_CPU");
-
-    xbox_CpuOne();
-    s_mode = e && !strcmp(e, "one");
+    cpu_ready();
     if (getenv("RECOMP_CPU_SETTLE_MS"))
         s_settle_ms = atoi(getenv("RECOMP_CPU_SETTLE_MS"));
 }
@@ -577,8 +575,7 @@ int xbox_CpuThreadCreate(int suspended)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return -1;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_new(suspended);
     changed();
@@ -606,8 +603,7 @@ void xbox_CpuThreadBindHandle(HANDLE known, HANDLE also)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(known);
     if (id >= 0 && !s_t[id].h[1])
@@ -637,6 +633,7 @@ void xbox_CpuJoin(void)
 {
     int me;
 
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     if (!t_idp1)
         t_idp1 = slot_new(0) + 1;
@@ -694,8 +691,7 @@ int xbox_CpuSuspend(HANDLE h, unsigned long *prev)
 {
     int id, me = t_idp1 - 1;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0) {
@@ -723,8 +719,7 @@ int xbox_CpuResume(HANDLE h, unsigned long *prev)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0) {
@@ -739,8 +734,7 @@ int xbox_CpuSetPriority(HANDLE h, int relative, int *prev)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     /* A title's threads stay in the dynamic range, as the console's
      * KeSetBasePriorityThread keeps them. */
     if (relative > 15 - XSCHED_BASE_PRIORITY)
@@ -763,8 +757,7 @@ int xbox_CpuGetPriority(HANDLE h, int *relative)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0)
@@ -777,8 +770,7 @@ int xbox_CpuSetCurrentPriority(HANDLE h, int priority, int *prev)
 {
     int id, old;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0) {
@@ -795,8 +787,7 @@ int xbox_CpuSetNoBoost(HANDLE h, int disable, int *prev)
 {
     int id, old;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0) {
@@ -813,8 +804,7 @@ int xbox_CpuBoost(HANDLE h, int increment)
 {
     int id;
 
-    if (!xbox_CpuOne())
-        return 0;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     id = slot_of(h);
     if (id >= 0) {
@@ -994,8 +984,8 @@ void xbox_CpuBlockedOn(void *key)
 {
     HANDLE h = (HANDLE)key;
 
-    if (xbox_CpuOne())
-        wait_on(&h, 1, 0);
+    cpu_ready();
+    wait_on(&h, 1, 0);
 }
 
 static DWORD host_wait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable)
@@ -1011,7 +1001,7 @@ DWORD xbox_CpuWait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable)
 {
     DWORD r;
 
-    if (!xbox_CpuOne() || t_idp1 == 0 || t_st != ST_CALL || ms == 0
+    if (t_idp1 == 0 || t_st != ST_CALL || ms == 0
             || xbox_IrqlThisThreadBlocksDpcs())
         return host_wait(h, n, all, ms, alertable);
     r = host_wait(h, n, all, 0, alertable);
@@ -1028,7 +1018,7 @@ int xbox_CpuSleep(int zero)
 {
     int me = t_idp1 - 1;
 
-    if (!xbox_CpuOne() || me < 0 || t_st != ST_CALL)
+    if (me < 0 || t_st != ST_CALL)
         return 0;
     if (!zero) {
         if (!xbox_IrqlThisThreadBlocksDpcs())
@@ -1173,7 +1163,7 @@ int xbox_CpuDeviceWait(uint32_t va)
     long gen;
 
     (void)va;
-    if (s_mode <= 0 || me < 0 || t_st != ST_RUN || t_holder)
+    if (me < 0 || t_st != ST_RUN || t_holder)
         return 0;
     if (xbox_IrqlThisThreadBlocksDpcs() || !xbox_IrqIfSet())
         return 0;
@@ -1208,7 +1198,7 @@ int xbox_CpuDeviceWait(uint32_t va)
 void xbox_CpuDeviceEvent(void)
 {
     if (!InterlockedCompareExchange(&s_dev_waiters, 0, 0))
-        return;
+        return;                         /* nobody waits: the CPU is made */
     EnterCriticalSection(&s_lock);
     s_dev_gen++;
     WakeAllConditionVariable(&s_dev_cv);
@@ -1222,7 +1212,7 @@ void xbox_CpuDeviceEvent(void)
  * kernel call's return. */
 void xbox_CpuIrql(int irql)
 {
-    if (s_mode <= 0 || !holding())
+    if (!holding())
         return;
     EnterCriticalSection(&s_lock);
     xsched_raise(&s_s, irql);
@@ -1233,7 +1223,7 @@ void xbox_CpuIrql(int irql)
 /* cli and sti, and a popfd that changes IF. An sti is a safe point. */
 void xbox_CpuInterrupts(int on)
 {
-    if (s_mode <= 0 || !holding())
+    if (!holding())
         return;
     EnterCriticalSection(&s_lock);
     if (on)
@@ -1251,6 +1241,7 @@ void xbox_CpuInterrupts(int on)
  * next safe point. */
 void xbox_CpuPost(int line, int irql)
 {
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     if (xsched_post(&s_s, line, irql))
         hold_idle(t_dpc_thread);
@@ -1266,6 +1257,7 @@ void xbox_CpuDpcQueued(void)
 {
     int wake = 0;
 
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     if (holding() || t_dpc_thread) {
         if (xsched_dpc_queue(&s_s))
@@ -1292,8 +1284,7 @@ void xbox_CpuMarkDpcThread(void)
  * lines left for an idle CPU. */
 void xbox_CpuIdleDeliver(void)
 {
-    if (s_mode <= 0)
-        return;
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     if (s_handoff) {
         s_handoff = 0;
@@ -1338,7 +1329,7 @@ int xbox_GuestHostCallEnter(void)
 {
     int me = t_idp1 - 1;
 
-    if (me < 0 || t_st != ST_RUN || !xbox_CpuOne())
+    if (me < 0 || t_st != ST_RUN)
         return 0;
     give_up(me);
     t_st = ST_OUT;
@@ -1362,7 +1353,7 @@ int xbox_CpuHeld(void)
 
 void xbox_CpuStatsGet(XboxCpuStats *out, int reset)
 {
-    xbox_CpuOne();
+    cpu_ready();
     EnterCriticalSection(&s_lock);
     *out = s_stats;
     if (reset) {

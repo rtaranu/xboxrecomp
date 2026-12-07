@@ -787,30 +787,20 @@ NTSTATUS __stdcall xbox_KeAlertThread(PVOID Thread, KPROCESSOR_MODE AlertMode);
 NTSTATUS __stdcall xbox_NtYieldExecution(void);
 NTSTATUS __stdcall xbox_NtDuplicateObject(HANDLE SourceHandle, PHANDLE TargetHandle, ULONG Options);
 
-/* RECOMP_GUEST_CPUS=one or =<n>: the title's threads share one host core,
- * as they shared the console's one CPU (kernel_thread.c). xbox_GuestCpuMask
- * is the core as a mask, 0 when unset or =all leaves them on every core;
- * xbox_GuestThreadPin puts the calling thread on it. */
-DWORD_PTR xbox_GuestCpuMask(void);
-void      xbox_GuestThreadPin(const char *role);
-
-/* The guest CPU (kernel_guest_cpu.c, RECOMP_GUEST_LOCK=1): one guest thread
- * runs guest code at a time, as on the console. A guest thread joins before
- * its first guest instruction and parts at its end; the kernel thunk
- * dispatch releases it for the length of every kernel call and takes it
- * back (a call that returns at once switches nobody; one past the thread's
- * quantum, a yield or a blocking call hands over); a loop back edge hands
- * it over when a waiter has waited its quantum (RECOMP_BACK_EDGE); a bridge
- * that runs guest code on a guest thread takes it around the call. ISRs and
- * DPCs never take it. Off, every call is a no-op. */
+/* The guest CPU's entry points (kernel_guest_cpu.c), leading to the one
+ * guest CPU (kernel_cpu.c, below). A guest thread joins before its first
+ * guest instruction and parts at its end; the kernel thunk dispatch
+ * releases it for the length of every kernel call and takes it back; a
+ * loop back edge gives it up when a switch is due (RECOMP_BACK_EDGE); a
+ * bridge that runs guest code on a guest thread takes it around the call.
+ */
 enum {
     XBOX_GUEST_CPU_KERNEL,      /* released at a kernel call: where = ordinal */
     XBOX_GUEST_CPU_CALLBACK,    /* the end of a bridge-run guest routine */
     XBOX_GUEST_CPU_PREEMPT,     /* a loop back edge past the quantum with a waiter: where = the jump's VA */
     XBOX_GUEST_CPU_EXIT         /* the thread ended */
 };
-int      xbox_GuestCpuOn(void);
-void     xbox_GuestCpuReloadConfig(void);       /* tests, after changing the environment */
+void     xbox_GuestCpuReloadConfig(void);      /* tests, after changing the environment */
 void     xbox_GuestCpuJoin(void);
 void     xbox_GuestCpuPart(void);
 int      xbox_GuestCpuHeld(void);
@@ -821,37 +811,22 @@ void     xbox_GuestCpuBlocked(void);   /* a bridge blocks inside a non-blocking 
 void     xbox_GuestCpuPreempt(uint32_t va); /* RECOMP_BACK_EDGE with the flag set */
 int      xbox_GuestCpuEnterCallback(void);      /* 1 when it took the CPU */
 void     xbox_GuestCpuLeaveCallback(int took);
-unsigned long xbox_GuestCpuOwner(void);         /* the holder's tid, 0 when free */
-int      xbox_GuestCpuWaiting(void);            /* threads queued for it */
-/* Read by RECOMP_BACK_EDGE: a waiter has waited its quantum; the holder
- * hands over at its next loop back edge. Only ever accessed atomically: a
- * relaxed load in lifted code (templates/runtime/recomp_types.h), the
- * Interlocked calls here. */
+/* Read by RECOMP_BACK_EDGE: a switch is due; the holder gives the CPU up at
+ * its next loop back edge. Only ever accessed atomically: a relaxed load in
+ * lifted code (templates/runtime/recomp_types.h), the Interlocked calls in
+ * kernel_cpu.c. */
 extern int32_t g_xbox_guest_cpu_preempt;
-typedef struct {
-    long turns;         /* turns ended by a hand-off or by another thread taking the CPU */
-    long releases;      /* kernel calls that let go (soft) */
-    long switches;      /* of those, ones a waiter took the CPU at */
-    long waits;
-    long preempts;      /* turns ended at a loop back edge (RECOMP_BACK_EDGE) */
-    long max_turn_us, max_wait_us;
-    int max_turn_kind;                  /* XBOX_GUEST_CPU_* */
-    uint32_t max_turn_where;
-} XboxGuestCpuStats;
-void     xbox_GuestCpuStatsGet(XboxGuestCpuStats *out, int reset);
-void     xbox_GuestCpuReport(void);     /* the [GUEST] line, once per 600 vblanks */
+void     xbox_GuestCpuReport(void);     /* the [CPU] lines, once per 600 vblanks */
 
-/* Guest threads on the one guest CPU (kernel_cpu.c, RECOMP_CPU=one): the
- * scheduler of kernel_sched.c decides which guest thread runs guest code,
- * by priority, quantum and suspend count. The xbox_GuestCpu* entry points
- * above lead here when it is on. Off (RECOMP_CPU=parallel, the default),
- * every call returns 0 or -1 and changes nothing. */
-int      xbox_CpuOne(void);
+/* Guest threads on the one guest CPU (kernel_cpu.c): the scheduler of
+ * kernel_sched.c decides which guest thread runs guest code, by priority,
+ * quantum and suspend count. The xbox_GuestCpu* entry points above lead
+ * here. */
 void     xbox_CpuReloadConfig(void);            /* tests */
 /* The creating thread makes the new thread's slot (so a resume or a
  * priority can name it at once), binds the host handles the title may use
  * for it, and the new thread adopts the slot before it joins. */
-int      xbox_CpuThreadCreate(int suspended);   /* the slot, -1 when off */
+int      xbox_CpuThreadCreate(int suspended);   /* the slot */
 void     xbox_CpuThreadBind(int id, HANDLE h);
 void     xbox_CpuThreadBindHandle(HANDLE known, HANDLE also);   /* a duplicate */
 void     xbox_CpuThreadAdopt(int id);
@@ -920,7 +895,7 @@ void     xbox_CpuDeviceEvent(void);
  * else NULL; and whether a poll of it waits on the model now. */
 const char *xbox_DevicePollName(uint32_t addr);
 int      xbox_DevicePollSlowNow(uint32_t addr);
-extern int32_t g_xbox_guest_cpu_ready;     /* RECOMP_CPU=one: a thread is ready */
+extern int32_t g_xbox_guest_cpu_ready;     /* a thread is ready */
 void     xbox_GuestCpuPoll(uint32_t va, uint32_t addr);
 /* Interrupt level, lines and DPCs on the one CPU (kernel_cpu.c). The level
  * and the flag count only on the CPU's holder; the rest from any thread. */
@@ -986,36 +961,26 @@ VOID    __stdcall xbox_HalInitiateShutdown(void);
 BOOLEAN __stdcall xbox_HalIsResetOrShutdownPending(void);
 
 KIRQL   __fastcall xbox_KfRaiseIrql(KIRQL NewIrql);
-/* Non-zero while any thread holds IRQL at or above DISPATCH_LEVEL.
- * Device models ask before delivering an interrupt; raising IRQL masks the
- * line for the whole processor on hardware, not just for one thread. */
-int     xbox_IrqlBlocksInterrupts(void);
+/* How many threads hold IRQL at or above DISPATCH_LEVEL, for reports. */
 int     xbox_IrqlRaisedCount(void);
 int     xbox_IrqlEnterInterrupt(int level);     /* around host-run ISRs and DPCs */
-/* The one-CPU DISPATCH gate (kernel_hal.c), on under RECOMP_DISPATCH_GATE=1.
- * Off (the default) the entries below succeed and take nothing. */
-int     xbox_DispatchGateOn(void);
-int     xbox_DispatchGateTryEnter(void);       /* the one-CPU gate: ISR delivery */
-void    xbox_DispatchGateEnter(void);
-/* A title's cli and sti: the thread holds the gate between them. */
+/* A title's cli and sti: IF in the thread's EFLAGS image, and the CPU's
+ * flag. */
 void    xbox_GuestInterruptsOff(void);
 void    xbox_GuestInterruptsOn(void);
-void    xbox_DispatchGateLeave(void);
 void    xbox_IrqlLeaveInterrupt(int saved);
-/* This thread is at DISPATCH_LEVEL or above, or holds the one-CPU gate. */
+/* This thread is at DISPATCH_LEVEL or above. */
 int     xbox_IrqlThisThreadBlocksDpcs(void);
 /* This thread's IRQL (KPCR.Irql), for tests and reports. */
 int     xbox_IrqlCurrent(void);
 /* The IRQL a connected KINTERRUPT's routine runs at (kernel_bridge.c). */
 int     xbox_InterruptIrql(uint32_t kint);
-/* This thread's level and gate state, and every raised thread (stderr). */
+/* This thread's level, and every raised thread (stderr). */
 void    xbox_IrqlReportThread(void);
 
-/* Device interrupts on the one-CPU gate holder (kernel_hal.c).
- *
- * A device model whose interrupt finds the gate held posts it; the holder
- * runs it on its own thread at its next safe point (a kernel call or the
- * gate's release), never alongside. */
+/* Device interrupts (kernel_hal.c). A device model posts its line to the
+ * CPU, and the CPU's holder runs the routine on its own thread at its next
+ * safe point, never alongside a thread. */
 enum {
     XBOX_IRQ_VBLANK,
     XBOX_IRQ_APU,
@@ -1023,69 +988,32 @@ enum {
     XBOX_IRQ_PGRAPH,        /* a software-method trap (RECOMP_PGRAPH_TRAP) */
     XBOX_IRQ_LINES
 };
-/* What xbox_IrqPost tells the device model to do. */
-enum {
-    XBOX_IRQ_POSTED   = 0,  /* left for the holder (or already run) */
-    XBOX_IRQ_GATED    = 1,  /* the caller has the gate: deliver, then
-                               xbox_DispatchGateLeave */
-    XBOX_IRQ_UNGATED  = 2   /* deliver without the gate (RECOMP_IRQ_SAFE_FORCE,
-                               or RECOMP_IRQ_SAFE_POINTS=0) */
-};
-/* 1 only with the gate on and RECOMP_IRQ_SAFE_POINTS not 0. 0: the models'
- * hold-off, keyed on the gate when it is on and on the raised-IRQL count
- * (xbox_IrqlBlocksInterrupts) when it is off. */
-int     xbox_IrqSafePointsOn(void);
 /* The routine the holder runs for a line: it finds the connected ISR and
  * calls it on g_esp (a worker stack the caller set up) at the device IRQL. */
 void    xbox_IrqSetHandler(int line, void (*run)(void));
-int     xbox_IrqPost(int line);
+void    xbox_IrqPost(int line);
 /* PGRAPH has latched a trap (xbox_Nv2aPgraphRaise): call the NV2A ISR from
  * the timer thread, which has a guest stack. */
 void    xbox_Nv2aRaiseGpuIrq(void);
-void    xbox_IrqSafePoint(void);
 /* The [IRQ] summary line, once per 600 vblanks when anything was posted. */
 void    xbox_IrqReport(void);
-/* The thread holding the gate (0 when free), for the ungated-delivery logs. */
-unsigned long xbox_DispatchGateOwner(void);
-/* A model is about to run an ISR without the gate (RECOMP_IRQ_SAFE_POINTS=0,
- * or RECOMP_IRQ_SAFE_FORCE): one line naming the holder it runs beside (the
- * first 20 per line), and a count in the [IRQ] summary. */
-void    xbox_IrqNoteUngated(int line);
 
 /* DPCs queued by an interrupt (the queue in kernel_bridge.c). On the console
  * one runs when the processor drops below DISPATCH, before the interrupted
- * thread resumes; here a guest thread runs the queue on its raise to
- * DISPATCH and at its gate release (kernel_hal.c), and the timer thread
- * drains what no guest thread took, woken by KeInsertQueueDpc. */
+ * thread resumes; the CPU's holder runs the queue there (kernel_cpu.c), and
+ * the timer thread drains it for an idle CPU. */
 int     xbox_DpcQueue(uint32_t dpc_va, uint32_t arg1, uint32_t arg2);
 int     xbox_DpcPending(void);          /* an unlocked look */
-int     xbox_DpcDrainHere(void);        /* the caller holds the gate; DPCs run */
-/* The timer thread's drain: takes the gate only when it is free, never
- * waits; 1 when DPCs stayed queued on a busy gate. *ran counts what ran. */
-int     xbox_DpcDrainTimer(int *ran);
-void    xbox_DpcMarkGuestThread(void);  /* this thread runs guest code */
-int     xbox_DpcOnRaise(void);  /* gate on and RECOMP_DPC_ON_RAISE not 0 */
+int     xbox_DpcDrainHere(void);        /* DPCs run on this thread */
 
 typedef struct {
-    long posted[XBOX_IRQ_LINES];       /* posts that found the gate held */
+    long posted[XBOX_IRQ_LINES];       /* lines posted to the CPU */
     long on_holder[XBOX_IRQ_LINES];    /* run by the holder at a safe point */
-    long second_try[XBOX_IRQ_LINES];   /* taken back by the poster's retry */
-    long forced[XBOX_IRQ_LINES];       /* RECOMP_IRQ_SAFE_FORCE deliveries */
-    long ungated[XBOX_IRQ_LINES];      /* run beside a holder (any mode) */
     long max_wait_us[XBOX_IRQ_LINES];  /* longest post-to-run wait */
-    long wait_logs;                    /* holder-without-safe-point lines */
-    long refused;                      /* safe points that could not run */
 } XboxIrqStats;
 void    xbox_IrqStatsGet(XboxIrqStats *out, int reset);
-/* Tests: re-read RECOMP_DISPATCH_GATE, RECOMP_IRQ_SAFE_* and
- * RECOMP_DPC_ON_RAISE after changing the environment, and a
- * hook run between the poster's first try and its post (the lost-post
- * window). */
-void    xbox_IrqReloadConfig(void);
+/* Tests: a hook run as a line is posted. */
 void    xbox_IrqSetPostHook(void (*hook)(int line));
-/* Tests: a hook run inside the lower that gives the gate back, after its
- * safe point and before the leave (the window the release point covers). */
-void    xbox_IrqSetReleaseHook(void (*hook)(void));
 
 /* Total crossings of the DISPATCH boundary, and who is holding it up.
  * A depth that is non-zero while this stops moving is stuck, not busy. */

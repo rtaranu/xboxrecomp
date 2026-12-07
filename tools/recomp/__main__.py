@@ -291,12 +291,12 @@ def main():
                              "return. Each target is a full copy, so it can "
                              "grow the generated code a lot. Off by default")
     parser.add_argument("--back-edge-yield", action="store_true",
-                        help="Call RECOMP_BACK_EDGE, the guest CPU's quantum "
-                             "check, at every loop back edge. The guest CPU "
-                             "lock (RECOMP_GUEST_LOCK=1) needs it to preempt "
-                             "a loop that makes no kernel call; it costs a "
-                             "load and a branch per edge when the lock is "
-                             "off. Off by default: edges stay bare")
+                        help="Call RECOMP_BACK_EDGE, the guest CPU's switch "
+                             "check, at every loop back edge. The one guest "
+                             "CPU needs it to switch threads "
+                             "in a loop that makes no kernel call; it costs a "
+                             "load and a branch per edge. Off by default: "
+                             "edges stay bare")
     parser.add_argument("--split-functions", type=int, metavar="LINES",
                         default=0,
                         help="Emit each function longer than LINES lines of "

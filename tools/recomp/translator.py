@@ -510,9 +510,8 @@ def _poll_address(bb):
     A poll loop is one block that jumps back to its own start and only
     reads memory, does register arithmetic and compares: no store, no call,
     no lock, no segment override, and the registers that form the address it
-    reads are not written inside it. Under RECOMP_CPU=one the runtime asks
-    whether that address is a device register our model answers slowly
-    (RECOMP_POLL_EDGE)."""
+    reads are not written inside it. The runtime asks whether that address
+    is a device register our model answers slowly (RECOMP_POLL_EDGE)."""
     insns = bb.instructions
     if len(insns) < 2 or not insns[-1].is_cond_jump or insns[-1].jump_target != bb.start:
         return None

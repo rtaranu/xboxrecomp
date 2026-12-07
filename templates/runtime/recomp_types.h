@@ -1433,12 +1433,12 @@ extern volatile uint64_t g_icall_guard_misses;
 
 /* Every loop back edge in code lifted with --back-edge-yield (tools.recomp;
  * off by default, so a title lifted without it has none): the guest CPU's
- * quantum check. A guest thread that has waited its quantum for the CPU
- * (RECOMP_GUEST_LOCK) sets the flag, and the holder hands over at its next
- * back edge, as the console's timer tick preempted it wherever it was; a
- * kernel call checks the quantum too, but a frame of lifted code can go
- * without one. With the lock off the flag is never set: one relaxed atomic
- * load and a branch not taken per back edge. */
+ * quantum check. The one guest CPU's scheduler sets the flag when the
+ * holder should give the CPU up (a thread waiting its turn, an interrupt
+ * due), and the holder hands over at its next back edge, as the console's
+ * timer tick preempted it wherever it was; a kernel call checks too, but a
+ * frame of lifted code can go without one. Unset, it costs one relaxed
+ * atomic load and a branch not taken per back edge. */
 #if defined(_MSC_VER)
 #include <intrin.h>
 #define RECOMP_LOAD_RELAXED32(p) \

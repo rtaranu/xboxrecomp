@@ -1025,10 +1025,9 @@ BOOL ReleaseMutex(HANDLE h)
 /* ===================================================================== */
 
 /* Win32 gives a new thread the process's CPU mask; pthread_create copies
- * the creator's. A guest thread pinned to one core (xbox_GuestThreadPin)
- * would otherwise hand that core to every host thread it creates, the
- * kernel timer thread from KeSetTimer among them. The mask is taken once,
- * from the first thread to ask, before any pin. */
+ * the creator's. A thread pinned to one core would otherwise hand that
+ * core to every host thread it creates. The mask is taken once, from the
+ * first thread to ask, before any pin. */
 static DWORD_PTR s_process_mask;
 
 static DWORD_PTR process_mask_capture(void)
@@ -1238,8 +1237,8 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask)
     }
 #else
     /* No thread affinity on this host: macOS has only affinity tags, a
-     * hint, so the guest threads' one-core pin (RECOMP_GUEST_CPUS) does
-     * nothing here and returns 0 as a failed call would. */
+     * hint, so a pin does nothing here and returns 0 as a failed call
+     * would. */
     return 0;
 #endif
 }
