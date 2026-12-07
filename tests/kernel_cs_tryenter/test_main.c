@@ -4,16 +4,10 @@
  * TryEnter kept a host-lock table of its own, so a section it took was
  * released by Leave on another host lock, one the thread never took. The
  * section stayed held for every other thread, and the other lock's recursion
- * went negative. Under RECOMP_CS_MODE=guest the release was ignored. A title
- * that takes a lock with TryEnter and drops it with Leave then hangs the next
- * thread that wants it.
+ * went negative. A title that takes a lock with TryEnter and drops it with
+ * Leave then hangs the next thread that wants it.
  *
- * One process per mode, through the thunk dispatcher like a title's calls:
- *
- *   shadow   the default, a host lock behind each guest section
- *   guest    RECOMP_CS_MODE=guest, the guest's own bytes
- *
- * Checks, in each mode:
+ * Through the thunk dispatcher, like a title's calls. Checks:
  *   1. TryEnter on a free section succeeds; Leave releases it.
  *   2. Another thread then takes it with TryEnter, and releases it.
  *   3. While another thread holds it, TryEnter here fails.
@@ -26,7 +20,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -97,8 +90,8 @@ static void *thread_b(void *arg)
 #endif
 {
     (void)arg;
-    /* A spawned worker has its own TIB, and guest-mode locks tell threads
-     * apart by it; a new host thread starts with the main thread's. */
+    /* A spawned worker has its own TIB; a new host thread starts with the
+     * main thread's. */
     g_fs_base = TIB_B;
     if (b_action == B_TRY_LEAVE) {
         b_result = (int)call(S_TRY, STACK_B);
@@ -167,9 +160,7 @@ static unsigned char *load_file(const char *path, size_t *len)
 
 int main(int argc, char **argv)
 {
-    const char *mode = argc > 1 ? argv[1] : "shadow";
-    const char *path = argc > 2 ? argv[2] : "tools/conformance/test.xbe";
-    int guest = !strcmp(mode, "guest");
+    const char *path = argc > 1 ? argv[1] : "tools/conformance/test.xbe";
     size_t xbe_len = 0;
     unsigned char *xbe;
     thread_t t;
@@ -177,17 +168,6 @@ int main(int argc, char **argv)
     int i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (!guest && strcmp(mode, "shadow")) {
-        printf("unknown mode '%s'\n", mode);
-        return 2;
-    }
-#if defined(_WIN32)
-    _putenv_s("RECOMP_CS_MODE", guest ? "guest" : "");
-#else
-    if (guest) setenv("RECOMP_CS_MODE", "guest", 1);
-    else       unsetenv("RECOMP_CS_MODE");
-#endif
-
     xbe = load_file(path, &xbe_len);
     if (!xbe) {
         printf("cannot read %s -- run: python tools/conformance/mkxbe.py\n", path);
@@ -206,7 +186,7 @@ int main(int argc, char **argv)
     for (i = 0; i < N_SLOTS; i++)
         slot_va[i] = *G(THUNK_VA + 4 * i);
 
-    printf("TryEnter and Leave, %s mode\n", mode);
+    puts("TryEnter and Leave");
     call(S_INIT, STACK_A);
 
     r = call(S_TRY, STACK_A);
