@@ -804,7 +804,8 @@ DirectSound and USB stack. Developed with Claude Code.
 - **KEVENTs a title builds by writing the header (#160)** — with no
   `KeInitializeEvent` there was no shadow, every wait failed at once and the
   title retried forever; `RECOMP_TITLE_KEVENTS` gives them a host event, and
-  `RECOMP_GUEST_LOCK` runs one guest thread at a time to rule a race in or out.
+  `RECOMP_GUEST_LOCK` ran one guest thread at a time to rule a race in or out
+  (gone on this fork: the one guest CPU always does).
 - **Two joins that read a flag nobody set (#159)** — swapped-operand float
   compares, and a result snapshot meeting a compare snapshot, both fell back to
   the never-assigned `_flags`; each edge now computes the join's condition.
