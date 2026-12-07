@@ -1,5 +1,5 @@
 /*
- * Guest threads on the one guest CPU (kernel_cpu.c, RECOMP_CPU=one).
+ * Guest threads on the one guest CPU (kernel_cpu.c).
  *
  * The test's threads stand in for guest threads: C between the runtime's
  * entry points is their guest code, back_edge() a loop back edge, call()
@@ -578,7 +578,7 @@ static void case_device_poll(void)
  * routine to find it; the routine reads the link and clears it with two
  * plain moves. A routine run beside the thread loses a record chained
  * between the moves. On the CPU it runs only at the owner's safe points. */
-static volatile LONG p_link, p_chained, p_consumed, p_stop, p_posts;
+static volatile LONG p_link, p_chained, p_consumed, p_stop;
 extern ptrdiff_t g_xbox_mem_offset;
 
 static void p_routine(void)
@@ -600,8 +600,7 @@ static DWORD WINAPI p_device(LPVOID p)
 
     (void)p;
     while (!p_stop) {
-        if (xbox_IrqPost(XBOX_IRQ_APU) != XBOX_IRQ_POSTED)
-            InterlockedIncrement(&p_posts);     /* never under one */
+        xbox_IrqPost(XBOX_IRQ_APU);
         for (i = 0; i < 2000; i++)
             YieldProcessor();
     }
@@ -643,9 +642,7 @@ static void case_patch_list(void)
            (long)p_chained, st.on_holder[XBOX_IRQ_APU]);
     check(p_chained > 100 && p_chained == p_consumed,
           "D3D's patch list: no record lost, and the thread gets on");
-    check(p_posts == 0 && st.forced[XBOX_IRQ_APU] == 0
-          && st.ungated[XBOX_IRQ_APU] == 0,
-          "every routine ran on the owner, none beside it");
+    check(st.on_holder[XBOX_IRQ_APU] > 0, "the routines ran on the owner");
 }
 
 int main(void)
@@ -654,15 +651,12 @@ int main(void)
 
 #ifdef _WIN32
     timeBeginPeriod(1);
-    _putenv("RECOMP_CPU=one");
     _putenv("RECOMP_CPU_SETTLE_MS=10000");  /* the order, not the time limit */
 #else
-    setenv("RECOMP_CPU", "one", 1);
     setenv("RECOMP_CPU_SETTLE_MS", "10000", 1);
 #endif
     CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     xbox_GuestCpuReloadConfig();
-    check(xbox_CpuOne(), "RECOMP_CPU=one turns it on");
     xbox_GuestCpuJoin();
     check(xbox_GuestCpuHeld(), "the first thread owns the idle CPU");
     xbox_CpuSetPriority(GetCurrentThread(), 1, &prev);

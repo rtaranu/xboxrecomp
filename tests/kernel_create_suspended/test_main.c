@@ -16,11 +16,21 @@
 #include <stdlib.h>
 #ifdef _WIN32
 #include <windows.h>
-#define idle_ms(ms) Sleep(ms)
+#define host_sleep_ms(ms) Sleep(ms)
 #else
 #include <unistd.h>
-#define idle_ms(ms) usleep((ms) * 1000)
+#define host_sleep_ms(ms) usleep((ms) * 1000)
 #endif
+
+/* A host sleep gives the guest CPU up, as a title's wait in a kernel call
+ * does: the threads take turns on one CPU. */
+static void idle_ms(int ms)
+{
+    int entered = xbox_GuestHostCallEnter();
+
+    host_sleep_ms(ms);
+    xbox_GuestHostCallLeave(entered);
+}
 
 typedef void (*recomp_func_t)(void);
 static void worker_marks(void);

@@ -1462,7 +1462,7 @@ static void nv2a_ack_busy_bits(int flip_held)
          * bits of the same word meanwhile. */
         if (*r & mask) {
             InterlockedAnd((volatile LONG *)r, (LONG)~mask);
-            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH && xbox_CpuOne())
+            if (NV2A_ACK[i].offset == NV2A_ACK_PFB_FLUSH)
                 xbox_CpuDeviceEvent();
         }
     }
@@ -1485,13 +1485,12 @@ void xbox_Nv2aAckKickoff(void)
     r = (volatile LONG *)((char *)g_nv2a_memory + NV2A_ACK_PFB_FLUSH);
     if (*r & 0x00010000) {
         InterlockedAnd(r, ~(LONG)0x00010000);
-        if (xbox_CpuOne())
-            xbox_CpuDeviceEvent();
+        xbox_CpuDeviceEvent();
     }
 }
 
 /* Device polls the NV2A model answers more slowly than the console's GPU
- * (RECOMP_CPU=one device waits, kernel_guest_cpu.c). The PFB flush bit:
+ * (device waits, kernel_guest_cpu.c). The PFB flush bit:
  * the console clears it within microseconds (the stress title's
  * io.kick_flush); here the walker answers it, and not at all while a flip is
  * held. The GPU's read position: it stays put while a flip is held, until
@@ -2018,8 +2017,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     get_written = put;
                     nv2a_pb_exec_idle();
                 }
-                if (xbox_CpuOne())
-                    xbox_CpuDeviceEvent();      /* GET moved */
+                xbox_CpuDeviceEvent();          /* GET moved */
                 nv2a_perf_phase(NV2A_PERF_TITLE);
                 last_put = put; last_put_ms = now_ms;
                 /* GET as well as PUT. A title that stops submitting has either

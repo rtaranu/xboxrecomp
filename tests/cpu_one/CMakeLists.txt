@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(cpu_one_test C)
-# Guest threads on the one guest CPU (RECOMP_CPU=one): real host threads
+# Guest threads on the one guest CPU: real host threads
 # through the runtime's entry points, each case ordered by the scheduler.
 set(CMAKE_C_STANDARD 11)
 add_subdirectory(../.. runtime)

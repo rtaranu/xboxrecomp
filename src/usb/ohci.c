@@ -140,20 +140,6 @@ static void wr32(uint32_t va, uint32_t v);
  * controller slot 0 only, and saw the pad only on root port 3. */
 #define OHCI_PORTS              4
 
-/* Passes this thread will keep an interrupt back while the guest is at
- * DISPATCH_LEVEL or above. One pass is the OHCI_TICK_MS (4 ms) loop tick, so
- * this is two seconds.
- *
- * It was 80 ms, on the reasoning that no real critical section lasts longer.
- * True of the hardware and false here: recompiled code under an emulated
- * kernel is slower than the console by a wide and variable margin, and the
- * section XAPI holds while it opens the gamepad's interrupt pipe overran it.
- * The interrupt then landed in the middle of that setup and the title faulted
- * on a half-built structure. Two seconds is still not forever -- a guest that
- * genuinely never lowers is still not allowed to switch the device off -- but
- * it is long enough that a slow critical section is not mistaken for one. */
-#define OHCI_IRQ_HOLDOFF        500
-
 /* Milliseconds per pass of the controller thread, which is also how many USB
  * frames a pass is worth.
  *
@@ -964,29 +950,7 @@ static int ohci_isr_call(int index)
     return (int)(g_eax & 1u);
 }
 
-static int ohci_call_isr(OhciController *hc)
-{
-    int slot, claimed;
-
-    if (!xbox_GetConnectedInterrupt(OHCI_VECTOR))
-        return -1;
-    /* One slice for the life of the raise. Sixteen exist and this takes one
-     * only while the routine runs, so a title using them for its own workers
-     * is not starved by a controller that interrupts. */
-    slot = xbox_worker_stack_alloc();
-    if (slot < 0) {
-        fprintf(stderr, "  [OHCI%d] no worker stack for the ISR\n", hc->index);
-        fflush(stderr);
-        return -1;
-    }
-    g_esp = XBOX_WORKER_STACK_TOP(slot);
-    g_eax = g_ecx = g_edx = g_ebx = g_esi = g_edi = 0;
-    claimed = ohci_isr_call(hc->index);
-    xbox_worker_stack_free(slot);
-    return claimed;
-}
-
-/* The gate holder's run of a posted USB interrupt (kernel_hal.c has put it
+/* The CPU holder's run of a posted USB interrupt (kernel_hal.c has put it
  * on a worker stack). The status bits were set by the controller thread;
  * if the driver has cleared them since, the ISR declines. */
 static volatile int s_posting_hc;       /* the controller that posted, for logs */
@@ -994,35 +958,6 @@ static volatile int s_posting_hc;       /* the controller that posted, for logs 
 static void ohci_isr_on_holder(void)
 {
     ohci_isr_call(s_posting_hc);
-}
-
-/* Set the status bits and, if the driver has unmasked them, call the ISR.
- *
- * MIE is the master enable and HcInterruptEnable is the per-source mask; a
- * controller that interrupts through either of those while they are clear is
- * a controller the driver has every right to be confused by.
- */
-static void ohci_raise(OhciController *hc, uint32_t source)
-{
-    uint32_t enable = hc->reg[HcInterruptEnable / 4];
-    int claimed;
-
-    hc->reg[HcInterruptStatus / 4] |= source;
-
-    if (!(enable & INTR_MIE) || !(enable & source))
-        return;
-
-    claimed = ohci_call_isr(hc);
-    if (s_trace || claimed >= 0) {
-        static unsigned n;
-        if (n++ < 20) {
-            fprintf(stderr, "  [OHCI%d] raised %08X -> ISR %s\n",
-                    hc->index, source,
-                    claimed < 0 ? "not callable" :
-                    claimed ? "claimed it" : "declined it");
-            fflush(stderr);
-        }
-    }
 }
 
 /* ---- bring-up ---------------------------------------------------------- */
@@ -1102,11 +1037,6 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
      * because the fault was in the runtime rather than in the title. */
     unsigned waited = 0;
     int plugged = 0;
-    uint32_t last_status = 0;
-    unsigned repeats = 0;
-    unsigned held_off = 0;
-    int      held_off_warned = 0, held_off_forced = 0, gated = 0;
-    unsigned last_ack = 0;
     unsigned first_port = 0, settle = 0;
 
     (void)unused;
@@ -1279,90 +1209,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
         if (!status)
             continue;
 
-        /* (Without safe points only, below.) Bounded, because the mask
-         * is a model and not the hardware.
-         *
-         * The depth is a count of raise/lower pairs across every thread, and
-         * one unmatched raise anywhere leaves the gate shut for the rest of
-         * the run -- which is how this first showed up: no interrupt was ever
-         * delivered and enumeration stopped at two empty control EDs. Real
-         * hardware is never masked for 80 ms, so past that the line is
-         * asserted anyway. The common case still holds the ISR out of the
-         * guest's critical section; the pathological case costs a delay
-         * instead of the device. */
-        /* The one-CPU gate, as the APU model takes it: when free, no thread
-         * at DISPATCH_LEVEL, DPC or KeSynchronizeExecution routine runs
-         * beside the ISR; when held, the interrupt is posted to the holder
-         * (xbox_IrqPost) and this pass goes on. The line stays up, so the
+        /* The interrupt is posted to the CPU, as the APU model does
+         * (xbox_IrqPost), and this pass goes on. The line stays up, so the
          * next pass posts again (coalesced) until the ISR has run. */
         xbox_IrqSetHandler(XBOX_IRQ_OHCI, ohci_isr_on_holder);
         s_posting_hc = hc->index;
-        if (xbox_IrqSafePointsOn()) {
-            int how = xbox_IrqPost(XBOX_IRQ_OHCI);
-            if (how == XBOX_IRQ_POSTED)
-                continue;               /* a post is not a delivery */
-            gated = (how == XBOX_IRQ_GATED);
-            if (!gated)
-                xbox_IrqNoteUngated(XBOX_IRQ_OHCI);
-        } else {
-            /* No gate (the default): held off while a guest thread is at
-             * raised IRQL; RECOMP_IRQ_SAFE_POINTS=0 under the gate: held off
-             * while the gate is. Then beside the holder either way. Without
-             * the gate the try always succeeds and the leave takes nothing. */
-            gated = xbox_DispatchGateOn() ? xbox_DispatchGateTryEnter()
-                                          : !xbox_IrqlBlocksInterrupts();
-            if (!gated && ++held_off <= OHCI_IRQ_HOLDOFF) {
-                if (!held_off_warned) {
-                    held_off_warned = 1;
-                    fprintf(stderr, "  [OHCI%d] irq held off by guest IRQL "
-                            "(depth %d, status=0x%02X)\n",
-                            hc->index, xbox_IrqlRaisedCount(), status);
-                    fflush(stderr);
-                }
-                continue;
-            }
-            if (held_off > OHCI_IRQ_HOLDOFF && !held_off_forced) {
-                held_off_forced = 1;
-                fprintf(stderr, "  [OHCI%d] guest IRQL never dropped (depth %d); "
-                        "delivering anyway\n", hc->index, xbox_IrqlRaisedCount());
-                fflush(stderr);
-            }
-            if (!gated)
-                xbox_IrqNoteUngated(XBOX_IRQ_OHCI);
-            held_off = 0;
-        }
-
-        /* A stuck source is one the handler never clears. Repeating the
-         * same status value is not that.
-         *
-         * This counted deliveries of an unchanged status and gave up at
-         * 200, and a working gamepad trips that in two seconds: the pad
-         * reports at 100 Hz, every report completes a transfer descriptor,
-         * every completion raises WritebackDoneHead, and every one of them
-         * is the same status value. The driver was acknowledging each one
-         * -- 141 writes to HcInterruptStatus in the run this was found on
-         * -- and the count climbed anyway, because nothing reset it.
-         *
-         * What distinguishes the two is whether the driver wrote the
-         * register at all between one delivery and the next. */
-        if (status == last_status && hc->ack_seq == last_ack) {
-            if (++repeats > 200) {
-                fprintf(stderr, "  [OHCI%d] status %08X delivered 200 times "
-                                "with no acknowledgement; stopping\n",
-                        hc->index, status);
-                fflush(stderr);
-                if (gated)
-                    xbox_DispatchGateLeave();
-                break;
-            }
-        } else {
-            last_status = status;
-            last_ack    = hc->ack_seq;
-            repeats     = 0;
-        }
-        ohci_raise(hc, status);
-        if (gated)
-            xbox_DispatchGateLeave();
+        xbox_IrqPost(XBOX_IRQ_OHCI);
     }
     return 0;
 }

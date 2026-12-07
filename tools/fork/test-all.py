@@ -33,7 +33,10 @@ EXTRA = {"cmake_d3d8_consumer": ["-DXBOXRECOMP_D3D8_TEST_MODE=EXTERNAL"] if os.n
 NOT_STANDALONE = {"d3d8_smoke"}
 # Tests that judge the kernel by how fast threads wake: built with the
 # rest, run one at a time once everything else is done.
-TIMED = {"guest_cpu", "irq_safe_points"}
+# cpu_one's settle check ("the set waited for its waiter to come back")
+# failed 1 run in 24 with 24 copies at once on 16 cores, the same before
+# and after stage 8: the 3 ms catch moves the CPU on during the settle.
+TIMED = {"cpu_one"}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("projects", nargs="*")

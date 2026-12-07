@@ -1,9 +1,9 @@
 /*
- * A kernel call's bridge under RECOMP_CPU=one when a DPC runs at its entry
+ * A kernel call's bridge when a DPC runs at its entry
  * (kernel_bridge.c kernel_thunk_dispatch, kernel_cpu.c xbox_CpuRelease).
  *
  * The thunk names the call by a per-thread slot that every kernel call sets.
- * Under one the CPU's owner runs due DPCs at a kernel call's entry, on its
+ * The CPU's owner runs due DPCs at a kernel call's entry, on its
  * own thread, and a DPC's own kernel call sets that slot again. The outer
  * call must still run its own bridge: here KeRaiseIrqlToDpcLevel, entered
  * with a DPC queued whose routine calls KeQueryPerformanceCounter. Run the
@@ -92,11 +92,6 @@ int main(void)
     uint32_t old;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-#ifdef _WIN32
-    _putenv("RECOMP_CPU=one");
-#else
-    setenv("RECOMP_CPU", "one", 1);
-#endif
     g_fs_base = 0;
     mem = VirtualAlloc(NULL, GUEST_MEM, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!mem) {
@@ -110,15 +105,13 @@ int main(void)
         MEM32(THUNK_VA + 4u * (uint32_t)i) = 0x80000000u | k_ordinals[i];
 
     xbox_GuestCpuReloadConfig();
-    xbox_IrqReloadConfig();
     xbox_kernel_set_thunk_address(THUNK_VA, K_COUNT);
     xbox_kernel_bridge_init();          /* this thread: the title's first */
     slot = xbox_worker_stack_alloc();
     g_esp = XBOX_WORKER_STACK_TOP(slot);
 
     printf("kernel_thunk_reentry:\n");
-    check(xbox_CpuOne() && xbox_GuestCpuHeld(),
-          "RECOMP_CPU=one: the first thread owns the CPU");
+    check(xbox_GuestCpuHeld(), "the first thread owns the CPU");
     check(xbox_IrqlCurrent() == 0, "it starts at PASSIVE_LEVEL");
 
     /* Queued at PASSIVE outside a call: it runs at the next call's entry. */
