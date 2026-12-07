@@ -14,6 +14,7 @@ Memory model:
   - Xbox data sections mapped at original VAs
 """
 
+import copy
 import os
 import re
 import struct
@@ -423,6 +424,13 @@ CF_TRACKED = frozenset({
 # separately and _function_needs_cf treats them as CF producers.
 BT_MODIFY = frozenset({"bts", "btr", "btc"})
 
+# What a lock prefix is lifted for (Lifter._lift_locked); xadd, cmpxchg and
+# xchg have atomic lifts of their own.
+_LOCK_RMW = frozenset({
+    "add", "sub", "and", "or", "xor", "adc", "sbb", "inc", "dec", "neg",
+    "not", "bts", "btr", "btc",
+})
+
 # Arithmetic that writes its destination and leaves ZF as (destination == 0).
 # A join can unify two different setters from this set when they share a
 # destination register, because a je or jne then means the same thing on both
@@ -437,8 +445,8 @@ _EFLAGS_SETTERS = frozenset({
     "shld", "shrd", "rol", "ror", "rcl", "rcr",  # Shifts/rotates set CF
     "bsf", "bsr",       # Bit scan sets ZF
     "bt", "bts", "btr", "btc",  # Bit test sets CF
-    "cmpxchg",           # Compare-and-exchange sets ZF
-    "xadd",              # Exchange-and-add sets flags
+    "cmpxchg", "cmpxchg8b",  # Compare-and-exchange sets ZF
+    "xadd",             # Exchange-and-add sets flags
 })
 
 # Instructions with undefined/unpredictable flags (clear tracking)
@@ -1141,7 +1149,7 @@ def _make_condition(jcc, flag_setter, flag_ops):
         return None
 
     # ── cmpxchg: compares accumulator with dest, sets ZF on match ──
-    if flag_setter == "cmpxchg":
+    if flag_setter in ("cmpxchg", "cmpxchg8b"):
         # ZF comes from the compare the instruction already did, and the lift
         # snapshots it into _fa/_fb. Re-reading eax here would test a value
         # cmpxchg may have just replaced.
@@ -1565,6 +1573,17 @@ class Lifter:
         m = insn.mnemonic
         ops = insn.operands
         nops = len(ops)
+
+        # ── Lock prefix ──
+        # The decoder moves it into insn.lock; a hand-made instruction may
+        # still spell it in the mnemonic. xadd, cmpxchg, cmpxchg8b and xchg on
+        # memory lift atomically with or without it, below.
+        if getattr(insn, "lock", False) or m.startswith("lock "):
+            bare = m[5:] if m.startswith("lock ") else m
+            if bare == "xchg":
+                m = bare
+            elif bare not in ("xadd", "cmpxchg", "cmpxchg8b"):
+                return self._lift_locked(insn, bare, ops)
 
         # ── NOP ──
         if m == "nop" or (m == "lea" and nops == 2 and
@@ -2062,6 +2081,23 @@ class Lifter:
                 self._result_snapshot(ops, m),
             ]
 
+        # cmpxchg8b: compare edx:eax with the qword; on a match store
+        # ecx:ebx, else load it into edx:eax. Only ZF changes; it is
+        # snapshotted as a cmp of (no match) against 0, as cmpxchg's is.
+        # Atomic with or without the prefix, like xadd and cmpxchg above.
+        if atomic_m == "cmpxchg8b" and ops and ops[0].type == "mem":
+            addr = _fmt_mem(ops[0])
+            return [
+                "{ uint64_t _cmp8 = ((uint64_t)edx << 32) | eax;",
+                "  uint64_t _old8 = RECOMP_ATOMIC_CAS64("
+                f"XBOX_PTR({addr}), _cmp8, ((uint64_t)ecx << 32) | ebx);",
+                "  _fa = (uint32_t)(_old8 != _cmp8); _fb = 0;",
+                "  _fas = (int32_t)_fa; _fbs = 0;",
+                "  if (_old8 != _cmp8) { eax = (uint32_t)_old8;"
+                " edx = (uint32_t)(_old8 >> 32); } }"
+                f"  /* {m} */",
+            ]
+
         # ── Unhandled ──
         #
         # Recorded, not merely commented -- see self.unimplemented.
@@ -2136,9 +2172,53 @@ class Lifter:
         addr_expr = _fmt_mem(ops[1])
         return [_fmt_operand_write(ops[0], addr_expr)]
 
+    def _lift_locked(self, insn, bare, ops):
+        """A lock-prefixed read-modify-write of a 32-bit memory operand.
+
+        The bare instruction is lifted on a local copy of the operand inside
+        a compare-and-swap loop, so the flags are the bare instruction's own
+        and the store only lands on the value the result was computed from.
+        A bit offset in a register addresses a bit string (see the bt arm of
+        _lift_misc): the dword is picked once, before the loop, and the bare
+        instruction takes the offset modulo 32 on the copy. Narrow operands
+        stay unimplemented sites.
+        """
+        ok = (bare in _LOCK_RMW and ops and ops[0].type == "mem"
+              and (_operand_width(ops[0]) or 4) == 4
+              and not (bare in BT_MODIFY and len(ops) < 2))
+        if not ok:
+            return self._unimplemented(insn, "lock " + bare)
+        inner = copy.copy(insn)
+        inner.mnemonic, inner.lock = bare, False
+        inner.operands = [Operand(type="reg", reg="_lk_v")] + list(ops[1:])
+        addr = _fmt_mem(ops[0])
+        pick = ""
+        if bare in BT_MODIFY and ops[1].type != "imm":
+            off = _fmt_operand_read(ops[1])
+            pick = (f" uint32_t _lk_a = ({addr}) +"
+                    f" (((int32_t)({off}) >> 5) * 4);")
+            addr = "_lk_a"
+        return ([f"{{{pick} uint32_t _lk_old, _lk_v;"
+                 f" do {{ _lk_old = MEM32({addr}); _lk_v = _lk_old;"]
+                + ["  " + s for s in self.lift_instruction(inner)]
+                + [f"}} while (RECOMP_ATOMIC_CAS32(XBOX_PTR({addr}), _lk_old,"
+                   f" _lk_v) != _lk_old); }} /* lock {bare} */"])
+
     def _lift_xchg(self, insn, ops):
         if len(ops) < 2:
             return [f"/* xchg: bad operands */"]
+        # With a memory operand the processor locks the bus, prefix or not:
+        # it is what a title's own spinlocks and InterlockedExchange are made
+        # of, so it is one atomic exchange here too.
+        mem = [o for o in ops[:2] if o.type == "mem"]
+        if len(mem) == 1:
+            reg = ops[1] if ops[0] is mem[0] else ops[0]
+            bits = 8 * (_operand_width(mem[0]) or 4)
+            return [
+                f"{{ uint{bits}_t _old = RECOMP_ATOMIC_XCHG{bits}("
+                f"XBOX_PTR({_fmt_mem(mem[0])}), {_fmt_operand_read(reg)});",
+                "  " + _fmt_operand_write(reg, "_old") + " } /* xchg */",
+            ]
         a = _fmt_operand_read(ops[0])
         b = _fmt_operand_read(ops[1])
         return [
@@ -4574,7 +4654,8 @@ def lift_basic_block(lifter, bb, flag_state=None):
         # NEG sets CF when its operand is nonzero. Preserve that value when
         # a later SBB/ADC consumes it, skipping over EFLAGS-preserving
         # instructions (e.g. neg eax; push edi; sbb eax, eax).
-        if curr.mnemonic == "neg":
+        # (A locked neg goes through lift_instruction, to its atomic lift.)
+        if curr.mnemonic == "neg" and not getattr(curr, "lock", False):
             j = i + 1
             while (j < len(insns)
                     # popfd is no longer in _EFLAGS_PRESERVE, so the set

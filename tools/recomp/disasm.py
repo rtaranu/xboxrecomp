@@ -31,6 +31,9 @@ class Instruction:
     op_str: str
     bytes_hex: str
     groups: tuple = ()
+    # A lock prefix. Capstone spells it into the mnemonic ("lock inc"); it is
+    # kept here instead, so every table keyed on the mnemonic sees "inc".
+    lock: bool = False
 
     # Operand details (populated from Capstone)
     operands: list = field(default_factory=list)
@@ -207,10 +210,12 @@ class Disassembler:
         return insn
 
     def _decode_uncached(self, cs_insn):
+        locked = cs_insn.mnemonic.startswith("lock ")
         insn = Instruction(
             address=cs_insn.address,
             size=cs_insn.size,
-            mnemonic=cs_insn.mnemonic,
+            mnemonic=cs_insn.mnemonic[5:] if locked else cs_insn.mnemonic,
+            lock=locked,
             op_str=cs_insn.op_str,
             bytes_hex=cs_insn.bytes.hex(),
             groups=tuple(cs_insn.groups),
