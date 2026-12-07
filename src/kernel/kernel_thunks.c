@@ -248,6 +248,7 @@ ULONG_PTR xbox_resolve_ordinal(ULONG ordinal)
     case 225: return (ULONG_PTR)xbox_NtSetEvent;
     case 226: return (ULONG_PTR)xbox_NtSetInformationFile;
     case 228: return (ULONG_PTR)xbox_NtSetSystemTime;
+    case 230: return (ULONG_PTR)xbox_NtSignalAndWaitForSingleObjectEx;
     case 231: return (ULONG_PTR)xbox_NtSuspendThread;
     case 233: return (ULONG_PTR)xbox_NtWaitForSingleObject;
     case 234: return (ULONG_PTR)xbox_NtWaitForSingleObjectEx;
