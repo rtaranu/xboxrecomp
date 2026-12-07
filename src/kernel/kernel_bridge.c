@@ -3312,42 +3312,27 @@ static void kernel_vblank_arm(int raised)
 }
 
 
-/* RECOMP_VBLANK: unset, empty or 0, no vblanks: 0 is off as it is for
- * RECOMP_FLIP_PACING, so an A/B run's
- * RECOMP_VBLANK=0 does not quietly get the 60 Hz schedule a title's other
- * switches ask for. Any other value, the tick v0.14.0 had: a vblank
- * at most every 16 ms on GetTickCount64, checked on the timer thread's
- * 10 ms Sleep (about 50 Hz), raised with no regard for the enable registers
- * and acked by the nv2a-ack thread's passes. RECOMP_VBLANK=paced selects
- * the 60 Hz schedule below instead: the absolute schedule on the
- * performance counter, the vblank-ack thread, PCRTC_INTR_EN_0 and
- * PMC_INTR_EN_0 honoured, and timeBeginPeriod(1) on Windows. The flip hold
- * (RECOMP_FLIP_PACING) needs it: it holds flips to this count and would pace at
- * the tick's 50 Hz; a title that sets none of them gets the tick as
- * before. */
-int xbox_VblankMode(const char *env, int paced_wanted)
+/* RECOMP_VBLANK: unset, empty or 0, no vblanks (0 is off as it is for
+ * RECOMP_FLIP_PACING, so an A/B run's RECOMP_VBLANK=0 really is off). Any
+ * other value ("paced" by convention) is the 60 Hz schedule below. The ~50 Hz
+ * tick that RECOMP_VBLANK=1 used to select is gone. */
+int xbox_VblankMode(const char *env)
 {
     if (!env || !*env || !strcmp(env, "0"))
         return XBOX_VBLANK_OFF;
-    if (paced_wanted || !strcmp(env, "paced"))
-        return XBOX_VBLANK_PACED;
-    return XBOX_VBLANK_TICK;
+    return XBOX_VBLANK_PACED;
 }
-
-extern int nv2a_pb_exec_flip_pacing(void);
 
 static int kernel_vblank_mode(void)
 {
     static volatile LONG mode = -1;
 
     if (mode < 0)
-        InterlockedExchange(&mode, xbox_VblankMode(getenv("RECOMP_VBLANK"),
-                                                   nv2a_pb_exec_flip_pacing()));
+        InterlockedExchange(&mode, xbox_VblankMode(getenv("RECOMP_VBLANK")));
     return (int)mode;
 }
 
-/* The one vblank count. The tick increments it directly, the 60 Hz
- * schedule through kernel_vblank_count; only one of the two ever runs. */
+/* The one vblank count, bumped by kernel_vblank_count. */
 static volatile LONG g_vblank_total;
 
 uint32_t xbox_VblankCount(void)
@@ -3574,48 +3559,6 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
     kernel_vblank_count(kernel_clock_ms());
     kernel_vblank_raise();
     return 1;
-}
-
-/* RECOMP_VBLANK without the 60 Hz schedule: v0.14.0's tick, about every
- * 16 ms on GetTickCount64, from the timer thread's loop. */
-static void kernel_vblank_tick(void)
-{
-    static long long next_ms, last_ms;
-    long long now;
-
-    if (kernel_vblank_mode() != XBOX_VBLANK_TICK)
-        return;
-
-    now = (long long)GetTickCount64();
-    if (now < next_ms)
-        return;
-    next_ms = now + 16;                       /* ~60 Hz */
-    /* The rate it really runs at (the 10 ms Sleep makes it nearer 50 Hz),
-     * in the same words as the 60 Hz schedule's line. Only a log line. */
-    if (!last_ms)
-        last_ms = now;              /* so the first line spans 599 vblanks */
-    if (InterlockedIncrement(&g_vblank_total) % 600 == 0) {
-        fprintf(stderr, "  [NV2A] vblank %ld (tick): last 600 in %lld ms\n",
-                (long)g_vblank_total, now - last_ms);
-        fflush(stderr);
-        last_ms = now;
-    }
-
-    if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
-        return;
-
-    BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PCRTC_INTR_0) |= NV2A_PCRTC_INTR_VBLANK;
-    BRIDGE_MEM32(XBOX_NV2A_REG_BASE + NV2A_PMC_INTR_0)   |= NV2A_PMC_INTR_PCRTC;
-
-    {
-        static unsigned n;
-        int claimed = kernel_call_isr(NV2A_VECTOR);
-        if (n++ < 3)
-            fprintf(stderr, "  [NV2A] vblank -> ISR %s\n",
-                    claimed < 0 ? "not callable" :
-                    claimed ? "claimed it" : "declined it");
-        fflush(stderr);
-    }
 }
 
 /* Take the next DPC off the queue, 0 when it is empty. The Inserted byte is
@@ -3995,7 +3938,6 @@ static void kernel_timer_loop_ns(void)
          * drains at a raise runs now rather than at the next edge. */
         xbox_HostTimerSleepNs(wait);
         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
-        kernel_vblank_tick();             /* RECOMP_VBLANK=tick only */
         kernel_gpu_trap_tick();
         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
         now_ms = kernel_timer_clock_ms();

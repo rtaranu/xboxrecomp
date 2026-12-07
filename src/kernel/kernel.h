@@ -1331,11 +1331,10 @@ void xbox_SetVideoWidescreen(int on);
  * in templates/runtime/recomp_types.h for generated code. */
 void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 /* RECOMP_VBLANK's mode (kernel_bridge.c): off when unset, empty or "0",
- * even with paced_wanted; the 60 Hz schedule with the vblank-ack thread when
- * it is "paced" or paced_wanted (the gate or the flip hold is on); otherwise
- * the tick v0.14.0 had. Pure, for tests/vblank_ack. */
-enum { XBOX_VBLANK_OFF, XBOX_VBLANK_TICK, XBOX_VBLANK_PACED };
-int xbox_VblankMode(const char *env, int paced_wanted);
+ * otherwise the 60 Hz schedule with the vblank-ack thread. Pure, for
+ * tests/vblank_ack. */
+enum { XBOX_VBLANK_OFF, XBOX_VBLANK_PACED };
+int xbox_VblankMode(const char *env);
 
 /* One vblank's acknowledgement (kernel_bridge.c, the vblank-ack thread):
  * waits for the DPC's write of the PCRTC_INTR_0 vblank bit and clears it and

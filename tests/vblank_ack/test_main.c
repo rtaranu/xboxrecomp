@@ -22,8 +22,7 @@
  * (xbox_VblankArmBits with raised 0): a DPC that writes its ack once would
  * otherwise spin until the backstop.
  * First, which vblank RECOMP_VBLANK selects (xbox_VblankMode): 0 or empty
- * is off, any other value alone is the tick v0.14.0 had, and all of the
- * above is the 60 Hz schedule's.
+ * is off, any other value the 60 Hz schedule all of the above is about.
  */
 #include "kernel.h"
 
@@ -140,22 +139,14 @@ int main(void)
     rearm = CreateEventW(NULL, FALSE, FALSE, NULL);
     printf("vblank_ack: running\n");
 
-    /* RECOMP_VBLANK=1 alone is v0.14.0's tick; the 60 Hz schedule and
-     * this ack watch only come with "paced" or a switch that needs them. */
-    check(xbox_VblankMode(NULL, 0) == XBOX_VBLANK_OFF
-          && xbox_VblankMode(NULL, 1) == XBOX_VBLANK_OFF,
-          "unset: no vblanks, whatever else is on");
-    check(xbox_VblankMode("0", 0) == XBOX_VBLANK_OFF
-          && xbox_VblankMode("0", 1) == XBOX_VBLANK_OFF
-          && xbox_VblankMode("", 0) == XBOX_VBLANK_OFF
-          && xbox_VblankMode("", 1) == XBOX_VBLANK_OFF,
-          "RECOMP_VBLANK=0 (or empty): off, even with a switch that wants it");
-    check(xbox_VblankMode("1", 0) == XBOX_VBLANK_TICK,
-          "RECOMP_VBLANK=1 alone: the old tick");
-    check(xbox_VblankMode("paced", 0) == XBOX_VBLANK_PACED,
-          "RECOMP_VBLANK=paced: the 60 Hz schedule");
-    check(xbox_VblankMode("1", 1) == XBOX_VBLANK_PACED,
-          "RECOMP_VBLANK=1 with a switch that needs it: the schedule");
+    check(xbox_VblankMode(NULL) == XBOX_VBLANK_OFF,
+          "unset: no vblanks");
+    check(xbox_VblankMode("0") == XBOX_VBLANK_OFF
+          && xbox_VblankMode("") == XBOX_VBLANK_OFF,
+          "RECOMP_VBLANK=0 (or empty): off");
+    check(xbox_VblankMode("paced") == XBOX_VBLANK_PACED
+          && xbox_VblankMode("1") == XBOX_VBLANK_PACED,
+          "RECOMP_VBLANK=paced (or any other value): the 60 Hz schedule");
 
     {
         Dpc d = { 0, 0, 0, 0 };
