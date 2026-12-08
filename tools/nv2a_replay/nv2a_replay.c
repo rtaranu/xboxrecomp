@@ -1,9 +1,10 @@
 /*
  * Draws a captured frame again, offline, with the executor's own code
- * (RECOMP_FRAME_CAPTURE, src/kernel/nv2a_capture.c).
+ * (RECOMP_FRAME_CAPTURE, src/kernel/nv2a_capture.c). How to use it:
+ * docs/technical/nv2a-replay.md, or --help.
  *
  *   nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]
- *               [--bmp out.bmp] [--raw out.bin] [--expect in.bin]
+ *               [--bmp out.bmp] [--bmp-full out.bmp] [--raw out.bin] [--expect in.bin]
  *               [--mem <hex va> <bytes> out.bin] [--frames prefix]
  *               [--skip frame:first[-last],...]
  *               [--watch x,y,w,h[,hex va] --watch-frames n,...]
@@ -1013,6 +1014,30 @@ static void frame_out(void)
         fprintf(stderr, "cannot write %s\n", name);
 }
 
+#define USAGE \
+    "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]\n" \
+    "                   [--bmp out.bmp] [--bmp-full out.bmp] [--raw out.bin] [--expect in.bin]\n" \
+    "                   [--mem <hex va> <bytes> out.bin] [--frames prefix]\n" \
+    "                   [--skip frame:first[-last],...]\n" \
+    "                   [--watch x,y,w,h[,hex va] --watch-frames n,...]\n"
+#define HELP USAGE \
+    "\nDraws a captured frame's commands again (docs/technical/nv2a-replay.md).\n\n" \
+    "  --mode M            walk: commands only; transform: and vertices on the CPU;\n" \
+    "                      draw: the CPU rasteriser (default); vulkan: the Vulkan one\n" \
+    "  --repeat N          N passes, for timing; read the mean (all but the first two)\n" \
+    "  --bmp F             the frame shown by the last flip, from guest memory\n" \
+    "  --bmp-full F        the same at the drawing scale, from the card (vulkan)\n" \
+    "  --raw F             that frame's pixels, raw; --expect F fails if one differs\n" \
+    "  --mem VA BYTES F    guest memory at VA (hex) after the last pass\n" \
+    "  --frames P          every frame shown, as P0000.bmp, P0001.bmp, ... (folder must exist)\n" \
+    "  --skip F:A[-B],...  leave out draws A to B of frame F ('*': every frame); 64 at most\n" \
+    "  --watch X,Y,W,H[,VA] --watch-frames N,...\n" \
+    "                      which draws made each pixel of that region, in those frames\n" \
+    "                      (16 at most), for the pixels that differ from the first\n\n" \
+    "Frames count flips from 0, draws SET_BEGIN_END from 0 in each frame.\n" \
+    "Exit: 0 done, 1 nothing shown or a pixel differs, 2 bad arguments or file,\n" \
+    "77 no Vulkan. Build it from the toolkit the game was built with.\n"
+
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
@@ -1025,6 +1050,10 @@ int main(int argc, char **argv)
     double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            fputs(HELP, stdout);
+            return 0;
+        }
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) mode = argv[++i];
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--bmp") && i + 1 < argc) bmp = argv[++i];
@@ -1056,12 +1085,7 @@ int main(int argc, char **argv)
     if (!path || !*path || (strcmp(mode, "draw") && strcmp(mode, "transform")
                             && strcmp(mode, "vulkan") && strcmp(mode, "walk"))
         || !s_watch != !s_wframes) {
-        fprintf(stderr, "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk]"
-                        " [--repeat N]\n                   [--bmp out.bmp] [--bmp-full out.bmp]"
-                        " [--raw out.bin]"
-                        " [--expect in.bin]\n                   [--mem <hex va> <bytes> out.bin]"
-                        " [--frames prefix]\n                   [--skip frame:first[-last],...]"
-                        " [--watch x,y,w,h[,hex va] --watch-frames n,...]\n");
+        fputs(USAGE "nv2a-replay --help: what each option does\n", stderr);
         return 2;
     }
     if (!memory_init() || !load(path)) {
