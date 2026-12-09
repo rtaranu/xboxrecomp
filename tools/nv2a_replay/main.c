@@ -114,8 +114,6 @@ int main(int argc, char **argv)
     uint32_t mem_va = 0, mem_bytes = 0;
     int repeat = 1, i, status = 0;
     uint32_t words = 0, w, h, format, bytes;
-    uint8_t *full = NULL;               /* --bmp-full's picture */
-    uint32_t full_w = 0, full_h = 0, full_bytes = 0, scale = 1;
     double best = 0.0, sum = 0.0;
 
     for (i = 1; i < argc; i++) {
@@ -200,8 +198,6 @@ int main(int argc, char **argv)
         nv2a_vk_wait();
         sum += now_ms() - from;
         vulkan_stats(repeat);
-        if (bmp_full && g_shown_va)
-            full = nv2a_vk_read_scaled(g_shown_va, &full_w, &full_h, &full_bytes, &scale);
         nv2a_vk_store();                /* for picture_row() */
     }
 #endif
@@ -230,21 +226,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "nothing was shown\n");
         return 1;
     }
-    if (bmp && !picture_write_bmp(bmp, w, h, format, picture_row(0), g_shown_pitch))
+    if (bmp && picture_save(bmp, 0) != PICTURE_SAVED)
         status = 1;
-    if (bmp_full) {                     /* the same part of it, at the drawing scale */
-        if (!full || full_bytes != bytes) {
-            fprintf(stderr, "--bmp-full: the shown surface is not on the card\n");
-            status = 1;
-        } else {
-            uint32_t fw = w * scale < full_w ? w * scale : full_w;
-            uint32_t fh = h * scale < full_h ? h * scale : full_h;
+    if (bmp_full) {
+        int got = picture_save(bmp_full, 1);
+        uint32_t fw, fh, scale;
 
+        if (got == PICTURE_NOT_ON_CARD)
+            fprintf(stderr, "--bmp-full: the shown surface is not on the card\n");
+        if (got != PICTURE_NOT_ON_CARD) {
+            picture_card_size(&fw, &fh, &scale);
             printf("full size %u x %u, scale %u\n", fw, fh, scale);
-            if (!picture_write_bmp(bmp_full, fw, fh, format, full, (size_t)full_w * full_bytes))
-                status = 1;
         }
-        free(full);
+        status |= got != PICTURE_SAVED;
     }
     if (raw) {
         FILE *f = fopen(raw, "wb");

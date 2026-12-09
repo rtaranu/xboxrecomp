@@ -77,6 +77,11 @@ uint32_t picture_size(uint32_t *w, uint32_t *h, uint32_t *bytes);
 const uint8_t *picture_row(uint32_t y);
 int picture_write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
                       const uint8_t *base, size_t pitch);
+/* The frame shown as a BMP: from guest memory, or full, from the card at the
+ * drawing scale (vulkan; picture_card_size says its size). */
+enum { PICTURE_SAVED, PICTURE_NONE, PICTURE_NOT_ON_CARD, PICTURE_NOT_WRITTEN };
+int picture_save(const char *path, int full);
+void picture_card_size(uint32_t *w, uint32_t *h, uint32_t *scale);
 /* --frames: the frame just shown as <prefix>NNNN.bmp. */
 void picture_frame(const char *prefix, int full);
 

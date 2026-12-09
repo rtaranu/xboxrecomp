@@ -158,37 +158,62 @@ int picture_write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
     return fclose(f) == 0;
 }
 
+/* The scale and size of the last picture saved from the card. */
+static uint32_t s_card_w, s_card_h, s_card_scale;
+
+void picture_card_size(uint32_t *w, uint32_t *h, uint32_t *scale)
+{
+    *w = s_card_w;
+    *h = s_card_h;
+    *scale = s_card_scale;
+}
+
+int picture_save(const char *path, int full)
+{
+    uint32_t w, h, bytes, format = picture_size(&w, &h, &bytes);
+
+    if (!g_shown_va || !h)
+        return PICTURE_NONE;
+    if (full) {                         /* the same part of it, at the drawing scale */
+#if defined(XBOXRECOMP_NV2A_VK)
+        uint32_t cw, ch, cb, scale;
+        uint8_t *card = g_vulkan ? nv2a_vk_read_scaled(g_shown_va, &cw, &ch, &cb, &scale)
+                                 : NULL;
+        int ok;
+
+        if (!card || cb != bytes) {
+            free(card);
+            return PICTURE_NOT_ON_CARD;
+        }
+        s_card_w = w * scale < cw ? w * scale : cw;
+        s_card_h = h * scale < ch ? h * scale : ch;
+        s_card_scale = scale;
+        ok = picture_write_bmp(path, s_card_w, s_card_h, format, card, (size_t)cw * cb);
+        free(card);
+        return ok ? PICTURE_SAVED : PICTURE_NOT_WRITTEN;
+#else
+        return PICTURE_NOT_ON_CARD;
+#endif
+    }
+    return picture_write_bmp(path, w, h, format, picture_row(0), g_shown_pitch)
+           ? PICTURE_SAVED : PICTURE_NOT_WRITTEN;
+}
+
 /* <prefix>NNNN.bmp, numbered by flip from 0 across passes. */
 void picture_frame(const char *prefix, int full)
 {
     static unsigned n;
     char name[1024];
-    uint32_t w, h, bytes, format;
+    int got;
 
 #if defined(XBOXRECOMP_NV2A_VK)
     if (g_vulkan)
         nv2a_vk_store();
 #endif
-    format = picture_size(&w, &h, &bytes);
     snprintf(name, sizeof name, "%s%04u.bmp", prefix, n++);
-#if defined(XBOXRECOMP_NV2A_VK)
-    if (g_vulkan && full && g_shown_va && h) {  /* at the drawing scale */
-        uint32_t fw, fh, fb, scale;
-        uint8_t *card = nv2a_vk_read_scaled(g_shown_va, &fw, &fh, &fb, &scale);
-
-        if (card && fb == bytes) {
-            uint32_t cw = w * scale < fw ? w * scale : fw, ch = h * scale < fh ? h * scale : fh;
-
-            if (!picture_write_bmp(name, cw, ch, format, card, (size_t)fw * fb))
-                fprintf(stderr, "cannot write %s\n", name);
-            free(card);
-            return;
-        }
-        free(card);
-    }
-#else
-    (void)full;
-#endif
-    if (g_shown_va && h && !picture_write_bmp(name, w, h, format, picture_row(0), g_shown_pitch))
+    got = picture_save(name, full);
+    if (got == PICTURE_NOT_ON_CARD)
+        got = picture_save(name, 0);
+    if (got == PICTURE_NOT_WRITTEN)
         fprintf(stderr, "cannot write %s\n", name);
 }
