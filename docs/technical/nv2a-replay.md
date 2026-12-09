@@ -38,6 +38,7 @@ cmake --build build-replay --config Release --target nv2a-replay
 | `--raw F`, `--expect F` | that frame's pixels raw; `--expect` compares with a `--raw` file and exits 1 if a pixel differs |
 | `--mem VA BYTES F` | guest memory at `VA` (hex) after the last pass: a target the frame drew into and sampled |
 | `--frames P` | every frame shown, as `P0000.bmp`, `P0001.bmp`, ...; the prefix may name a folder, which must exist |
+| `--frames-full P` | the same at the drawing scale, from the card (vulkan only) |
 | `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
 
@@ -53,7 +54,9 @@ arguments or an unreadable file, 77 no Vulkan.
   The two disagreeing points at the Vulkan renderer; both wrong, at what the
   title sent or the executor.
 - **A flicker or a one-frame glitch:** `--frames` gives each frame of the
-  capture.
+  capture. At a scale of 2 or more with supersampling, it averages away
+  what is one sample wide (two surfaces fighting over depth, far off):
+  `--frames-full` keeps it, at 15 MB a frame at 4x.
 - **Which draw?** `--watch` reads the region's colours after every draw and
   clear of the frames given, as the title would read them, and keeps for
   each pixel the last draw that wrote it without blending (so a full-screen

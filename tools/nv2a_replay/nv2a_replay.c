@@ -5,7 +5,7 @@
  *
  *   nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]
  *               [--bmp out.bmp] [--bmp-full out.bmp] [--raw out.bin] [--expect in.bin]
- *               [--mem <hex va> <bytes> out.bin] [--frames prefix]
+ *               [--mem <hex va> <bytes> out.bin] [--frames prefix] [--frames-full prefix]
  *               [--skip frame:first[-last],...]
  *               [--watch x,y,w,h[,hex va] --watch-frames n,...]
  *
@@ -142,6 +142,7 @@ static int find(const Resolved *in, uint32_t n, uint32_t offset, uint32_t *va)
 
 static uint32_t s_shown_va, s_shown_pitch, s_flips;
 static const char *s_frames;            /* --frames: where each shown frame goes */
+static int s_frames_full;               /* --frames-full: at the drawing scale */
 static int s_vulkan;
 
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
@@ -1010,6 +1011,22 @@ static void frame_out(void)
 #endif
     format = shown_size(&w, &h, &bytes);
     snprintf(name, sizeof name, "%s%04u.bmp", s_frames, n++);
+#if defined(XBOXRECOMP_NV2A_VK)
+    if (s_vulkan && s_frames_full && s_shown_va && h) {  /* at the drawing scale */
+        uint32_t fw, fh, fb, scale;
+        uint8_t *full = nv2a_vk_read_scaled(s_shown_va, &fw, &fh, &fb, &scale);
+
+        if (full && fb == bytes) {
+            uint32_t cw = w * scale < fw ? w * scale : fw, ch = h * scale < fh ? h * scale : fh;
+
+            if (!write_bmp(name, cw, ch, format, full, (size_t)fw * fb))
+                fprintf(stderr, "cannot write %s\n", name);
+            free(full);
+            return;
+        }
+        free(full);
+    }
+#endif
     if (s_shown_va && h && !write_bmp(name, w, h, format, shown_row(0), s_shown_pitch))
         fprintf(stderr, "cannot write %s\n", name);
 }
@@ -1017,7 +1034,7 @@ static void frame_out(void)
 #define USAGE \
     "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]\n" \
     "                   [--bmp out.bmp] [--bmp-full out.bmp] [--raw out.bin] [--expect in.bin]\n" \
-    "                   [--mem <hex va> <bytes> out.bin] [--frames prefix]\n" \
+    "                   [--mem <hex va> <bytes> out.bin] [--frames prefix] [--frames-full prefix]\n" \
     "                   [--skip frame:first[-last],...]\n" \
     "                   [--watch x,y,w,h[,hex va] --watch-frames n,...]\n"
 #define HELP USAGE \
@@ -1030,6 +1047,7 @@ static void frame_out(void)
     "  --raw F             that frame's pixels, raw; --expect F fails if one differs\n" \
     "  --mem VA BYTES F    guest memory at VA (hex) after the last pass\n" \
     "  --frames P          every frame shown, as P0000.bmp, P0001.bmp, ... (folder must exist)\n" \
+    "  --frames-full P     the same at the drawing scale, from the card (vulkan)\n" \
     "  --skip F:A[-B],...  leave out draws A to B of frame F ('*': every frame); 64 at most\n" \
     "  --watch X,Y,W,H[,VA] --watch-frames N,...\n" \
     "                      which draws made each pixel of that region, in those frames\n" \
@@ -1061,6 +1079,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) s_frames = argv[++i];
+        else if (!strcmp(argv[i], "--frames-full") && i + 1 < argc) {
+            s_frames = argv[++i];
+            s_frames_full = 1;
+        }
         else if (!strcmp(argv[i], "--skip") && i + 1 < argc) {
             if (!parse_skip(argv[++i]))
                 path = "";
