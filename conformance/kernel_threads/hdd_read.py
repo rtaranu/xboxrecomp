@@ -3,7 +3,7 @@
 
     python hdd_read.py <xbox_hdd.qcow2> [path on E:] [-o out] [--ls]
 
-The default path is the stress-test title's results file. Needs nothing but
+The default path is the kernel_threads title's results file. Needs nothing but
 Python. Close xemu first, or the image may not hold the file's last writes.
 """
 import argparse
@@ -11,7 +11,7 @@ import struct
 import sys
 import zlib
 
-DEFAULT_PATH = r"TDATA\stress-test\results.txt"
+DEFAULT_PATH = r"TDATA\kernel-threads\results.txt"
 
 # The retail disk layout: where the data partition (E:) starts and its size.
 E_OFFSET = 0xABE80000

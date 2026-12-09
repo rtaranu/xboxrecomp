@@ -281,7 +281,7 @@ static void after_io(void)
     int pri[IO_COUNT], main_pri = KeGetCurrentThread()->Priority;
     DWORD n;
 
-    s_io = CreateFileA("E:\\TDATA\\stress-test\\io.bin", GENERIC_READ | GENERIC_WRITE,
+    s_io = CreateFileA("E:\\TDATA\\kernel-threads\\io.bin", GENERIC_READ | GENERIC_WRITE,
                        0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_io == INVALID_HANDLE_VALUE) {
         report_line("boost.after_io", "exact", "no file main=%d", main_pri);

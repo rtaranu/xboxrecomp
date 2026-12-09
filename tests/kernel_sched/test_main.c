@@ -372,7 +372,7 @@ static void priorities(void)
     check(s.owner == XSCHED_NONE && quiet(&s), "no threads: idle");
 }
 
-/* Boosts, as the console's run of conformance/stress_title showed them. */
+/* Boosts, as the console's run of conformance/kernel_threads showed them. */
 static void boosts(void)
 {
     XSched s;

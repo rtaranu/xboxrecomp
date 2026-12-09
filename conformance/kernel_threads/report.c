@@ -11,13 +11,13 @@
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 
-#define RESULTS_DIR  "E:\\TDATA\\stress-test"
+#define RESULTS_DIR  "E:\\TDATA\\kernel-threads"
 #define RESULTS_PATH RESULTS_DIR "\\results.txt"
 
 static HANDLE s_file = INVALID_HANDLE_VALUE;
 static CRITICAL_SECTION s_out_lock;
 
-volatile uint32_t g_progress[STRESS_MAX_WORKERS];
+volatile uint32_t g_progress[KT_MAX_WORKERS];
 static const char *volatile s_case;
 static volatile int s_workers;
 
@@ -52,7 +52,7 @@ void report_open(void)
                          CREATE_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_file == INVALID_HANDLE_VALUE)
-        emit("STRESS no results file, screen and debug output only", 0);
+        emit("KERNEL_THREADS no results file, screen and debug output only", 0);
 }
 
 void report_close(void)
@@ -79,7 +79,7 @@ void report_line(const char *case_name, const char *kind, const char *fmt, ...)
 
 void case_begin(const char *case_name, int workers)
 {
-    for (int i = 0; i < STRESS_MAX_WORKERS; i++)
+    for (int i = 0; i < KT_MAX_WORKERS; i++)
         g_progress[i] = 0;
     s_workers = workers;
     s_case = case_name;
@@ -101,7 +101,7 @@ const char *case_current(void)
 static DWORD __stdcall watchdog(void *arg)
 {
     (void)arg;
-    uint32_t last[STRESS_MAX_WORKERS] = {0};
+    uint32_t last[KT_MAX_WORKERS] = {0};
     const char *last_case = NULL;
     int still = 0;
     for (;;) {
@@ -114,7 +114,7 @@ static DWORD __stdcall watchdog(void *arg)
         char line[256];
         int n = snprintf(line, sizeof line, "WATCH %s", c);
         int moved = 0;
-        for (int i = 0; i < s_workers && i < STRESS_MAX_WORKERS; i++) {
+        for (int i = 0; i < s_workers && i < KT_MAX_WORKERS; i++) {
             uint32_t p = g_progress[i];
             if (c == last_case && p != last[i])
                 moved = 1;

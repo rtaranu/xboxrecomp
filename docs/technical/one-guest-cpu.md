@@ -109,7 +109,7 @@ Inferred there, and since measured:
 - A tick costs the running thread 3 units, so a quantum is 20 ms: every
   quantum read from a running thread was a multiple of 3.
 
-Read from a run of the stress-test title (`conformance/stress_title`, below) on
+Read from a run of the kernel_threads title (`conformance/kernel_threads`, below) on
 the same kernel in xemu, 2026-12-06:
 
 - Spinning threads of one priority take turns of 20 ticks, in a fixed order.
@@ -169,7 +169,7 @@ the CPU.
   priority runs; equal priorities take turns by a 20 ms quantum, charged
   as the console charges it. A thread that becomes ready above the owner
   takes the CPU at the owner's next safe point below DISPATCH_LEVEL.
-  Boosts as the stress title's console run showed them: a wake's increment
+  Boosts as the kernel_threads title's console run showed them: a wake's increment
   over the base, one step off at each quantum's end.
 - **Suspend and resume** are a count in the thread's state. A suspended
   thread is never handed the CPU; nobody is stopped in host code.
@@ -206,7 +206,7 @@ guest threads, routines and DPCs because only the owner runs guest code.
 
 A guest loop that polls a device (KickOff's flush bit) holds the CPU while
 it spins, as on the console, but for far longer here. On the console the
-spin is short: the stress title's `io.kick_flush` (v9) saw the flush bit
+spin is short: the kernel_threads title's `io.kick_flush` (v9) saw the flush bit
 clear within 53 us, 1000 KickOffs in 1 tick, and the thread below the
 spinner did not run meanwhile. Here the flip hold keeps the bit set until
 the vblank, and DOAX's main thread spun at KickOff for 7.9 s of every 10
@@ -266,7 +266,7 @@ generated code has about 18,500 plain add and subtract sites on memory
 alone (a pattern count), and guarantee 1 follows from the single owner. `xchg` on memory and the
 `lock`-prefixed forms are fixed on their own (stage 1) because they are
 wrong in any mode; `cmpxchg8b` and `lock bts`/`btr`/`btc` with the bit in a
-register followed once the stress-test title reached them (all in 8d5b98a2).
+register followed once the kernel_threads title reached them (all in 8d5b98a2).
 
 ## Stages
 
@@ -414,7 +414,7 @@ Atomic and deterministic, one process each, as the suite requires.
 - Since stage 8 those are plain regression tests of the only model; the
   gate and guest-lock tests are gone with the gate and the lock.
 
-## The stress-test title
+## The kernel_threads title
 
 One homebrew XBE made with nxdk (an open toolchain, no XDK code), which is
 ours to commit and to run anywhere. The same XBE runs on the console's own
@@ -423,7 +423,7 @@ until stage 8, `parallel`). The host tests above check the runtime's logic with 
 guest code; this checks lifted guest code against the real kernel's
 answers, which no host test can.
 
-**Built in part (2026-12-06).** The source is `conformance/stress_title/`; its
+**Built in part (2026-12-06).** The source is `conformance/kernel_threads/`; its
 README has the build and run commands, every case's result under `one`,
 the last `parallel` numbers, and the findings. Written: the atomics, who runs, wakes,
 suspend and resume, locks, interrupt level / DPCs / the vertical blank,
@@ -598,7 +598,7 @@ for it.
 ## Open questions
 
 - Boosts: the scheduler models what the xemu runs showed (stage 3; the
-  hardware run differs in eight cases, see the stress title's README;
+  hardware run differs in eight cases, see the kernel_threads title's README;
   `kernel_sched.c`). Not observed, and assumed from NT: the increments of a
   semaphore, a mutant, a critical section release and `NtPulseEvent` (1),
   that a wait with increment 0 leaves a boost alone, and that a boost loses
@@ -606,7 +606,7 @@ for it.
   writes and flushes boost the caller by 1, which is where a thread that
   writes files carries its boost from. Not matched: at which step such a
   boost has worn off, which depends on where the thread is in its quantum
-  (the stress title's README). Not known: which threads each title leaves
+  (the kernel_threads title's README). Not known: which threads each title leaves
   boosts on for.
 - Whether the idle-time delivery should stay on the posting device thread
   or move to one interrupt thread, so that no device thread ever runs guest

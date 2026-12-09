@@ -1,5 +1,5 @@
 /*
- * main.c - the one-guest-CPU stress-test title
+ * main.c - the one-guest-CPU kernel_threads title
  *
  * Runs every case in a fixed order and writes one line each (report.h).
  * The same XBE runs on the console's kernel and through the recompiler, and
@@ -39,7 +39,7 @@ static DWORD __stdcall job_thread(void *arg)
 
 void run_jobs(job_t *jobs, int n, int priority)
 {
-    HANDLE h[STRESS_MAX_WORKERS];
+    HANDLE h[KT_MAX_WORKERS];
     s_start = CreateEventA(NULL, TRUE, FALSE, NULL);
     for (int i = 0; i < n; i++) {
         h[i] = CreateThread(NULL, 0, job_thread, &jobs[i], CREATE_SUSPENDED, NULL);
@@ -61,7 +61,7 @@ void run_jobs(job_t *jobs, int n, int priority)
         last = sum;
         if (still < STALL_SECONDS)
             continue;
-        char p[8 * STRESS_MAX_WORKERS + 1], *q = p;
+        char p[8 * KT_MAX_WORKERS + 1], *q = p;
         for (int i = 0; i < n; i++)
             q += sprintf(q, " %lu", (unsigned long)g_progress[jobs[i].index]);
         char name[80];
@@ -79,7 +79,7 @@ int main(void)
 {
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     report_open();
-    report_line("STRESS", "begin", "v9");
+    report_line("KERNEL_THREADS", "begin", "v9");
     watchdog_start();
 
     cases_atomic();
@@ -91,7 +91,7 @@ int main(void)
     cases_io();
     cases_boost();
 
-    report_line("STRESS", "end", "v9");
+    report_line("KERNEL_THREADS", "end", "v9");
     report_close();
     for (;;)
         Sleep(1000);
