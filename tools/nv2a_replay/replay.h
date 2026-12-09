@@ -82,8 +82,10 @@ int picture_write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
 enum { PICTURE_SAVED, PICTURE_NONE, PICTURE_NOT_ON_CARD, PICTURE_NOT_WRITTEN };
 int picture_save(const char *path, int full);
 void picture_card_size(uint32_t *w, uint32_t *h, uint32_t *scale);
-/* --frames: the frame just shown as <prefix>NNNN.bmp. */
-void picture_frame(const char *prefix, int full);
+/* Says on stderr why picture_save's `got` is not a picture; 1 if it is. */
+int picture_said(const char *path, int got);
+/* --frames: the frame just shown as <prefix>NNNN.bmp; 0 if it could not be. */
+int picture_frame(const char *prefix, uint32_t frame, int full);
 
 /* ---- watch.c ------------------------------------------------------------ */
 

@@ -199,10 +199,17 @@ int picture_save(const char *path, int full)
            ? PICTURE_SAVED : PICTURE_NOT_WRITTEN;
 }
 
-/* <prefix>NNNN.bmp, numbered by flip from 0 across passes. */
-void picture_frame(const char *prefix, int full)
+int picture_said(const char *path, int got)
 {
-    static unsigned n;
+    if (got == PICTURE_NOT_ON_CARD)
+        fprintf(stderr, "%s: the shown surface is not on the card\n", path);
+    else if (got == PICTURE_NOT_WRITTEN)
+        fprintf(stderr, "cannot write %s\n", path);
+    return got == PICTURE_SAVED;
+}
+
+int picture_frame(const char *prefix, uint32_t frame, int full)
+{
     char name[1024];
     int got;
 
@@ -210,10 +217,7 @@ void picture_frame(const char *prefix, int full)
     if (g_vulkan)
         nv2a_vk_store();
 #endif
-    snprintf(name, sizeof name, "%s%04u.bmp", prefix, n++);
+    snprintf(name, sizeof name, "%s%04u.bmp", prefix, frame);
     got = picture_save(name, full);
-    if (got == PICTURE_NOT_ON_CARD)
-        got = picture_save(name, 0);
-    if (got == PICTURE_NOT_WRITTEN)
-        fprintf(stderr, "cannot write %s\n", name);
+    return got == PICTURE_NONE || picture_said(name, got);    /* a flip with nothing drawn */
 }

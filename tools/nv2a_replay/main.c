@@ -15,16 +15,16 @@
 #include "replay.h"
 
 static const char *s_frames;            /* --frames: where each shown frame goes */
-static int s_frames_full;               /* --frames-full: at the drawing scale */
-static int s_passes;                    /* passes done */
+static int s_full;                      /* --full: pictures at the drawing scale */
+static int s_last;                      /* in the last pass: pictures and --watch */
+static int s_failed;                    /* a frame's picture could not be saved */
 
-static void frame_start(uint32_t frame) { watch_frame(frame, s_passes); }
+static void frame_start(uint32_t frame) { watch_frame(frame, !s_last); }
 static void frame_shown(uint32_t frame)
 {
-    (void)frame;
     watch_shown();
-    if (s_frames)
-        picture_frame(s_frames, s_frames_full);
+    if (s_frames && s_last && !picture_frame(s_frames, frame, s_full))
+        s_failed = 1;
 }
 static const PlayHooks s_play = { frame_start, frame_shown, watch_after };
 
@@ -54,8 +54,8 @@ static const Nv2aCaptureHooks s_hooks = {
 
 #define USAGE \
     "usage: nv2a-replay <file.nvcap> [--mode draw|vulkan|transform|walk] [--repeat N]\n" \
-    "                   [--bmp out.bmp] [--bmp-full out.bmp] [--raw out.bin] [--expect in.bin]\n" \
-    "                   [--mem <hex va> <bytes> out.bin] [--frames prefix] [--frames-full prefix]\n" \
+    "                   [--bmp out.bmp] [--frames prefix] [--full] [--raw out.bin]\n" \
+    "                   [--expect in.bin] [--mem <hex va> <bytes> out.bin]\n" \
     "                   [--skip frame:first[-last],...]\n" \
     "                   [--watch x,y,w,h[,hex va] --watch-frames n,...]\n"
 #define HELP USAGE \
@@ -64,16 +64,16 @@ static const Nv2aCaptureHooks s_hooks = {
     "                      draw: the CPU rasteriser (default); vulkan: the Vulkan one\n" \
     "  --repeat N          N passes, for timing; read the mean (all but the first two)\n" \
     "  --bmp F             the frame shown by the last flip, from guest memory\n" \
-    "  --bmp-full F        the same at the drawing scale, from the card (vulkan)\n" \
-    "  --raw F             that frame's pixels, raw; --expect F fails if one differs\n" \
-    "  --mem VA BYTES F    guest memory at VA (hex) after the last pass\n" \
     "  --frames P          every frame shown, as P0000.bmp, P0001.bmp, ... (folder must exist)\n" \
-    "  --frames-full P     the same at the drawing scale, from the card (vulkan)\n" \
+    "  --full              those pictures at the drawing scale, from the card (vulkan)\n" \
+    "  --raw F             the last frame's pixels, raw; --expect F fails if one differs\n" \
+    "  --mem VA BYTES F    guest memory at VA (hex) after the last pass\n" \
     "  --skip F:A[-B],...  leave out draws A to B of frame F ('*': every frame); 64 at most\n" \
     "  --watch X,Y,W,H[,VA] --watch-frames N,...\n" \
     "                      which draws made each pixel of that region, in those frames\n" \
     "                      (16 at most), for the pixels that differ from the first\n\n" \
-    "Frames count flips from 0, draws SET_BEGIN_END from 0 in each frame.\n" \
+    "Frames count flips from 0, draws SET_BEGIN_END from 0 in each frame. Pictures\n" \
+    "and --watch come from the last pass.\n" \
     "Exit: 0 done, 1 nothing shown or a pixel differs, 2 bad arguments or file,\n" \
     "77 no Vulkan. Build it from the toolkit the game was built with.\n"
 
@@ -110,7 +110,7 @@ static void vulkan_stats(int repeat)
 int main(int argc, char **argv)
 {
     const char *path = NULL, *mode = "draw", *bmp = NULL, *raw = NULL, *expect = NULL;
-    const char *mem_out = NULL, *bmp_full = NULL;
+    const char *mem_out = NULL;
     uint32_t mem_va = 0, mem_bytes = 0;
     int repeat = 1, i, status = 0;
     uint32_t words = 0, w, h, format, bytes;
@@ -124,14 +124,10 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) mode = argv[++i];
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--bmp") && i + 1 < argc) bmp = argv[++i];
-        else if (!strcmp(argv[i], "--bmp-full") && i + 1 < argc) bmp_full = argv[++i];
+        else if (!strcmp(argv[i], "--full")) s_full = 1;
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) raw = argv[++i];
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) s_frames = argv[++i];
-        else if (!strcmp(argv[i], "--frames-full") && i + 1 < argc) {
-            s_frames = argv[++i];
-            s_frames_full = 1;
-        }
         else if (!strcmp(argv[i], "--skip") && i + 1 < argc) {
             if (!play_skip(argv[++i]))
                 path = "";
@@ -175,16 +171,22 @@ int main(int argc, char **argv)
     } else if (strcmp(mode, "draw")) {
         play_take_batches(!strcmp(mode, "transform"));
     }
-    if (bmp_full && strcmp(mode, "vulkan")) {
-        fprintf(stderr, "--bmp-full needs --mode vulkan\n");
+    if (s_full && !g_vulkan) {
+        fprintf(stderr, "--full needs --mode vulkan\n");
         return 2;
     }
-    if (bmp || bmp_full || raw || expect || s_frames || watch_on())
+    if (s_full && !bmp && !s_frames) {
+        fprintf(stderr, "--full is for the pictures of --bmp and --frames\n");
+        return 2;
+    }
+    if (bmp || raw || expect || s_frames || watch_on())
         nv2a_pb_exec_set_capture(&s_hooks);
     nv2a_perf_phase(NV2A_PERF_WORK);    /* RECOMP_PERF_LOG: there is no title */
     for (i = 0; i < repeat; i++) {
-        double ms = play(&s_play, &words);
-        s_passes++;
+        double ms;
+
+        s_last = i == repeat - 1;
+        ms = play(&s_play, &words);
         printf("%s pass %d: %.2f ms\n", mode, i + 1, ms);
         if (i == 0 || ms < best)
             best = ms;
@@ -219,26 +221,24 @@ int main(int argc, char **argv)
             fclose(f);
     }
     format = picture_size(&w, &h, &bytes);
-    if (bmp || bmp_full || raw || expect)
+    status |= s_failed;
+    if (bmp || raw || expect)
         printf("shown 0x%08X, %u bytes a row, %u x %u, colour format %u (%u bytes a pixel)\n",
                g_shown_va, g_shown_pitch, w, h, format, bytes);
-    if ((bmp || bmp_full || raw || expect) && (!g_shown_va || !h)) {
+    if ((bmp || raw || expect) && (!g_shown_va || !h)) {
         fprintf(stderr, "nothing was shown\n");
         return 1;
     }
-    if (bmp && picture_save(bmp, 0) != PICTURE_SAVED)
-        status = 1;
-    if (bmp_full) {
-        int got = picture_save(bmp_full, 1);
-        uint32_t fw, fh, scale;
+    if (bmp) {
+        int got = picture_save(bmp, s_full);
 
-        if (got == PICTURE_NOT_ON_CARD)
-            fprintf(stderr, "--bmp-full: the shown surface is not on the card\n");
-        if (got != PICTURE_NOT_ON_CARD) {
+        if (s_full && got == PICTURE_SAVED) {
+            uint32_t fw, fh, scale;
+
             picture_card_size(&fw, &fh, &scale);
             printf("full size %u x %u, scale %u\n", fw, fh, scale);
         }
-        status |= got != PICTURE_SAVED;
+        status |= !picture_said(bmp, got);
     }
     if (raw) {
         FILE *f = fopen(raw, "wb");
