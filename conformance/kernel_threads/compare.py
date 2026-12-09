@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare stress-test runs case by case.
+"""Compare kernel_threads runs case by case.
 
     compare.py console=<file> one=<file>
 

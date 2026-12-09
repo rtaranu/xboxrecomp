@@ -3662,9 +3662,9 @@ static void bridge_HalGetInterruptVector(void)
     uint32_t level   = STACK_ARG(0);
     uint32_t irql_va = STACK_ARG(1);
 
-    /* The console gave bus level 3 vector 0x33 and IRQL 23 (the stress
-     * title's irq.connect); the same rule for every level, vector 0x30 plus
-     * the level and IRQL 26 minus it, is my assumption. */
+    /* The console gave bus level 3 vector 0x33 and IRQL 23 (the
+     * kernel_threads title's irq.connect); the same rule for every level,
+     * vector 0x30 plus the level and IRQL 26 minus it, is my assumption. */
     if (irql_va)
         BRIDGE_MEM8(irql_va) = (uint8_t)(level <= 26 ? 26 - level : 0);
     g_eax = XBOX_VECTOR_BASE + level;

@@ -1,8 +1,8 @@
 /*
  * cases.h - the case groups and the worker harness they share
  */
-#ifndef STRESS_CASES_H
-#define STRESS_CASES_H
+#ifndef KT_CASES_H
+#define KT_CASES_H
 
 #include <stdint.h>
 

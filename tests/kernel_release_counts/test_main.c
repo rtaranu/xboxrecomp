@@ -1,6 +1,6 @@
 /*
  * What NtReleaseMutant and NtReleaseSemaphore return, as the console's kernel
- * does (the stress title's lock.mutant_calls and lock.semaphore):
+ * does (the kernel_threads title's lock.mutant_calls and lock.semaphore):
  *
  *   1. A mutant owned twice: the first release reports -1, the second 0, a
  *      third (no longer owned) STATUS_MUTANT_NOT_OWNED. A free mutant's

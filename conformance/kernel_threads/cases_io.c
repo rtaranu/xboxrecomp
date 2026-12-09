@@ -3,7 +3,7 @@
  *
  * A thread at +1 spins, stalls or reads while a thread at the base counts:
  * the cases report whether the lower one ran meanwhile, and how long the
- * spinner took in ticks. File cases use E:\TDATA\stress-test\io.bin.
+ * spinner took in ticks. File cases use E:\TDATA\kernel-threads\io.bin.
  */
 #include "cases.h"
 #include "report.h"
@@ -117,7 +117,7 @@ static void kick_flush(void)
 
 /* --- file reads: plain, with an event, with a completion routine --- */
 
-#define IO_FILE "E:\\TDATA\\stress-test\\io.bin"
+#define IO_FILE "E:\\TDATA\\kernel-threads\\io.bin"
 #define IO_CHUNK 65536u
 #define IO_CHUNKS 128u          /* 8 MB */
 

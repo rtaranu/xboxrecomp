@@ -6,7 +6,8 @@
  *  - a wake with an increment raises a thread that allows boosts to its base
  *    plus the increment, never lower than it stands, never above 15; a boost
  *    loses a step at each quantum's end; a new base keeps the boost on top
- *    (all read from a console run of conformance/stress_title, its boost cases);
+ *    (all read from a console run of conformance/kernel_threads, its boost
+ *    cases);
  *  - a boost also loses a step when a wake's charge empties the quantum
  *    (assumed: read only with boosts disabled, where nothing changed);
  *  - a thread woken below or at the owner's priority waits its turn (read);
@@ -19,7 +20,7 @@
  *  - a resume is charged as a wake (assumed);
  *  - NtYieldExecution gives the CPU to the best ready thread whatever its
  *    priority, a sleep of zero only to the owner's priority or above (both
- *    read from a console run of conformance/stress_title).
+ *    read from a console run of conformance/kernel_threads).
  */
 #include "kernel_sched.h"
 

@@ -1491,7 +1491,7 @@ void xbox_Nv2aAckKickoff(void)
 
 /* Device polls the NV2A model answers more slowly than the console's GPU
  * (device waits, kernel_guest_cpu.c). The PFB flush bit:
- * the console clears it within microseconds (the stress title's
+ * the console clears it within microseconds (the kernel_threads title's
  * io.kick_flush); here the walker answers it, and not at all while a flip is
  * held. The GPU's read position: it stays put while a flip is held, until
  * the vblank. NULL: not a register on the list. */

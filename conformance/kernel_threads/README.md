@@ -1,8 +1,12 @@
-# The one-guest-CPU stress-test title
+# kernel_threads: the one-guest-CPU conformance title
+
+Called the stress-test title (`conformance/stress_title`) until 2026-12-08.
+Nothing loads the machine: it runs fixed cases and compares them with a
+console.
 
 One homebrew XBE, built with [nxdk](https://github.com/XboxDev/nxdk) from
 the sources here (no XDK code), that runs the cases of
-`docs/technical/one-guest-cpu.md` ("The stress-test title") and prints one
+`docs/technical/one-guest-cpu.md` ("The kernel_threads title") and prints one
 line per case. The same XBE runs on the console's kernel (xemu or hardware)
 and through the recompiler on its one guest CPU; `compare.py` lines the
 runs up. It is not a CMake test: `tools/fork/test-all.py`
@@ -16,22 +20,27 @@ cmake` from apt, then `git clone --recursive https://github.com/XboxDev/nxdk.git
 with only clang installed build it once with
 `make -C ~/nxdk/tools/cxbe CXX=clang++`.
 
-    NXDK_DIR=~/nxdk conformance/stress_title/build.sh
+    NXDK_DIR=~/nxdk conformance/kernel_threads/build.sh
     # from Windows:
-    wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/<toolkit>/conformance/stress_title/build.sh
+    wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/<toolkit>/conformance/kernel_threads/build.sh
 
-gives `bin/default.xbe` and `stress-test.iso` here (ignored by git). The
+gives `bin/default.xbe` and `kernel-threads.iso` here (ignored by git). The
 Makefile turns jump tables off in the title and in the nxdk libraries the
 same make builds (see "Lifting notes"); after changing such a flag run
 `build.sh clean` once so the libraries rebuild.
 
 ## Run
 
-- **Console (xemu):** load `stress-test.iso`. The lines go to the screen and
-  to `E:\TDATA\stress-test\results.txt` on the hard disk.
+- **Console (xemu):** load `kernel-threads.iso`. The lines go to the screen and
+  to `E:\TDATA\kernel-threads\results.txt` on the hard disk.
   `python hdd_read.py <xemu's xbox_hdd.qcow2> -o console.txt` copies that
   file out of the disk image (read-only, plain Python); close xemu first so
   the last lines are in the image.
+- **Console (hardware):** copy `bin/default.xbe` to a folder on the console
+  and run it; the lines go to `E:\TDATA\kernel-threads\results.txt`, which
+  comes off by FTP. A build from before the rename (2026-12-08) writes to
+  `E:\TDATA\stress-test\results.txt` instead, and its banner line reads
+  `STRESS` rather than `KERNEL_THREADS`.
 - **Recompiled:** the project that lifts this XBE is a game-style repository
   (Pressure Cooker, local, laid out as the games, static-cling's `regen.sh`
   with `--back-edge-yield`). Its `tools/rebuild.sh` builds the XBE, seeds the
@@ -62,6 +71,10 @@ move, by a tick or two (`io.spin_on_vblank_word.ticks` 487-491,
 `io.stall_processor.ticks` 301-302, `io.counter_busy_wait.ticks` 300-301,
 `io.read_plain.ticks` 352-353), and the loop counts in the payloads of
 `irq.cli_sti`, `irq.synchronize_execution` and `irq.pushfd_cli_popfd`.
+Both reference files were recorded before the rename: only their banner
+lines were changed from `STRESS` to `KERNEL_THREADS` to match the title
+(compare.py skips banner lines); every case line is as the console
+printed it.
 
     python compare.py console=console-hw-5101.txt one=<results>
 

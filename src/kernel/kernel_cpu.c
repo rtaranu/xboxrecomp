@@ -839,7 +839,7 @@ static int may_block(uint32_t ordinal)
 }
 
 /* File reads, writes and flushes end with a boost of 1 for the caller
- * (read on the console for a hard-disk file, a stress-title case; the
+ * (read on the console for a hard-disk file, a kernel_threads case; the
  * gather and scatter forms assumed alike). */
 static int io_boosts(uint32_t ordinal)
 {

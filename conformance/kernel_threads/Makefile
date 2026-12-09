@@ -1,8 +1,8 @@
-# The one-guest-CPU stress-test title, built with nxdk (README.md).
+# The one-guest-CPU kernel_threads title, built with nxdk (README.md).
 #   make NXDK_DIR=<nxdk checkout>
-# gives bin/default.xbe and stress-test.iso.
+# gives bin/default.xbe and kernel-threads.iso.
 
-XBE_TITLE = stress-test
+XBE_TITLE = kernel-threads
 GEN_XISO = $(XBE_TITLE).iso
 SRCS = $(CURDIR)/main.c $(CURDIR)/report.c $(CURDIR)/cases_atomic.c \
        $(CURDIR)/cases_who.c $(CURDIR)/cases_wake.c \

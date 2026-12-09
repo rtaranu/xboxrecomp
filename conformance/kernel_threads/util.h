@@ -2,8 +2,8 @@
  * util.h - what the case groups share: an ordered trace of who ran, thread
  * creation at a priority, and the priority calls on the thread object
  */
-#ifndef STRESS_UTIL_H
-#define STRESS_UTIL_H
+#ifndef KT_UTIL_H
+#define KT_UTIL_H
 
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>

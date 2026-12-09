@@ -1,4 +1,4 @@
-STRESS begin v9
+KERNEL_THREADS begin v9
 atomic.plain.inc invariant ok total=0x02000000
 atomic.plain.dec invariant ok total=0xfe000000
 atomic.plain.add invariant ok total=0x06000000
@@ -167,4 +167,4 @@ boost.set.level.inc0 exact trace=abt waiter_pri=8 caller_pri=8
 boost.set.level.inc2 exact trace=atb waiter_pri=10 caller_pri=9
 boost.set.level.inc2.waiter_noboost exact trace=abt waiter_pri=8 caller_pri=9
 boost.after_io exact main=8 write=9 flush=9 read=9 dbgprint=8 screen=8
-STRESS end v9
+KERNEL_THREADS end v9
