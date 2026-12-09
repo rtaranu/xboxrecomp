@@ -40,7 +40,7 @@ One per stage, in the order you run them.
 
 - [Memory Layout Reproduction](technical/memory-layout.md) — CreateFileMapping, mirror views, and address space tricks
 - [Xbox Kernel Replacement](technical/kernel-replacement.md) — Mapping Xbox kernel ordinals to Win32, and the gotchas
-- [One Guest CPU](technical/one-guest-cpu.md) — A plan: every guest thread, DPC and interrupt routine on one virtual CPU, as on the console
+- [One Guest CPU](technical/one-guest-cpu.md) — Every guest thread, DPC and interrupt routine on one virtual CPU, as on the console: how it works, known limits, what a game adds
 
 ### Graphics
 
