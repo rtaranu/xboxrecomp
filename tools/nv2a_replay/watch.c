@@ -1,5 +1,5 @@
 /*
- * --watch x,y,w,h[,va]: in the --watch-frames of the first pass, the region's
+ * --watch x,y,w,h[,va]: in the --watch-frames of the last pass, the region's
  * colours after every draw and clear, read as the title would (on vulkan each
  * waits for the GPU), and the draw each pixel came from: the last without
  * blending, so a glow over everything does not hide it. In memory's pixels, as

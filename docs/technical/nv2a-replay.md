@@ -34,19 +34,25 @@ cmake --build build-replay --config Release --target nv2a-replay
 | `--mode walk`, `transform` | commands only, or with vertices transformed on the CPU: for timing |
 | `--repeat N` | N passes. On vulkan a pass ends before the GPU does: read the mean, over all but the first two |
 | `--bmp F` | the frame shown by the last flip, from guest memory, in the format it was drawn in |
-| `--bmp-full F` | the same at the drawing scale, from the card (vulkan only) |
-| `--raw F`, `--expect F` | that frame's pixels raw; `--expect` compares with a `--raw` file and exits 1 if a pixel differs |
-| `--mem VA BYTES F` | guest memory at `VA` (hex) after the last pass: a target the frame drew into and sampled |
 | `--frames P` | every frame shown, as `P0000.bmp`, `P0001.bmp`, ...; the prefix may name a folder, which must exist |
-| `--frames-full P` | the same at the drawing scale, from the card (vulkan only) |
-| `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges |
+| `--full` | `--bmp`'s and `--frames`' pictures at the drawing scale, from the card (vulkan only; fails if the card has none) |
+| `--raw F`, `--expect F` | the last frame's pixels from guest memory, raw, whole rows; `--expect` compares with a `--raw` file and exits 1 if a pixel differs |
+| `--mem VA BYTES F` | guest memory at `VA` (hex) after the last pass: a target the frame drew into and sampled |
+| `--skip F:A[-B],...` | leaves out draws A to B of frame F (`*`: every frame), up to 64 ranges; may be given again |
 | `--watch X,Y,W,H[,VA]` with `--watch-frames N,...` | which draws made each pixel of the region, in up to 16 frames |
 
 Frames count flips from 0, draws count `SET_BEGIN_END` from 0 in each
-frame: `--frames`, `--skip` and `--watch` use the same numbers.
+frame: `--frames`, `--skip` and `--watch` use the same numbers. With
+`--repeat`, the pictures and `--watch` come from the last pass. Both wait
+for the GPU in the middle of a pass, so time a capture without them.
 
-Exit status: 0 done, 1 nothing was shown or a pixel differs, 2 bad
-arguments or an unreadable file, 77 no Vulkan.
+Exit status: 0 done, 1 nothing was shown, a picture could not be saved or
+a pixel differs, 2 bad arguments (named on stderr) or an unreadable file,
+77 no Vulkan.
+
+The code is in parts, each a file of `tools/nv2a_replay` (`replay.h` lists
+them): the runtime the executor links against, the capture file, a pass,
+the shown picture, `--watch`, and the options.
 
 ## Finding a draw
 
@@ -56,7 +62,7 @@ arguments or an unreadable file, 77 no Vulkan.
 - **A flicker or a one-frame glitch:** `--frames` gives each frame of the
   capture. At a scale of 2 or more with supersampling, it averages away
   what is one sample wide (two surfaces fighting over depth, far off):
-  `--frames-full` keeps it, at 15 MB a frame at 4x.
+  `--frames P --full` keeps it, at 15 MB a frame at 4x.
 - **Which draw?** `--watch` reads the region's colours after every draw and
   clear of the frames given, as the title would read them, and keeps for
   each pixel the last draw that wrote it without blending (so a full-screen
