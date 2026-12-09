@@ -139,8 +139,12 @@ int picture_write_bmp(const char *path, uint32_t w, uint32_t h, uint32_t format,
     uint8_t *line = (uint8_t *)calloc(1, row);
     FILE *f = fopen(path, "wb");
 
-    if (!f || !line)
+    if (!f || !line) {
+        if (f)
+            fclose(f);
+        free(line);
         return 0;
+    }
     memcpy(head + 2, &size, 4);
     v = 54;  memcpy(head + 10, &v, 4);
     v = 40;  memcpy(head + 14, &v, 4);

@@ -16,6 +16,7 @@
 #include "replay.h"
 
 #define WATCH_FRAMES 16
+#define WATCH_MOST 4096                         /* pixels across and down, x + w and y + h */
 #define WATCH_BEFORE 0xFFFFFFFFu                /* a pixel's colour from before the frame, */
 #define WATCH_CLEARED 0xFFFFFFFEu               /* or from a clear */
 static uint32_t s_wx, s_wy, s_ww, s_wh, s_wva, s_watch;
@@ -49,8 +50,10 @@ int watch_region_arg(const char *s)
 {
     int n = sscanf(s, "%u,%u,%u,%u,%x", &s_wx, &s_wy, &s_ww, &s_wh, &s_wva);
 
-    s_watch = (n == 4 || n == 5) && s_ww && s_wh;
-    return s_watch;
+    /* At most a surface's 4096 across and down: the region's sums stay in 32 bits. */
+    s_watch = (n == 4 || n == 5) && s_ww && s_wh && s_wx < WATCH_MOST && s_wy < WATCH_MOST
+              && s_ww <= WATCH_MOST - s_wx && s_wh <= WATCH_MOST - s_wy;
+    return (int)s_watch;
 }
 
 int watch_frames_arg(const char *s)

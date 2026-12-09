@@ -156,7 +156,7 @@ static int take_watch(Options *o, char **v)
     (void)o;
     if (watch_region_arg(v[0]))
         return 1;
-    fprintf(stderr, "--watch: x,y,w,h or x,y,w,h,hex va, not %s\n", v[0]);
+    fprintf(stderr, "--watch: x,y,w,h or x,y,w,h,hex va, inside 4096 x 4096, not %s\n", v[0]);
     return 0;
 }
 
