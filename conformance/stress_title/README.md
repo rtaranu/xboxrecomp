@@ -53,14 +53,38 @@ running record and never compared.
 
 ## Console reference
 
-`console-4627.txt` holds the result lines of a run on the console's kernel
-(retail 1.0.4627 in xemu, 2026-12-06), copied out with `hdd_read.py`:
+`console-hw-5101.txt` holds the result lines of the v9 title on a real
+Xbox (2026-12-08): hardware revision 1.4, retail kernel 1.0.5101.1, stock
+hard disk, softmodded with Rocky5 1.3.0 (what the softmod patches in memory
+is not checked). It is the first of five runs, which agree in all 119
+`exact` lines and all 34 `invariant` verdicts. Only four measured values
+move, by a tick or two (`io.spin_on_vblank_word.ticks` 487-491,
+`io.stall_processor.ticks` 301-302, `io.counter_busy_wait.ticks` 300-301,
+`io.read_plain.ticks` 352-353), and the loop counts in the payloads of
+`irq.cli_sti`, `irq.synchronize_execution` and `irq.pushfd_cli_popfd`.
 
-    python compare.py console=console-4627.txt one=<results>
+    python compare.py console=console-hw-5101.txt one=<results>
 
-It replaces the expectations "from the NT rules" in the tables and findings
-below, which were written before it and are not yet rewritten: where they
-disagree, the file is right. Of 144 cases, `one` matched it in about 100
+`console-4627.txt` is the earlier reference, kept for comparison: the same
+v9 title in xemu on retail kernel 1.0.4627 (2026-12-06), copied out with
+`hdd_read.py`. Against the hardware file 159 of its 168 cases agree; 9
+differ:
+
+- `wake.resume.above` and `wake.create.above`: hardware `atb`, xemu `abt`.
+- The four `wake.dpc_*.level`: hardware `abct`, xemu `abtc`.
+- `io.kick_flush.ticks` (4 against 1), `io.kick_flush.longest` (5 us
+  against 53) and `io.read_plain.ticks` (352 against 127).
+
+`io.stall_processor.ticks` (301 against 232) is inside compare.py's
+default range. The kernels differ (5101 against 4627), so whether the wake
+orders differ because of the kernel version or because of xemu's timing is
+not known.
+
+The reference replaces the expectations "from the NT rules" in the tables
+and findings below, which were written before it and are not yet
+rewritten: where they disagree, the file is right. The counts in the rest
+of this paragraph are against the xemu file, before the hardware run. Of
+144 cases, `one` matched it in about 100
 before the fixes of toolkit 847b2963, in 118 after (runs `one-19` and
 `one-22`), and in 120 since the translator lifts `cmpxchg8b` and `lock
 bts`/`btr` with a register bit (8d5b98a2, run `one-23`; the whole run now
@@ -73,73 +97,83 @@ With stage 4 (interrupt levels, the flag and DPCs on the one CPU, toolkit
 `one-29`, title v8). The reference is now the v8 run (164 cases,
 2026-12-06; the four new nesting cases, and its earlier lines agree with
 v7): `one-29` matches 145 of them. Since the v9 run (168 cases, the
-KickOff case `io.kick_flush`) `one-30` matches 148; the wake and boost
-cases that hang on quantum timing move either way from run to run.
+KickOff case `io.kick_flush`) `one-30` matches 148. Against the hardware
+file, `one-35` matches 154 of 168.
 
 Until stage 8 the runtime could also run guest threads side by side
 (`RECOMP_CPU=parallel`; local tag `one-cpu-two-models` builds that tree).
 Its last runs: `par-6` matched 91 of the v8 run's 164 cases and `par-7`
 105 of the v9 run's 168, against 145 and 148 for `one`.
 
-What still differs:
+What still differs from the hardware file (`one-35`, 14 of 168):
 
-- **Measured times:** `io.stall_processor.ticks` (300 against 232) and
-  `io.read_plain.ticks` (6 against 127): the host's speed, not the
-  scheduler. `io.sleep_1ms` follows the host's timer resolution, which any
-  running program can raise: 171-204 at 1 ms, 109 and 125 with another
-  game running (`one-32`, `one-33`; 0.5 ms likely, not confirmed); the
-  console reads 200. A guest sleep is a host `Sleep`.
-- **Priority boosts:** the console's v6 run showed that a boost is what
-  orders `who.boost_on_wake`, the four `wake.dpc_*.level`,
-  `wake.resume.above` and `wake.create.above`, and v7 that file I/O gives
-  one: a fresh thread reads 9 after a `WriteFile`, a flush or a `ReadFile`
-  on the hard disk, 8 after `DbgPrint` or the screen (`boost.after_io`).
-  The main thread's result lines are such I/O, which is where its boost of
-  1 comes from. The scheduler models both. Still different: whether the
-  main thread's boost has worn off at a given step. The console's main
-  reads 8 in `boost.set.level.inc0`, `boost.create.above` and
-  `boost.after_io` where ours reads 9 (and 7 where the console reads 8), so
-  the four `wake.dpc_*.level` (`abct` against `abtc`) and
-  `who.sleep0_level` (`mnb` against `mbn`) go the other way. Where it wears
-  off depends on how far into its quantum the main thread is, which the
-  time each step takes decides; not looked into further.
-  What the v6 run showed:
-  - A fresh thread's Priority after a wait (base 8): a sleep 8, a thread's
-    end 8, a resume 8, `KeSetEvent` with increment 0 8 and with 2 10, a
-    Win32 `SetEvent` 9.
-  - A boost of 4 wears off one step at each quantum's end: 12, 11, 10, 9,
-    8, the first step 14 ticks after the wake and then every 20 (also with
-    a thread at the base ready).
-  - The calling thread carries a boost of 1 (from its own file I/O, v7)
-    (`caller_pri=9`, base 8). With it, a thread resumed or created one
-    above the caller does not run first (`abt`); with the caller's boosts
-    disabled and worn off it does (`atb`).
-  - An event set at DISPATCH_LEVEL with increment 1 puts a level waiter
-    first (`abtc`, the waiter at 9); with the waiter's boosts disabled or
-    an increment of 0 it does not (`abct`). Set from PASSIVE_LEVEL with
-    increment 2 the waiter (10) runs before the caller (9) goes on
-    (`atb`).
-  - Lowering the base keeps the boost: 9 on base 8 becomes 8 on base 7
-    (`boost.create.above`), as 12 on base 10 became 8 on base 6
-    (`who.priority_readback`).
-- **Runtime calls that are stubs or differ:** `lock.read_write`,
-  `lock.critical_region_suspend`, `io.apc_alertable_wait`,
-  `io.apc_running`.
-- **Boost timing:** `who.sleep0_level`, the four `wake.dpc_*.level`,
-  `wake.thread_end.above`, `boost.set.level.inc0`, `boost.create.above`,
-  `boost.after_io`: when the main thread's I/O boost wears off depends on
-  where it is in its quantum.
-  - `wake.thread_end.above` (`aetb`, ours `aebt`): a thread's end wakes
-    with increment 0, so the waiter stays at 9. The console ran it before
-    the caller, which the ender had preempted. The caller was at 8 there,
-    not 9: its boost had worn off since `wake.resume.above` (`abt`, caller
-    at 9), as the `wake.dpc_*.level` cases after it also show (`abtc`).
-    Ours still carries the boost, so the caller (9, back at the front of
-    its level after the preemption) goes first.
+- **Measured times:** `io.read_plain.ticks` (6 against 352: the host's
+  disk, not the scheduler) and `io.kick_flush.ticks` (0 against 4, not
+  looked into). `io.stall_processor.ticks` (300
+  against 301) and `io.kick_flush.longest` (5 us, as the hardware) agree.
+  `io.sleep_1ms` follows the host's timer resolution, which any running
+  program can raise: 171-204 at 1 ms, 109 and 125 with another game
+  running (`one-32`, `one-33`; 0.5 ms likely, not confirmed); the hardware
+  reads 200 (193 in `one-35`). A guest sleep is a host `Sleep`.
+- **Runtime calls that are stubs or differ:** `lock.read_write` (`FAIL`,
+  7982 overlaps: the read-write lock calls are stubs),
+  `lock.critical_region_suspend` (`eawl` against `ewal`),
+  `io.apc_alertable_wait` and `io.apc_running` (APCs are stubs).
+- **The main thread's priority at eight steps:** the hardware gave the same
+  in all five runs, so these are differences of ours, not run-to-run
+  timing (as they were filed against the xemu file):
+
+  | Case | Hardware | `one-35` |
+  |---|---|---|
+  | `who.sleep0_level` | `mbn` | `mnb` |
+  | `wake.resume.above` | `atb` | `abt` |
+  | `wake.create.above` | `atb` | `abt` |
+  | `wake.thread_end.above` | `aetb` | `aebt` |
+  | `boost.resume.above` | `atb`, caller 8 on base 8 | `abt`, caller 9 on base 8 |
+  | `boost.create.above` | `abt`, caller 8 on base 7 | `atb`, caller 7 on base 7 |
+  | `boost.set.level.inc0` | caller 8 | caller 9 |
+  | `boost.after_io` | `main=8` | `main=9` |
+
+  Where the hardware's main thread reads 8 on base 8, ours still carries
+  the boost of 1 its own file I/O gives it (9); after lowering its base to
+  7 it is the other way (hardware 8, ours 7). Not looked into further.
+  The four `wake.dpc_*.level` now agree (`abct`, where xemu gave `abtc`).
+  - `wake.thread_end.above`: a thread's end wakes with increment 0, so the
+    waiter stays at 9. The hardware ran it before the caller, which the
+    ender had preempted and which was at 8 there. Ours still carries the
+    boost, so the caller (9, back at the front of its level after the
+    preemption) goes first.
   - Ours would still read `aebt` with the caller at 8: the waiter on a
     thread's handle is made ready only when the host thread has gone,
     after the caller has the CPU again. Not changed: no case shows it
-    while the caller's boost differs.
+    while the caller's priority differs.
+
+What the xemu runs (v6, v7) showed about boosts, which the scheduler
+models:
+
+- A boost is what orders `who.boost_on_wake`, the four `wake.dpc_*.level`,
+  `wake.resume.above` and `wake.create.above`, and file I/O gives one: a
+  fresh thread reads 9 after a `WriteFile`, a flush or a `ReadFile` on the
+  hard disk, 8 after `DbgPrint` or the screen (`boost.after_io`, as on the
+  hardware). The main thread's result lines are such I/O, which is where
+  its boost of 1 comes from.
+- A fresh thread's Priority after a wait (base 8): a sleep 8, a thread's
+  end 8, a resume 8, `KeSetEvent` with increment 0 8 and with 2 10, a
+  Win32 `SetEvent` 9.
+- A boost of 4 wears off one step at each quantum's end: 12, 11, 10, 9, 8,
+  the first step 14 ticks after the wake and then every 20 (also with a
+  thread at the base ready; `boost.decay.ticks` 14, 34, 54, 74 on the
+  hardware too).
+- With the caller's boost of 1, a thread resumed or created one above the
+  caller does not run first (`abt`); with the caller's boosts disabled and
+  worn off it does (`atb`).
+- An event set at DISPATCH_LEVEL with increment 1 puts a level waiter
+  first (`abtc`, the waiter at 9); with the waiter's boosts disabled or an
+  increment of 0 it does not (`abct`). Set from PASSIVE_LEVEL with
+  increment 2 the waiter (10) runs before the caller (9) goes on (`atb`).
+- Lowering the base keeps the boost: 9 on base 8 becomes 8 on base 7
+  (`boost.create.above`), as 12 on base 10 became 8 on base 6
+  (`who.priority_readback`).
 
 Findings below that the console run settled:
 
@@ -364,7 +398,8 @@ none of these is confirmed as a bug):
   `boost.decay.ticks` reads 16, 35, 55, 74 (the console 14, 34, 54, 74;
   15.6 ms steps gave 16, 31, 47, 62 or 78).
 - **D3D's KickOff is short on the console** (v9, `io.kick_flush`, with the
-  GPU idle): the flush bit clears within 53 us, 1000 KickOffs take 1 tick,
+  GPU idle): on the hardware the flush bit clears within 5 us and 1000
+  KickOffs take 4 ticks (xemu: 53 us, 1 tick),
   and the thread one below the spinner does not run meanwhile. A title's
   long spins on that bit here come from the flip hold, which leaves it set
   until the vblank; what the bit does while the console's GPU sits at a

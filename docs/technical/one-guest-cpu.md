@@ -449,7 +449,8 @@ No case depends on wall-clock time.
 
 A watchdog thread at the highest priority prints each case's progress once
 a second, so a hang names its case and a starved thread shows as a counter
-that stopped. Expected results come from the console run, not from this
+that stopped. Expected results come from the console run (since
+2026-12-08 a real Xbox, `console-hw-5101.txt`; before, xemu), not from this
 document: where the rules read so far say what should happen the table
 says so, and elsewhere the console run is the answer.
 
@@ -596,7 +597,8 @@ for it.
 
 ## Open questions
 
-- Boosts: the scheduler models what the console run showed (stage 3,
+- Boosts: the scheduler models what the xemu runs showed (stage 3; the
+  hardware run differs in eight cases, see the stress title's README;
   `kernel_sched.c`). Not observed, and assumed from NT: the increments of a
   semaphore, a mutant, a critical section release and `NtPulseEvent` (1),
   that a wait with increment 0 leaves a boost alone, and that a boost loses
