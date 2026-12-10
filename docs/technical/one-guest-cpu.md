@@ -166,7 +166,7 @@ from the hardware.
 | Limit | Effect | Where to look |
 |---|---|---|
 | The quantum drains only while another thread is ready or the owner carries a boost; a wait charges it 10 units where the console charges a file write or flush 20. `Quantum` is not kept in the guest thread object. | `prio.call.*.ticks` | `kernel_cpu.c` |
-| A thread woken by a device thread, by a thread's end, or out of a wait for all of several objects is ready when its host wait returns, not at the instruction that woke it. | `wake.thread_end.above` | `kernel_cpu.c` |
+| A thread woken by a device thread, by a thread's end, or out of a wait for all of several objects is ready when its host wait returns, not at the instruction that woke it. At a thread's end, a waiter above every ready thread has the idle CPU kept for it, up to the 2 ms limit (`[CPU]` counts these holds and the ones in vain); a wait for all of several objects gets no hold. | latency | `kernel_cpu.c` |
 | A boost reaches only the threads that came back from their host waits within the signaller's 2 ms; a wake from a DPC on an idle holder carries no boost. | | `kernel_cpu.c` |
 | A signal whose waiter does not wake (a lost pulse, a wait that timed out at that moment) costs the signaller the full 2 ms. | latency | `kernel_cpu.c` |
 | Opening or creating a file does not boost the caller; on the console something in opening the title's results file boosts it by 1 (which call is not known yet). | `prio.main.opened`, `begun` | `kernel_cpu.c` (`io_boosts`) |
@@ -228,7 +228,7 @@ One homebrew XBE made with nxdk (no XDK code), in
 `conformance/kernel_threads/`. The same XBE runs on the console and
 through the recompiler, and `compare.py` compares the runs line by line.
 The reference is a real Xbox (`console-hw-v11.txt`); the runtime matches
-it in 161 of the 168 scheduling cases and 17 of the 28 `prio.*` probes.
+it in 162 of the 168 scheduling cases and 17 of the 28 `prio.*` probes.
 Since v11 the title keeps its result lines in memory until the end:
 writing them as it went boosted the main thread, and on the console
 drawing a line took long enough to wear that boost off, so cases depended

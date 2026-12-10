@@ -20,6 +20,8 @@
  *    the CPU;
  *  - a thread woken above the owner through the runtime's signal runs before
  *    the signalling call returns; one woken below does not;
+ *  - a thread's end lets a waiter above the owner run before it, one level
+ *    with it after;
  *  - a spinning thread stops when it is suspended, by the owner or by a
  *    thread inside a blocking call;
  *  - a thread created suspended is found by any of its handles before it
@@ -409,6 +411,73 @@ static void case_wake(void)
     }
 }
 
+/* ── A thread's end and its waiter ───────────────────────── */
+
+static char t_trace[16];
+static volatile LONG t_pos;
+static HANDLE t_ender;
+static void t_mark(char c) { t_trace[InterlockedIncrement(&t_pos) - 1] = c; }
+static void t_end_body(void) { t_mark('e'); }
+static void t_wait_body(void)
+{
+    call_wait(159, t_ender);
+    t_mark('t');
+}
+
+/* The console makes a thread's waiters ready at its end: a waiter above the
+ * owner runs before it (wake.thread_end.above, aetb), one level with it
+ * after (aebt). Here the waiter's host wait returns only after the ender's
+ * host thread has gone; the CPU is kept for it meanwhile. */
+static void case_thread_end(void)
+{
+    Start se, sw;
+    HANDLE tw;
+    XboxCpuStats st;
+    int prev, where, held;
+    unsigned long count;
+
+    for (where = 0; where < 2; where++) {   /* the waiter above, then level */
+        long sleeps = 0;
+
+        memset(t_trace, 0, sizeof t_trace);
+        t_pos = 0;
+        t_ender = spawn(&se, t_end_body, 1);
+        xbox_CpuSetPriority(t_ender, 3, &prev);
+        xbox_CpuStatsGet(&st, 1);
+        tw = spawn(&sw, t_wait_body, 0);
+        xbox_CpuSetPriority(tw, where ? 0 : 2, &prev);
+        do {                                /* until its wait gave the CPU up */
+            call_sleep(ORD_DELAY, 1);
+            sleeps++;
+            xbox_CpuStatsGet(&st, 0);
+        } while (st.blocks <= sleeps);
+        xbox_CpuStatsGet(&st, 1);
+        t_mark('a');
+        held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, 233);
+        xbox_CpuResume(t_ender, &count);
+        if (held)
+            xbox_GuestCpuAcquire();
+        t_mark('b');
+        xbox_CpuStatsGet(&st, 0);   /* before the waiter's own end, which
+                                     * holds the CPU for this thread */
+        call_wait(159, tw);
+        if (where) {
+            check(strcmp(t_trace, "aebt") == 0 && st.end_holds == 0,
+                  "a thread's end, the waiter level: the owner goes on first");
+        } else {
+            check(strcmp(t_trace, "aetb") == 0,
+                  "a thread's end, the waiter above: it runs before the owner");
+            check(st.end_holds == 1 && st.end_misses == 0,
+                  "the CPU was kept for it, within the limit");
+        }
+        if (where ? strcmp(t_trace, "aebt") : strcmp(t_trace, "aetb"))
+            printf("  (trace %s, holds %ld, in vain %ld)\n", t_trace,
+                   st.end_holds, st.end_misses);
+        CloseHandle(t_ender);
+        CloseHandle(tw);
+    }
+}
+
 /* ── A lower thread suspended while it spins ─────────────── */
 
 static volatile LONG h_count, h_stop;
@@ -670,6 +739,7 @@ int main(void)
     case_taken();
     case_callback();
     case_wake();
+    case_thread_end();
     case_suspend_spinner();
     case_early_handle();
     case_stale_handle();

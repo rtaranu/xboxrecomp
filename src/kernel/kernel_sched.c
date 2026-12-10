@@ -91,6 +91,21 @@ static void charge_wake(XSchedThread *t)
     }
 }
 
+/* Whether a hold keeps the idle CPU from `best`. A hold ends once its thread
+ * is no longer waiting: ready, or gone. */
+static int held_off(XSched *s, int best)
+{
+    int h = s->held_for;
+
+    if (h == XSCHED_NONE)
+        return 0;
+    if (!valid(s, h) || s->th[h].state != XSCHED_WAITING) {
+        s->held_for = XSCHED_NONE;
+        return 0;
+    }
+    return best == XSCHED_NONE || s->th[best].priority <= s->th[h].priority;
+}
+
 /* After any change to who is ready: an idle CPU goes to the best thread at
  * once; a busy one notes who is next. */
 static void resched(XSched *s)
@@ -98,6 +113,10 @@ static void resched(XSched *s)
     int best = pick(s, -1);
 
     if (s->owner == XSCHED_NONE) {
+        if (held_off(s, best)) {
+            s->next = XSCHED_NONE, s->next_turn = 0;
+            return;
+        }
         if (best != XSCHED_NONE && !busy(s) && !s->idle_held)
             run(s, best);
         else
@@ -119,7 +138,21 @@ static void resched(XSched *s)
 void xsched_init(XSched *s)
 {
     memset(s, 0, sizeof *s);
-    s->owner = s->next = XSCHED_NONE;
+    s->owner = s->next = s->held_for = XSCHED_NONE;
+}
+
+void xsched_hold(XSched *s, int id)
+{
+    if (!valid(s, id) || s->th[id].state != XSCHED_WAITING)
+        return;
+    s->held_for = id;
+    resched(s);
+}
+
+void xsched_hold_end(XSched *s)
+{
+    s->held_for = XSCHED_NONE;
+    resched(s);
 }
 
 /* ── Threads ───────────────────────────────────────────────────────── */

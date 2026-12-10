@@ -77,10 +77,20 @@ typedef struct {
     int      idle_held;     /* a poster holds the idle CPU */
     int      isr_depth;     /* routines running, nested */
     uint8_t  isr_saved[XSCHED_LINES];   /* the IRQL each one interrupted */
+    int      held_for;      /* the idle CPU waits for this thread (xsched_hold) */
     int64_t  tail, head;    /* order counters */
 } XSched;
 
 void xsched_init(XSched *s);
+
+/* Keeps an idle CPU for a waiting thread that is ready on the console and
+ * not yet here (a waiter on a thread that has just ended, whose host wait
+ * returns only once the host thread has gone): no thread of its priority
+ * or below is handed the CPU until it is ready, it leaves the table, or
+ * xsched_hold_end. A higher thread still runs. One hold at a time; a new
+ * one replaces it. */
+void xsched_hold(XSched *s, int id);
+void xsched_hold_end(XSched *s);
 
 /* ── Threads ───────────────────────────────────────────────────────── */
 
