@@ -2599,6 +2599,8 @@ typedef struct {
     float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
     float zlo, zhi;                  /* the corners' depth range */
+    float clip_lo, clip_hi;          /* SET_CLIP_MIN, SET_CLIP_MAX */
+    int clip;                        /* 0 off, 1 cull past them, 2 clamp to them */
     float zmax;                      /* largest depth the zeta format holds */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
@@ -2670,6 +2672,13 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
              * still fail the test against a cleared buffer. */
             if (z > T->zhi) z = T->zhi;
             else if (z < T->zlo) z = T->zlo;
+            /* Past the clip limits the console culls the pixel, whatever
+             * the depth test, unless ZMIN_MAX_CONTROL clamps it to them. */
+            if (T->clip && (z < T->clip_lo || z > T->clip_hi)) {
+                if (T->clip == 1)
+                    continue;
+                z = z < T->clip_lo ? T->clip_lo : T->clip_hi;
+            }
             {
                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
                 int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
@@ -3082,6 +3091,11 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     T.a = a; T.b = b; T.c = c;
     T.zlo = fminf(a[2], fminf(b[2], c[2]));
     T.zhi = fmaxf(a[2], fmaxf(b[2], c[2]));
+    /* Limits never set (both 0) leave depth alone. CULL_NEAR_FAR (bit 0)
+     * culls as the default does; bit 4 clamps instead. */
+    T.clip_lo = reg_f(0x0394);
+    T.clip_hi = reg_f(0x0398);
+    T.clip = T.clip_hi > T.clip_lo ? ((s_reg[0x1D78 / 4] & 0x10u) ? 2 : 1) : 0;
     if (T.bpp != 4 && T.bpp != 2)
         return;
     if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
