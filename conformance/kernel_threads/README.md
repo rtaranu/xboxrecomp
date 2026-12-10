@@ -36,7 +36,9 @@ flag, run `build.sh clean` once so the libraries rebuild.
 | xemu, without a console | load `kernel-threads.iso`; close xemu when it ends, so the last lines reach the disk image | the same file: `python hdd_read.py <xemu's xbox_hdd.qcow2> -o console.txt` copies it out (read-only, plain Python). Not a reference: xemu differs from the hardware in wake orders and timing. |
 | Recompiled | Pressure Cooker, a local game-style repository that lifts this XBE with static-cling's `regen.sh` and `--back-edge-yield`. Its `tools/rebuild.sh` builds the XBE, seeds the hand-written routines, regens and builds; `tools/run.py <label>` runs it muted, in a window that never takes focus, and ends it by PID. | `runs/<label>/results.txt` |
 
-The lines also go to the screen. A build from before the rename writes to
+The lines also go to the screen. Since v10 the title waits 5 s after its
+end line and quick-reboots to the dashboard; `tools/run.py` ends a
+recompiled run at the end line, before that. A build from before the rename writes to
 `E:\TDATA\stress-test\results.txt`, and its banner reads `STRESS` instead
 of `KERNEL_THREADS`.
 

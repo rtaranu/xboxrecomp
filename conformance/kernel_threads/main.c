@@ -8,7 +8,9 @@
 #include "cases.h"
 #include "report.h"
 
+#include <hal/debug.h>
 #include <hal/video.h>
+#include <hal/xbox.h>
 #include <windows.h>
 
 #define CHUNK 4096u
@@ -97,6 +99,14 @@ int main(void)
 
     report_line("KERNEL_THREADS", "end", "v10");
     report_close();
+
+    /* 5 s to read the screen, then a quick reboot to the dashboard (nxdk's
+     * XLaunchXBE with no path), as the depth title does. A recompiled run
+     * is ended at the end line before this. */
+    debugPrint("Back to the dashboard in 5 s.\n");
+    Sleep(5000);
+    XLaunchXBE(NULL);
+    XReboot();                                  /* if the launch returned */
     for (;;)
         Sleep(1000);
     return 0;
