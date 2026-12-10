@@ -83,7 +83,7 @@ int main(void)
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     report_open();
     prio_snap(1);
-    report_line("KERNEL_THREADS", "begin", "v10");
+    report_line("KERNEL_THREADS", "begin", "v11");
     prio_snap(2);
     watchdog_start();
 
@@ -97,7 +97,7 @@ int main(void)
     cases_boost();
     cases_prio();
 
-    report_line("KERNEL_THREADS", "end", "v10");
+    report_line("KERNEL_THREADS", "end", "v11");
     report_close();
 
     /* 5 s to read the screen, then a quick reboot to the dashboard (nxdk's

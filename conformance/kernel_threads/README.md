@@ -81,6 +81,22 @@ verdicts. Only four measured values move, by a tick or two
 352-353), and the loop counts in the payloads of `irq.cli_sti`,
 `irq.synchronize_execution` and `irq.pushfd_cli_popfd`.
 
+**v11 needs its own reference.** Up to v10 each result line was written,
+flushed and drawn on the screen as its case ended. The write boosts the
+main thread by 1, and on the console drawing the line takes about 11
+ticks of its quantum, often enough to wear the boost off again (v10's
+`prio.line.*`: 11 ticks and back to 8 on the console, 1 tick and still 9
+here). So each case began with whatever boost printing the last one left,
+which depends on CPU speed, not on the scheduler. That alone made eight
+cases differ (`who.sleep0_level`, `wake.resume.above`, `wake.create.above`,
+`wake.thread_end.above`, `boost.resume.above`, `boost.create.above`,
+`boost.set.level.inc0`, `boost.after_io`). In the v10 probes the runtime
+and the console followed the same rules: the I/O boost, its wearing off
+and a base change. Since v11 the lines wait in memory until the end
+(`report.c`), so every case starts unboosted. Cases where the console's
+main thread used to be at 9 then change, on the console too:
+`console-hw-5101.txt` stays the reference for v9 only.
+
 ## The runtime against the reference
 
 The runtime matches 154 of the 168 cases: run `one-35` (toolkit 3eecaed8)
@@ -283,7 +299,7 @@ They run last, so every v9 line is unchanged. Each value is read into
 memory first and printed afterwards, since a result line is itself I/O.
 Before each call the thread spins until its Priority is back at its base
 (`cleared`, my limit 300 ticks); `drop` is the ticks until the boost the
-call gave wears off. Not yet run on the hardware.
+call gave wears off. One console run of v10: `console-hw-v10-1.txt`. Since v11 `prio.line.*` reads a buffered line, which is no I/O.
 
 | Case | Kind | Reads |
 |---|---|---|

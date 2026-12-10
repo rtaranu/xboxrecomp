@@ -1,12 +1,15 @@
 /*
  * report.h - result lines and the watchdog
  *
- * Every case writes one line, "<case> <kind> <payload>", to
- * E:\TDATA\kernel-threads\results.txt, to DbgPrint and to the screen. Kind is
- * exact (compared with the console run), invariant (the payload starts with
- * ok or FAIL, decided by the case itself) or measured (ticks, compared
- * within a range). Watchdog lines start with "WATCH"; they go to the same
- * sinks, as a running record, and are not compared.
+ * Every case writes one line, "<case> <kind> <payload>". Kind is exact
+ * (compared with the console run), invariant (the payload starts with ok or
+ * FAIL, decided by the case itself) or measured (ticks, compared within a
+ * range). Since v11 the lines wait in memory and go to
+ * E:\TDATA\kernel-threads\results.txt, DbgPrint and the screen only at
+ * report_close, or when the watchdog sees a stall: writing them as they
+ * came changed the main thread's boost and quantum (report.c). Watchdog
+ * lines start with "WATCH"; they are shown at once, kept in the file as a
+ * running record, and not compared.
  */
 #ifndef KT_REPORT_H
 #define KT_REPORT_H
@@ -16,7 +19,8 @@
 #define KT_MAX_WORKERS 16
 
 void report_open(void);
-void report_close(void);
+void report_close(void);     /* writes out the buffer first */
+void report_flush(void);     /* the buffer to the file, DbgPrint and screen */
 void report_line(const char *case_name, const char *kind, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 
