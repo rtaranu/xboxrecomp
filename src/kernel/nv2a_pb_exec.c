@@ -2839,7 +2839,7 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
  * the title does reads it back, so a float buffer per zeta offset is enough. */
 #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
 #define NV_ZBUF_H 1024
-static struct { uint32_t offset, bits; float *z; uint8_t *s; } s_zbufs[4];  /* s: stencil, Z24S8 */
+static struct { uint32_t offset, addr, bits; float *z; uint8_t *s; } s_zbufs[4];  /* s: stencil, Z24S8 */
 static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
 static int s_zbuf_next;
 
@@ -2853,7 +2853,7 @@ static int zbuf_read(uint32_t addr, uint32_t x, uint32_t y, float *z, uint32_t *
     if (x >= NV_ZBUF_W || y >= NV_ZBUF_H)
         return 0;
     for (i = 0; i < 4; i++)
-        if (s_zbufs[i].z && dma_resolve(s_zbufs[i].offset) == addr) {
+        if (s_zbufs[i].z && s_zbufs[i].addr == addr) {
             *z = s_zbufs[i].z[(size_t)y * NV_ZBUF_W + x];
             *bits = s_zbufs[i].bits;
             return 1;
@@ -2878,7 +2878,7 @@ static int zbuf_word(uint32_t addr, uint32_t x, uint32_t y, uint32_t *word)
     z = z < 0.0f ? 0.0f : (z > 16777215.0f ? 16777215.0f : z);
     *word = (uint32_t)z << 8;
     for (i = 0; i < 4; i++)
-        if (s_zbufs[i].s && dma_resolve(s_zbufs[i].offset) == addr)
+        if (s_zbufs[i].s && s_zbufs[i].addr == addr)
             *word |= s_zbufs[i].s[(size_t)y * NV_ZBUF_W + x];
     return 1;
 }
@@ -2907,6 +2907,7 @@ static float *zbuf_current(int create)
     if (!s_zbufs[i].z)
         return NULL;
     s_zbufs[i].offset = s_gpu.zeta_offset;
+    s_zbufs[i].addr = dma_resolve(s_gpu.zeta_offset);   /* once, not per texel */
     s_zbufs[i].bits = ((s_gpu.format >> 4) & 0xF) == 1 ? 16 : 24;   /* Z16, else Z24S8 */
     for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
         s_zbufs[i].z[k] = 3.4e38f;
