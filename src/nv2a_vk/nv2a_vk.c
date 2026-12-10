@@ -3263,6 +3263,167 @@ static Place part_target(const Texture *t, const Nv2aVkTexNative *n, uint32_t ki
  * `lists[p]`. */
 static Surface *s_part_lists[MAX_PARTS][MAX_SURFACES];
 
+/* What texture_place() is asked to make, for the parts it hands on. */
+typedef struct {
+    const Texture *key;
+    const Nv2aVkTexNative *n;
+    uint32_t color, kind, mask;
+    VkFormat format;
+} PlaceAsk;
+
+/* Before anything is made: the surfaces each part is placed from (`counts`,
+ * s_part_lists), and whether every one of them can be. 0: the pass cannot. */
+static int parts_check(const PlaceAsk *a, const Source *src, int drawable, uint32_t *counts)
+{
+    const Nv2aVkTexInfo *i = &a->key->info;
+    uint32_t face, level, p, j, slot;
+
+    for (p = face = 0; face < i->faces; face++)
+        for (level = 0; level < i->levels; level++, p++) {
+            Level l = level_of(a->key, a->n, a->color, face, level);
+            Place pl = part_target(a->key, a->n, a->kind, a->mask, &l, a->format);
+            Surface **list = s_part_lists[p];
+
+            counts[p] = 0;
+            if (src[p].s && a->kind != PLACE_AS_IS)
+                list[counts[p]++] = src[p].s;
+            else if (src[p].placed)
+                counts[p] = owners(l.va, l.bytes, NULL, list);
+            if (!counts[p]) {
+                if (a->kind != PLACE_AS_IS && !src[p].s)
+                    return 0;                   /* guest memory's: decoded there */
+                continue;
+            }
+            if (!drawable)
+                return refuse(NV2A_VK_REFUSED_FORMAT, l.va, list[0]->va);
+            if (!a->n->swizzled && a->key->pitch % a->n->bytes)
+                return refuse(NV2A_VK_REFUSED_ROWS, l.va, list[0]->va);
+            if (a->kind != PLACE_AS_IS && !all_drawn(l.va, l.bytes, list, counts[p]))
+                return refuse(NV2A_VK_REFUSED_COVER, l.va, list[0]->va);
+            for (j = 0; j < counts[p]; j++)
+                if (!place_ok(&pl, list[j], &slot))
+                    return 0;
+            for (j = 0; j < counts[p]; j++)     /* guest memory's changes first */
+                owner_refresh(list[j]);
+        }
+    return 1;
+}
+
+/* The texture's entry, with its image made if it has none. */
+static Texture *texture_image(const PlaceAsk *a, int drawable)
+{
+    const Nv2aVkTexInfo *i = &a->key->info;
+    Texture entry = *a->key, *t;
+
+    entry.drawn = a->kind == PLACE_AS_IS ? 1 : a->kind == PLACE_SIGNED ? 5 : 4;
+    t = texture_entry(&entry);
+    if (!t || t->img.image)
+        return t;
+    if (!image_create(&t->img, a->format,
+                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                      | VK_IMAGE_USAGE_TRANSFER_SRC_BIT          /* for the check */
+                      | (drawable ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),
+                      COLOR_BIT, i->width * g.scale, i->height * g.scale, 1, i->faces,
+                      i->levels, i->faces == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
+                      a->kind == PLACE_AS_IS ? a->n->swizzle : "rgba"))
+        return NULL;
+    t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    free(t->parts);
+    t->parts = (Part *)calloc(i->faces * i->levels, sizeof *t->parts);
+    if (!t->parts || !texture_slot(t)) {
+        image_destroy(&t->img);
+        return NULL;
+    }
+    return t;
+}
+
+/* Which surfaces, at which versions, a part was placed from; 0 for none. */
+static uint64_t owners_hash(Surface *const *list, uint32_t count)
+{
+    uint64_t from = 1469598103934665603ull;
+    uint32_t j;
+
+    for (j = 0; j < count; j++)
+        from = ((from ^ ((uint64_t)list[j]->serial << 32 | list[j]->version))
+                * 1099511628211ull) ^ list[j]->va;
+    return count ? from : 0;
+}
+
+enum { UPDATE_FAILED, UPDATE_SAME, UPDATE_MOVED };
+
+/* One face's level, part p: copied from the surface it is, or from guest memory
+ * (checked against what the owners give, RECOMP_NV2A_VK_CHECK), then placed from
+ * its `count` owners. `look`: hash guest memory again. */
+static int part_update(const PlaceAsk *a, Texture *t, uint32_t face, uint32_t level,
+                       uint32_t p, const Source *src, uint32_t count, int look)
+{
+    Level l = level_of(a->key, a->n, a->color, face, level);
+    Part *part = &t->parts[p];
+    Surface *s = src->s, **list = s_part_lists[p];
+    uint64_t from, hash;
+    uint8_t *want = NULL;
+    int moved = 0;
+    Place pl;
+    uint32_t j;
+
+    if (s && a->kind == PLACE_AS_IS) {
+        if (part->serial == s->serial && part->version == s->version
+            && part->x == src->x && part->y == src->y)
+            return UPDATE_SAME;
+        part_from_surface(t, &l, s, src->x, src->y);
+        part->serial = s->serial;
+        part->version = s->version;
+        part->x = src->x;
+        part->y = src->y;
+        part->from = 0;
+        return UPDATE_MOVED;
+    }
+    from = owners_hash(list, count);
+    if (a->kind == PLACE_AS_IS
+        && (look || part->serial || part->from != from || !part->known)) {
+        hash = nv2a_vk_hash(guest(l.va), l.bytes);
+        s_stats.hashed_bytes += l.bytes;
+        if (part->known && !part->serial && part->from == from && part->hash == hash)
+            return UPDATE_SAME;
+        if (!part_from_memory(t, a->n, &l))
+            return UPDATE_SAME;
+        if (count && checking() && (want = (uint8_t *)malloc(l.bytes)) != NULL
+            && overlay(l.va, l.bytes, want) == ~0u) {
+            free(want);                 /* nothing to check against */
+            want = NULL;
+        }
+        part->hash = hash;
+        part->known = 1;
+        part->serial = 0;
+        part->from = 0;
+        moved = 1;
+    } else if (part->from == from && !part->serial) {
+        return UPDATE_SAME;
+    }
+    if (!count)
+        return moved ? UPDATE_MOVED : UPDATE_SAME;
+    pl = part_target(a->key, a->n, a->kind, a->mask, &l, a->format);
+    pl.img = &t->img;
+    pl.layout = &t->layout;
+    pl.view = part_view(t->img.image, a->format, level, face);
+    for (j = 0; j < count && pl.view; j++)
+        if (!place_pass(&pl, list[j]))
+            break;
+    if (!pl.view || j < count) {        /* not after the checks above */
+        part->known = 0;
+        part->from = 0;
+        free(want);
+        return UPDATE_FAILED;
+    }
+    part->serial = 0;
+    part->from = from;
+    if (want) {
+        check_part(t, a->n, &l, want);
+        free(want);
+    }
+    return UPDATE_MOVED;
+}
+
 /* A texture whose parts are what the GPU drew, made on the card in its own image:
  * each face's level a copy of the surface it is (a short cut, for texels as they
  * are), or placed from the owners of its bytes over guest memory's texels. With
@@ -3272,140 +3433,31 @@ static int texture_place(const Texture *key, const Nv2aVkTexNative *n, uint32_t 
                          uint32_t kind, uint32_t mask, const Source *src, Sampled *out)
 {
     const Nv2aVkTexInfo *i = &key->info;
-    VkFormat format = kind == PLACE_SIGNED ? VK_FORMAT_R16G16B16A16_SNORM
-                    : kind == PLACE_AS_IS ? view_format(n->view) : VK_FORMAT_R32_SFLOAT;
+    PlaceAsk a = { key, n, color, kind, mask,
+                   kind == PLACE_SIGNED ? VK_FORMAT_R16G16B16A16_SNORM
+                   : kind == PLACE_AS_IS ? view_format(n->view) : VK_FORMAT_R32_SFLOAT };
     int drawable = kind == PLACE_AS_IS ? g.draw_ok[n->view]
                  : kind == PLACE_SIGNED ? g.signed_ok : 1;
-    uint32_t counts[MAX_PARTS], face, level, p, j, slot, look;
-    Texture entry = *key, *t;
-    uint8_t *want = NULL;               /* RECOMP_NV2A_VK_CHECK */
-    int moved = 0;
+    uint32_t counts[MAX_PARTS], face, level, p;
+    Texture *t;
+    int look, moved = 0, r;
 
-    if (!g.view_ok[n->view] || !place_pipeline(format, 1))
+    if (!g.view_ok[n->view] || !place_pipeline(a.format, 1))
         return refuse(NV2A_VK_REFUSED_FORMAT, key->offset, key->offset);
-    for (p = face = 0; face < i->faces; face++)
-        for (level = 0; level < i->levels; level++, p++) {
-            Level l = level_of(key, n, color, face, level);
-            Place pl = part_target(key, n, kind, mask, &l, format);
-            Surface **list = s_part_lists[p];
-
-            counts[p] = 0;
-            if (src[p].s && kind != PLACE_AS_IS)
-                list[counts[p]++] = src[p].s;
-            else if (src[p].placed)
-                counts[p] = owners(l.va, l.bytes, NULL, list);
-            if (!counts[p]) {
-                if (kind != PLACE_AS_IS && !src[p].s)
-                    return 0;                   /* guest memory's: decoded there */
-                continue;
-            }
-            if (!drawable)
-                return refuse(NV2A_VK_REFUSED_FORMAT, l.va, list[0]->va);
-            if (!n->swizzled && key->pitch % n->bytes)
-                return refuse(NV2A_VK_REFUSED_ROWS, l.va, list[0]->va);
-            if (kind != PLACE_AS_IS && !all_drawn(l.va, l.bytes, list, counts[p]))
-                return refuse(NV2A_VK_REFUSED_COVER, l.va, list[0]->va);
-            for (j = 0; j < counts[p]; j++)
-                if (!place_ok(&pl, list[j], &slot))
-                    return 0;
-            for (j = 0; j < counts[p]; j++)     /* guest memory's changes first */
-                owner_refresh(list[j]);
-        }
-
-    entry.drawn = kind == PLACE_AS_IS ? 1 : kind == PLACE_SIGNED ? 5 : 4;
-    t = texture_entry(&entry);
+    if (!parts_check(&a, src, drawable, counts))
+        return 0;
+    t = texture_image(&a, drawable);
     if (!t)
         return 0;
-    if (!t->img.image) {
-        if (!image_create(&t->img, format,
-                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                          | VK_IMAGE_USAGE_TRANSFER_SRC_BIT          /* for the check */
-                          | (drawable ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),
-                          COLOR_BIT, i->width * g.scale, i->height * g.scale, 1, i->faces,
-                          i->levels, i->faces == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
-                          kind == PLACE_AS_IS ? n->swizzle : "rgba"))
-            return 0;
-        t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        free(t->parts);
-        t->parts = (Part *)calloc(i->faces * i->levels, sizeof *t->parts);
-        if (!t->parts || !texture_slot(t)) {
-            image_destroy(&t->img);
-            return 0;
-        }
-    }
     look = t->frame != g.frame || t->written != s_textures_written;
     t->frame = t->last_use = g.frame;
     t->written = s_textures_written;
     for (p = face = 0; face < i->faces; face++)
         for (level = 0; level < i->levels; level++, p++) {
-            Level l = level_of(key, n, color, face, level);
-            Part *part = &t->parts[p];
-            Surface *s = src[p].s, **list = s_part_lists[p];
-            uint64_t from = 1469598103934665603ull, hash = 0;
-            Place pl;
-
-            if (s && kind == PLACE_AS_IS) {
-                if (part->serial == s->serial && part->version == s->version
-                    && part->x == src[p].x && part->y == src[p].y)
-                    continue;
-                part_from_surface(t, &l, s, src[p].x, src[p].y);
-                part->serial = s->serial;
-                part->version = s->version;
-                part->x = src[p].x;
-                part->y = src[p].y;
-                part->from = 0;
-                moved = 1;
-                continue;
-            }
-            for (j = 0; j < counts[p]; j++)
-                from = ((from ^ ((uint64_t)list[j]->serial << 32 | list[j]->version))
-                        * 1099511628211ull) ^ list[j]->va;
-            if (!counts[p])
-                from = 0;
-            if (kind == PLACE_AS_IS
-                && (look || part->serial || part->from != from || !part->known)) {
-                hash = nv2a_vk_hash(guest(l.va), l.bytes);
-                s_stats.hashed_bytes += l.bytes;
-                if (part->known && !part->serial && part->from == from && part->hash == hash)
-                    continue;
-                if (!part_from_memory(t, n, &l))
-                    continue;
-                if (counts[p] && checking() && (want = (uint8_t *)malloc(l.bytes)) != NULL
-                    && overlay(l.va, l.bytes, want) == ~0u) {
-                    free(want);         /* nothing to check against */
-                    want = NULL;
-                }
-                part->hash = hash;
-                part->known = 1;
-                part->serial = 0;
-                part->from = 0;
-                moved = 1;
-            } else if (part->from == from && !part->serial) {
-                continue;
-            }
-            if (!counts[p])
-                continue;
-            pl = part_target(key, n, kind, mask, &l, format);
-            pl.img = &t->img;
-            pl.layout = &t->layout;
-            pl.view = part_view(t->img.image, format, level, face);
-            for (j = 0; j < counts[p] && pl.view; j++)
-                if (!place_pass(&pl, list[j]))
-                    break;
-            if (!pl.view || j < counts[p]) {    /* not after the checks above */
-                part->known = 0;
-                part->from = 0;
-                free(want);
+            r = part_update(&a, t, face, level, p, &src[p], counts[p], look);
+            if (r == UPDATE_FAILED)
                 return 0;
-            }
-            part->serial = 0;
-            part->from = from;
-            moved = 1;
-            if (want) {
-                check_part(t, n, &l, want);
-                free(want);
-                want = NULL;
-            }
+            moved |= r == UPDATE_MOVED;
         }
     if (moved || t->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         end_rendering();
