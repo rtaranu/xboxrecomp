@@ -675,9 +675,12 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
                 XBOX_VIBRATION v;
                 v.wLeftMotorSpeed  = (WORD)(r[2] | r[3] << 8);
                 v.wRightMotorSpeed = (WORD)(r[4] | r[5] << 8);
+                /* with the host time in ms: how long each value is held
+                 * matters as much as the value (a kick, then a low hold) */
                 if (s_trace)
-                    fprintf(stderr, "  [OHCI%d] rumble pad %d left %u right %u (ep %u)\n",
-                            hc->index, pad, v.wLeftMotorSpeed, v.wRightMotorSpeed, endpoint);
+                    fprintf(stderr, "  [OHCI%d] rumble pad %d left %u right %u (ep %u) t=%.1f\n",
+                            hc->index, pad, v.wLeftMotorSpeed, v.wRightMotorSpeed, endpoint,
+                            (double)xbox_HostNowNs() / 1e6);
                 xbox_InputSetState((DWORD)pad, &v);
             }
         }
