@@ -8,7 +8,9 @@
 #include "cases.h"
 #include "report.h"
 
+#include <hal/debug.h>
 #include <hal/video.h>
+#include <hal/xbox.h>
 #include <windows.h>
 
 #define CHUNK 4096u
@@ -77,9 +79,12 @@ void run_jobs(job_t *jobs, int n, int priority)
 
 int main(void)
 {
+    prio_snap(0);
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     report_open();
-    report_line("KERNEL_THREADS", "begin", "v9");
+    prio_snap(1);
+    report_line("KERNEL_THREADS", "begin", "v11");
+    prio_snap(2);
     watchdog_start();
 
     cases_atomic();
@@ -90,9 +95,18 @@ int main(void)
     cases_irq();
     cases_io();
     cases_boost();
+    cases_prio();
 
-    report_line("KERNEL_THREADS", "end", "v9");
+    report_line("KERNEL_THREADS", "end", "v11");
     report_close();
+
+    /* 5 s to read the screen, then a quick reboot to the dashboard (nxdk's
+     * XLaunchXBE with no path), as the depth title does. A recompiled run
+     * is ended at the end line before this. */
+    debugPrint("Saved as %s. Back to the dashboard in 5 s.\n", report_name());
+    Sleep(5000);
+    XLaunchXBE(NULL);
+    XReboot();                                  /* if the launch returned */
     for (;;)
         Sleep(1000);
     return 0;

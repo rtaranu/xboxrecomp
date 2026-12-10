@@ -29,6 +29,16 @@ void cases_lock(void);
 void cases_irq(void);
 void cases_io(void);
 void cases_boost(void);
+void cases_prio(void);
+
+/* Reads the main thread's priority fields into slot 0-2, for cases_prio to
+ * print (cases_prio.c). Memory reads only, no kernel call. */
+void prio_snap(int slot);
+void cases_prio(void);
+
+/* Reads the main thread's priority fields into slot 0-2 (cases_prio.c):
+ * memory reads only, printed by cases_prio. */
+void prio_snap(int slot);
 
 /* The vertical blank routine's run count, or NULL if it is not connected. */
 volatile long *irq_vblank_counter(void);

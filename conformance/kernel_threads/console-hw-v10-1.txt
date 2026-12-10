@@ -1,0 +1,624 @@
+KERNEL_THREADS begin v10
+atomic.plain.inc invariant ok total=0x02000000
+atomic.plain.dec invariant ok total=0xfe000000
+atomic.plain.add invariant ok total=0x06000000
+WATCH atomic.plain.sub 952 972 857 400
+atomic.plain.sub invariant ok total=0xfa000000
+atomic.plain.xadd invariant ok total=0x02000000
+WATCH atomic.plain.cmpxchg 1599 1387 1267 1267
+atomic.plain.cmpxchg invariant ok total=0x02000000
+atomic.plain.or_and invariant ok misses=0 word=0
+WATCH atomic.plain.xor 671 672 448 423
+atomic.plain.xor invariant ok misses=0 word=0
+WATCH atomic.plain.bts_btr 1985 1995 1995 1801
+atomic.plain.bts_btr invariant ok misses=0 word=0
+WATCH atomic.lock.inc 2029 2030 1886 1870
+atomic.lock.inc invariant ok total=0x02000000
+WATCH atomic.lock.dec 2027 1870 1870 1870
+atomic.lock.dec invariant ok total=0xfe000000
+WATCH atomic.lock.add 1866 1870 1870 1854
+atomic.lock.add invariant ok total=0x06000000
+WATCH atomic.lock.sub 1864 1870 1838 1710
+atomic.lock.sub invariant ok total=0xfa000000
+WATCH atomic.lock.xadd 1540 1507 1415 1415
+atomic.lock.xadd invariant ok total=0x02000000
+WATCH atomic.lock.cmpxchg 898 900 797 797
+atomic.lock.cmpxchg invariant ok total=0x02000000
+WATCH atomic.lock.cmpxchg8b 148 83 61 61
+WATCH atomic.lock.cmpxchg8b 1200 1199 1200 1170
+atomic.lock.cmpxchg8b invariant ok total=0x0000000101f00000
+WATCH atomic.lock.or_and 162 146 146 146
+WATCH atomic.lock.or_and 846 849 844 795
+WATCH atomic.lock.or_and 1550 1523 1498 1498
+atomic.lock.or_and invariant ok misses=0 word=0
+WATCH atomic.lock.xor 163 146 146 146
+WATCH atomic.lock.xor 846 849 844 795
+WATCH atomic.lock.xor 1550 1523 1498 1498
+atomic.lock.xor invariant ok misses=0 word=0
+WATCH atomic.lock.bts_btr 244 219 219 219
+WATCH atomic.lock.bts_btr 1270 1274 1266 1193
+atomic.lock.bts_btr invariant ok misses=0 word=0
+WATCH atomic.xchg.spinlock 278 0 0 0
+WATCH atomic.xchg.spinlock 381 621 621 207
+WATCH atomic.xchg.spinlock 1302 621 621 724
+WATCH atomic.xchg.spinlock 2048 1345 621 724
+WATCH atomic.xchg.spinlock 2048 2048 2048 1070
+atomic.xchg.spinlock invariant ok inside_together=0 total=0x02000000
+WATCH who.low_never_runs 40 0
+who.low_never_runs invariant ok low_during_spin=0
+WATCH who.raise_priority_lock 24 24 24 54336493
+WATCH who.raise_priority_lock 74 74 74 159942699
+WATCH who.raise_priority_lock 125 125 125 265549158
+WATCH who.raise_priority_lock 175 175 175 371154366
+WATCH who.raise_priority_lock 226 226 226 476759111
+WATCH who.raise_priority_lock 276 276 276 582364400
+WATCH who.raise_priority_lock 327 327 327 687968922
+WATCH who.raise_priority_lock 377 377 377 793574178
+WATCH who.raise_priority_lock 428 428 428 899178724
+WATCH who.raise_priority_lock 479 479 479 1004783250
+WATCH who.raise_priority_lock 529 529 529 1110387734
+WATCH who.raise_priority_lock 580 580 580 1215991582
+WATCH who.raise_priority_lock 630 630 630 1321595954
+WATCH who.raise_priority_lock 681 681 681 1427199634
+WATCH who.raise_priority_lock 731 731 731 1532804235
+WATCH who.raise_priority_lock 782 782 782 1638408073
+WATCH who.raise_priority_lock 832 832 832 1744012565
+WATCH who.raise_priority_lock 883 883 883 1849616422
+WATCH who.raise_priority_lock 934 934 934 1955220326
+WATCH who.raise_priority_lock 984 984 984 2060824670
+WATCH who.raise_priority_lock 1035 1035 1035 2166428483
+WATCH who.raise_priority_lock 1085 1085 1085 2272030784
+WATCH who.raise_priority_lock 1136 1136 1136 2377632365
+WATCH who.raise_priority_lock 1186 1186 1186 2483234853
+WATCH who.raise_priority_lock 1237 1237 1237 2588892380
+WATCH who.raise_priority_lock 1287 1287 1287 2694181289
+WATCH who.raise_priority_lock 1338 1338 1338 2799783089
+WATCH who.raise_priority_lock 1388 1388 1388 2905385530
+WATCH who.raise_priority_lock 1439 1439 1439 3010987298
+WATCH who.raise_priority_lock 1489 1489 1489 3116589691
+WATCH who.raise_priority_lock 1540 1540 1540 3222191543
+WATCH who.raise_priority_lock 1591 1591 1591 3327793372
+WATCH who.raise_priority_lock 1641 1641 1641 3433395885
+WATCH who.raise_priority_lock 1692 1692 1692 3538997733
+WATCH who.raise_priority_lock 1742 1742 1742 3644600264
+WATCH who.raise_priority_lock 1793 1793 1793 3750198585
+WATCH who.raise_priority_lock 1843 1843 1843 3855800875
+WATCH who.raise_priority_lock 1894 1894 1894 3961402653
+WATCH who.raise_priority_lock 1944 1944 1944 4067005031
+WATCH who.raise_priority_lock 1995 1995 1995 4172606846
+WATCH who.raise_priority_lock 2045 2045 2045 4278209383
+WATCH who.raise_priority_lock 2096 2096 2096 88843576
+WATCH who.raise_priority_lock 2147 2147 2147 194446629
+WATCH who.raise_priority_lock 2197 2197 2197 300050013
+WATCH who.raise_priority_lock 2248 2248 2248 405652427
+WATCH who.raise_priority_lock 2298 2298 2298 511255646
+WATCH who.raise_priority_lock 2349 2349 2349 616858202
+WATCH who.raise_priority_lock 2399 2399 2399 722461356
+WATCH who.raise_priority_lock 2450 2450 2450 828015114
+WATCH who.raise_priority_lock 2500 2500 2500 933409171
+WATCH who.raise_priority_lock 2551 2551 2551 1039011560
+WATCH who.raise_priority_lock 2601 2601 2601 1144614049
+WATCH who.raise_priority_lock 2652 2652 2652 1250215816
+WATCH who.raise_priority_lock 2703 2703 2703 1355817656
+WATCH who.raise_priority_lock 2753 2753 2753 1461420251
+WATCH who.raise_priority_lock 2804 2804 2804 1567022073
+WATCH who.raise_priority_lock 2854 2854 2854 1672624442
+WATCH who.raise_priority_lock 2905 2905 2905 1778226271
+WATCH who.raise_priority_lock 2955 2955 2955 1883828771
+WATCH who.raise_priority_lock 3006 3006 3006 1989430582
+WATCH who.raise_priority_lock 3056 3056 3056 2095032858
+WATCH who.raise_priority_lock 3107 3107 3107 2200634464
+WATCH who.raise_priority_lock 3157 3157 3157 2306236856
+WATCH who.raise_priority_lock 3208 3208 3208 2411838620
+WATCH who.raise_priority_lock 3258 3258 3258 2517440886
+WATCH who.raise_priority_lock 3309 3309 3309 2623042614
+WATCH who.raise_priority_lock 3359 3359 3359 2728644992
+WATCH who.raise_priority_lock 3410 3410 3410 2834246893
+WATCH who.raise_priority_lock 3460 3460 3460 2939849141
+WATCH who.raise_priority_lock 3511 3511 3511 3045450813
+WATCH who.raise_priority_lock 3561 3561 3561 3151053149
+WATCH who.raise_priority_lock 3612 3612 3612 3256550500
+WATCH who.raise_priority_lock 3662 3662 3662 3362208714
+WATCH who.raise_priority_lock 3713 3713 3713 3467601396
+WATCH who.raise_priority_lock 3763 3763 3763 3573203812
+WATCH who.raise_priority_lock 3814 3814 3814 3678701121
+WATCH who.raise_priority_lock 3864 3864 3864 3784303608
+WATCH who.raise_priority_lock 3915 3915 3915 3889905264
+WATCH who.raise_priority_lock 3965 3965 3965 3995507734
+WATCH who.raise_priority_lock 4016 4016 4016 4101109514
+WATCH who.raise_priority_lock 4066 4066 4066 4206711845
+WATCH who.raise_priority_lock 4117 4117 4117 17346224
+WATCH who.raise_priority_lock 4167 4167 4167 122950152
+WATCH who.raise_priority_lock 4218 4218 4218 228552446
+WATCH who.raise_priority_lock 4269 4269 4269 334154988
+WATCH who.raise_priority_lock 4319 4319 4319 439758185
+WATCH who.raise_priority_lock 4370 4370 4370 545360668
+WATCH who.raise_priority_lock 4420 4420 4420 650963832
+WATCH who.raise_priority_lock 4471 4471 4471 756566165
+WATCH who.raise_priority_lock 4521 4521 4521 862169513
+WATCH who.raise_priority_lock 4572 4572 4572 967772052
+WATCH who.raise_priority_lock 4622 4622 4622 1073375310
+WATCH who.raise_priority_lock 4673 4673 4673 1178977084
+WATCH who.raise_priority_lock 4724 4724 4724 1284578978
+WATCH who.raise_priority_lock 4774 4774 4774 1390181562
+WATCH who.raise_priority_lock 4825 4825 4825 1495783469
+WATCH who.raise_priority_lock 4875 4875 4875 1601337161
+WATCH who.raise_priority_lock 4926 4926 4926 1706729889
+WATCH who.raise_priority_lock 4976 4976 4976 1812332422
+WATCH who.raise_priority_lock 5027 5027 5027 1917934350
+WATCH who.raise_priority_lock 5077 5077 5077 2023536769
+WATCH who.raise_priority_lock 5128 5128 5128 2129138649
+WATCH who.raise_priority_lock 5178 5178 5178 2234741006
+WATCH who.raise_priority_lock 5229 5229 5229 2340342848
+WATCH who.raise_priority_lock 5279 5279 5279 2445945231
+WATCH who.raise_priority_lock 5330 5330 5330 2551547194
+WATCH who.raise_priority_lock 5380 5380 5380 2657149522
+WATCH who.raise_priority_lock 5431 5431 5431 2762748009
+WATCH who.raise_priority_lock 5481 5481 5481 2868350469
+WATCH who.raise_priority_lock 5532 5532 5532 2973952269
+WATCH who.raise_priority_lock 5582 5582 5582 3079554755
+WATCH who.raise_priority_lock 5633 5633 5633 3185156502
+WATCH who.raise_priority_lock 5683 5683 5683 3290758885
+WATCH who.raise_priority_lock 5734 5734 5734 3396256191
+WATCH who.raise_priority_lock 5784 5784 5784 3501858800
+WATCH who.raise_priority_lock 5835 5835 5835 3607460340
+WATCH who.raise_priority_lock 5886 5886 5886 3713062120
+WATCH who.raise_priority_lock 5936 5936 5936 3818664551
+WATCH who.raise_priority_lock 5987 5987 5987 3924266429
+WATCH who.raise_priority_lock 6037 6037 6037 4029868951
+WATCH who.raise_priority_lock 6088 6088 6088 4135526413
+WATCH who.raise_priority_lock 6138 6138 6138 4240815227
+WATCH who.raise_priority_lock 6189 6189 6189 51449832
+WATCH who.raise_priority_lock 6239 6239 6239 157053761
+WATCH who.raise_priority_lock 6290 6290 6290 262656405
+WATCH who.raise_priority_lock 6340 6340 6340 368259565
+WATCH who.raise_priority_lock 6391 6391 6391 473862019
+WATCH who.raise_priority_lock 6441 6441 6441 579465140
+WATCH who.raise_priority_lock 6492 6492 6492 685067486
+WATCH who.raise_priority_lock 6543 6543 6543 790670017
+WATCH who.raise_priority_lock 6593 6593 6593 896273292
+WATCH who.raise_priority_lock 6644 6644 6644 1001875840
+WATCH who.raise_priority_lock 6694 6694 6694 1107478278
+WATCH who.raise_priority_lock 6745 6745 6745 1213080110
+WATCH who.raise_priority_lock 6795 6795 6795 1318682691
+WATCH who.raise_priority_lock 6846 6846 6846 1424284635
+WATCH who.raise_priority_lock 6896 6896 6896 1529887004
+WATCH who.raise_priority_lock 6947 6947 6947 1635488749
+WATCH who.raise_priority_lock 6997 6997 6997 1741091249
+WATCH who.raise_priority_lock 7048 7048 7048 1846693161
+WATCH who.raise_priority_lock 7098 7098 7098 1952295569
+WATCH who.raise_priority_lock 7149 7149 7149 2057897306
+WATCH who.raise_priority_lock 7199 7199 7199 2163499829
+WATCH who.raise_priority_lock 7250 7250 7250 2269101689
+WATCH who.raise_priority_lock 7300 7300 7300 2374655418
+WATCH who.raise_priority_lock 7351 7351 7351 2480048010
+WATCH who.raise_priority_lock 7401 7401 7401 2585650453
+WATCH who.raise_priority_lock 7452 7452 7452 2691147739
+WATCH who.raise_priority_lock 7502 7502 7502 2796750395
+WATCH who.raise_priority_lock 7553 7553 7553 2902352276
+WATCH who.raise_priority_lock 7603 7603 7603 3007954805
+WATCH who.raise_priority_lock 7654 7654 7654 3113556611
+WATCH who.raise_priority_lock 7705 7705 7705 3219158507
+WATCH who.raise_priority_lock 7755 7755 7755 3324761048
+WATCH who.raise_priority_lock 7806 7806 7806 3430362939
+WATCH who.raise_priority_lock 7856 7856 7856 3535965433
+WATCH who.raise_priority_lock 7907 7907 7907 3641567223
+WATCH who.raise_priority_lock 7957 7957 7957 3747169818
+WATCH who.raise_priority_lock 8008 8008 8008 3852771739
+WATCH who.raise_priority_lock 8058 8058 8058 3958374197
+WATCH who.raise_priority_lock 8109 8109 8109 4063976038
+WATCH who.raise_priority_lock 8159 8159 8159 4169578336
+WATCH who.raise_priority_lock 8210 8210 8210 4275179885
+WATCH who.raise_priority_lock 8261 8261 8261 85814489
+WATCH who.raise_priority_lock 8311 8311 8311 191418219
+WATCH who.raise_priority_lock 8362 8362 8362 297020716
+WATCH who.raise_priority_lock 8412 8412 8412 402623904
+WATCH who.raise_priority_lock 8463 8463 8463 508226426
+WATCH who.raise_priority_lock 8513 8513 8513 613780783
+WATCH who.raise_priority_lock 8563 8563 8563 719174770
+WATCH who.raise_priority_lock 8614 8614 8614 824777142
+WATCH who.raise_priority_lock 8664 8664 8664 930380371
+WATCH who.raise_priority_lock 8715 8715 8715 1035982691
+WATCH who.raise_priority_lock 8765 8765 8765 1141480663
+WATCH who.raise_priority_lock 8816 8816 8816 1247082276
+WATCH who.raise_priority_lock 8867 8867 8867 1352684120
+WATCH who.raise_priority_lock 8917 8917 8917 1458286580
+WATCH who.raise_priority_lock 8968 8968 8968 1563888432
+WATCH who.raise_priority_lock 9018 9018 9018 1669490968
+WATCH who.raise_priority_lock 9069 9069 9069 1775092751
+WATCH who.raise_priority_lock 9119 9119 9119 1880691880
+WATCH who.raise_priority_lock 9170 9170 9170 1986293723
+WATCH who.raise_priority_lock 9220 9220 9220 2091896270
+WATCH who.raise_priority_lock 9271 9271 9271 2197498006
+WATCH who.raise_priority_lock 9322 9322 9322 2303099874
+WATCH who.raise_priority_lock 9372 9372 9372 2408702267
+WATCH who.raise_priority_lock 9423 9423 9423 2514304206
+WATCH who.raise_priority_lock 9473 9473 9473 2619906679
+WATCH who.raise_priority_lock 9524 9524 9524 2725508482
+WATCH who.raise_priority_lock 9574 9574 9574 2831110777
+WATCH who.raise_priority_lock 9625 9625 9625 2936712660
+WATCH who.raise_priority_lock 9675 9675 9675 3042315108
+WATCH who.raise_priority_lock 9726 9726 9726 3147868106
+WATCH who.raise_priority_lock 9776 9776 9776 3253261489
+WATCH who.raise_priority_lock 9827 9827 9827 3358863394
+WATCH who.raise_priority_lock 9877 9877 9877 3464465844
+WATCH who.raise_priority_lock 9928 9928 9928 3570067783
+WATCH who.raise_priority_lock 9978 9978 9978 3675565799
+WATCH who.raise_priority_lock 10029 10029 10029 3781167568
+WATCH who.raise_priority_lock 10079 10079 10079 3886768056
+WATCH who.raise_priority_lock 10130 10130 10130 3992367785
+WATCH who.raise_priority_lock 10180 10180 10180 4097968134
+WATCH who.raise_priority_lock 10231 10231 10231 4203567830
+WATCH who.raise_priority_lock 10281 10281 10281 14200925
+WATCH who.raise_priority_lock 10332 10332 10332 119802055
+WATCH who.raise_priority_lock 10382 10382 10382 225403053
+WATCH who.raise_priority_lock 10433 10433 10433 331003135
+WATCH who.raise_priority_lock 10484 10484 10484 436603459
+WATCH who.raise_priority_lock 10534 10534 10534 542204468
+WATCH who.raise_priority_lock 10585 10585 10585 647804855
+WATCH who.raise_priority_lock 10635 10635 10635 753405909
+WATCH who.raise_priority_lock 10686 10686 10686 859006207
+WATCH who.raise_priority_lock 10736 10736 10736 964607211
+WATCH who.raise_priority_lock 10787 10787 10787 1070207651
+WATCH who.raise_priority_lock 10837 10837 10837 1175808061
+WATCH who.raise_priority_lock 10888 10888 10888 1281407697
+WATCH who.raise_priority_lock 10938 10938 10938 1386959332
+WATCH who.raise_priority_lock 10989 10989 10989 1492349839
+WATCH who.raise_priority_lock 11039 11039 11039 1597950256
+WATCH who.raise_priority_lock 11090 11090 11090 1703445465
+WATCH who.raise_priority_lock 11140 11140 11140 1809045861
+WATCH who.raise_priority_lock 11191 11191 11191 1914645575
+WATCH who.raise_priority_lock 11241 11241 11241 2020245994
+WATCH who.raise_priority_lock 11292 11292 11292 2125845790
+WATCH who.raise_priority_lock 11342 11342 11342 2231446274
+WATCH who.raise_priority_lock 11393 11393 11393 2337046054
+WATCH who.raise_priority_lock 11443 11443 11443 2442646502
+WATCH who.raise_priority_lock 11494 11494 11494 2548246131
+WATCH who.raise_priority_lock 11545 11545 11545 2653846018
+WATCH who.raise_priority_lock 11595 11595 11595 2759446531
+WATCH who.raise_priority_lock 11646 11646 11646 2865046440
+WATCH who.raise_priority_lock 11696 11696 11696 2970646924
+WATCH who.raise_priority_lock 11747 11747 11747 3076246805
+WATCH who.raise_priority_lock 11797 11797 11797 3181847309
+WATCH who.raise_priority_lock 11848 11848 11848 3287447219
+WATCH who.raise_priority_lock 11898 11898 11898 3393047694
+WATCH who.raise_priority_lock 11949 11949 11949 3498647458
+WATCH who.raise_priority_lock 11999 11999 11999 3604143369
+WATCH who.raise_priority_lock 12050 12050 12050 3709743122
+WATCH who.raise_priority_lock 12100 12100 12100 3815343360
+WATCH who.raise_priority_lock 12151 12151 12151 3920998539
+WATCH who.raise_priority_lock 12201 12201 12201 4026285365
+WATCH who.raise_priority_lock 12252 12252 12252 4131885043
+WATCH who.raise_priority_lock 12302 12302 12302 4237485539
+WATCH who.raise_priority_lock 12353 12353 12353 48117949
+WATCH who.raise_priority_lock 12403 12403 12403 153719770
+WATCH who.raise_priority_lock 12454 12454 12454 259320166
+WATCH who.raise_priority_lock 12505 12505 12505 364920739
+WATCH who.raise_priority_lock 12555 12555 12555 470521777
+WATCH who.raise_priority_lock 12606 12606 12606 577579461
+WATCH who.raise_priority_lock 12657 12657 12657 684016103
+WATCH who.raise_priority_lock 12708 12708 12708 789616703
+WATCH who.raise_priority_lock 12758 12758 12758 895217878
+WATCH who.raise_priority_lock 12809 12809 12809 1000818562
+WATCH who.raise_priority_lock 12859 12859 12859 1106418913
+WATCH who.raise_priority_lock 12910 12910 12910 1212018705
+WATCH who.raise_priority_lock 12960 12960 12960 1317619084
+WATCH who.raise_priority_lock 13011 13011 13011 1423218834
+WATCH who.raise_priority_lock 13061 13061 13061 1528819289
+WATCH who.raise_priority_lock 13112 13112 13112 1634419021
+WATCH who.raise_priority_lock 13162 13162 13162 1740019477
+WATCH who.raise_priority_lock 13213 13213 13213 1845514848
+WATCH who.raise_priority_lock 13263 13263 13263 1951115281
+WATCH who.raise_priority_lock 13314 13314 13314 2056714985
+WATCH who.raise_priority_lock 13365 13365 13365 2162370501
+WATCH who.raise_priority_lock 13415 13415 13415 2267657330
+WATCH who.raise_priority_lock 13466 13466 13466 2373257149
+WATCH who.raise_priority_lock 13516 13516 13516 2478857824
+WATCH who.raise_priority_lock 13567 13567 13567 2584457692
+WATCH who.raise_priority_lock 13617 13617 13617 2690058291
+WATCH who.raise_priority_lock 13668 13668 13668 2795658196
+WATCH who.raise_priority_lock 13718 13718 13718 2901258741
+WATCH who.raise_priority_lock 13769 13769 13769 3006858483
+WATCH who.raise_priority_lock 13819 13819 13819 3112458837
+WATCH who.raise_priority_lock 13870 13870 13870 3218058626
+WATCH who.raise_priority_lock 13920 13920 13920 3323659067
+WATCH who.raise_priority_lock 13971 13971 13971 3429258811
+WATCH who.raise_priority_lock 14021 14021 14021 3534859333
+WATCH who.raise_priority_lock 14072 14072 14072 3640458963
+WATCH who.raise_priority_lock 14122 14122 14122 3745954955
+WATCH who.raise_priority_lock 14173 14173 14173 3851554938
+WATCH who.raise_priority_lock 14223 14223 14223 3957155505
+WATCH who.raise_priority_lock 14274 14274 14274 4062755324
+WATCH who.raise_priority_lock 14325 14325 14325 4168355255
+WATCH who.raise_priority_lock 14375 14375 14375 4273955705
+WATCH who.raise_priority_lock 14426 14426 14426 84588245
+WATCH who.raise_priority_lock 14476 14476 14476 190190045
+WATCH who.raise_priority_lock 14527 14527 14527 295790580
+WATCH who.raise_priority_lock 14577 14577 14577 401343023
+WATCH who.raise_priority_lock 14628 14628 14628 506734494
+WATCH who.raise_priority_lock 14678 14678 14678 612335652
+WATCH who.raise_priority_lock 14729 14729 14729 717936232
+WATCH who.raise_priority_lock 14779 14779 14779 823537548
+WATCH who.raise_priority_lock 14830 14830 14830 929138243
+WATCH who.raise_priority_lock 14880 14880 14880 1034739320
+WATCH who.raise_priority_lock 14931 14931 14931 1140339049
+WATCH who.raise_priority_lock 14981 14981 14981 1245834995
+WATCH who.raise_priority_lock 15032 15032 15032 1351434850
+WATCH who.raise_priority_lock 15082 15082 15082 1457035244
+WATCH who.raise_priority_lock 15133 15133 15133 1562635031
+WATCH who.raise_priority_lock 15183 15183 15183 1668235439
+WATCH who.raise_priority_lock 15234 15234 15234 1773835080
+WATCH who.raise_priority_lock 15285 15285 15285 1879434878
+WATCH who.raise_priority_lock 15335 15335 15335 1985035305
+WATCH who.raise_priority_lock 15386 15386 15386 2090635039
+WATCH who.raise_priority_lock 15436 15436 15436 2196235402
+WATCH who.raise_priority_lock 15487 15487 15487 2301835282
+WATCH who.raise_priority_lock 15537 15537 15537 2407435652
+WATCH who.raise_priority_lock 15588 15588 15588 2513035481
+WATCH who.raise_priority_lock 15638 15638 15638 2618635813
+WATCH who.raise_priority_lock 15689 15689 15689 2724235489
+WATCH who.raise_priority_lock 15739 15739 15739 2829731398
+WATCH who.raise_priority_lock 15790 15790 15790 2935386983
+WATCH who.raise_priority_lock 15840 15840 15840 3040673740
+WATCH who.raise_priority_lock 15891 15891 15891 3146273415
+WATCH who.raise_priority_lock 15941 15941 15941 3251873902
+WATCH who.raise_priority_lock 15992 15992 15992 3357473773
+WATCH who.raise_priority_lock 16042 16042 16042 3463074347
+WATCH who.raise_priority_lock 16093 16093 16093 3568670840
+WATCH who.raise_priority_lock 16143 16143 16143 3674271164
+WATCH who.raise_priority_lock 16194 16194 16194 3779870875
+WATCH who.raise_priority_lock 16245 16245 16245 3885470724
+WATCH who.raise_priority_lock 16295 16295 16295 3991071271
+WATCH who.raise_priority_lock 16346 16346 16346 4096671085
+WATCH who.raise_priority_lock 16396 16396 16396 4202271548
+WATCH who.raise_priority_lock 16447 16447 16447 12904033
+WATCH who.raise_priority_lock 16497 16497 16497 118505918
+WATCH who.raise_priority_lock 16548 16548 16548 224001808
+WATCH who.raise_priority_lock 16598 16598 16598 329602928
+WATCH who.raise_priority_lock 16649 16649 16649 435203409
+WATCH who.raise_priority_lock 16699 16699 16699 540804481
+WATCH who.raise_priority_lock 16750 16750 16750 646404941
+WATCH who.raise_priority_lock 16800 16800 16800 752006031
+WATCH who.raise_priority_lock 16851 16851 16851 857606239
+WATCH who.raise_priority_lock 16901 16901 16901 963207299
+WATCH who.raise_priority_lock 16952 16952 16952 1068807624
+WATCH who.raise_priority_lock 17003 17003 17003 1174358614
+WATCH who.raise_priority_lock 17053 17053 17053 1279749945
+WATCH who.raise_priority_lock 17103 17103 17103 1385350551
+WATCH who.raise_priority_lock 17154 17154 17154 1490950044
+WATCH who.raise_priority_lock 17204 17204 17204 1596550489
+WATCH who.raise_priority_lock 17255 17255 17255 1702150090
+WATCH who.raise_priority_lock 17305 17305 17305 1807750486
+WATCH who.raise_priority_lock 17356 17356 17356 1913245618
+WATCH who.raise_priority_lock 17407 17407 17407 2018845550
+WATCH who.raise_priority_lock 17457 17457 17457 2124446012
+WATCH who.raise_priority_lock 17508 17508 17508 2230046014
+WATCH who.raise_priority_lock 17558 17558 17558 2335646433
+WATCH who.raise_priority_lock 17609 17609 17609 2441246264
+WATCH who.raise_priority_lock 17659 17659 17659 2546846777
+WATCH who.raise_priority_lock 17710 17710 17710 2652446646
+WATCH who.raise_priority_lock 17760 17760 17760 2758046686
+WATCH who.raise_priority_lock 17811 17811 17811 2863646572
+WATCH who.raise_priority_lock 17861 17861 17861 2969247143
+WATCH who.raise_priority_lock 17912 17912 17912 3074847002
+WATCH who.raise_priority_lock 17962 17962 17962 3180447512
+WATCH who.raise_priority_lock 18013 18013 18013 3286047433
+WATCH who.raise_priority_lock 18063 18063 18063 3391543256
+WATCH who.raise_priority_lock 18114 18114 18114 3497142977
+WATCH who.raise_priority_lock 18164 18164 18164 3602743542
+WATCH who.raise_priority_lock 18215 18215 18215 3708398882
+WATCH who.raise_priority_lock 18265 18265 18265 3813685758
+WATCH who.raise_priority_lock 18316 18316 18316 3919285687
+WATCH who.raise_priority_lock 18367 18367 18367 4024885349
+WATCH who.raise_priority_lock 18417 18417 18417 4130485855
+WATCH who.raise_priority_lock 18468 18468 18468 4236085742
+WATCH who.raise_priority_lock 18518 18518 18518 46718844
+WATCH who.raise_priority_lock 18569 18569 18569 152319947
+WATCH who.raise_priority_lock 18619 18619 18619 257921036
+WATCH who.raise_priority_lock 18670 18670 18670 363521517
+WATCH who.raise_priority_lock 18720 18720 18720 469122689
+WATCH who.raise_priority_lock 18771 18771 18771 574618609
+WATCH who.raise_priority_lock 18821 18821 18821 680219827
+WATCH who.raise_priority_lock 18872 18872 18872 785820381
+WATCH who.raise_priority_lock 18922 18922 18922 891421545
+WATCH who.raise_priority_lock 18973 18973 18973 997022109
+WATCH who.raise_priority_lock 19023 19023 19023 1102623284
+WATCH who.raise_priority_lock 19074 19074 19074 1208222956
+WATCH who.raise_priority_lock 19124 19124 19124 1313823436
+WATCH who.raise_priority_lock 19175 19175 19175 1419422967
+WATCH who.raise_priority_lock 19226 19226 19226 1525022840
+WATCH who.raise_priority_lock 19276 19276 19276 1630623182
+WATCH who.raise_priority_lock 19327 19327 19327 1736222997
+WATCH who.raise_priority_lock 19377 19377 19377 1841823527
+WATCH who.raise_priority_lock 19428 19428 19428 1947374604
+WATCH who.raise_priority_lock 19478 19478 19478 2052661420
+WATCH who.raise_priority_lock 19528 19528 19528 2158258823
+WATCH who.raise_priority_lock 19579 19579 19579 2263858367
+WATCH who.raise_priority_lock 19630 19630 19630 2369458229
+WATCH who.raise_priority_lock 19680 19680 19680 2475058646
+WATCH who.raise_priority_lock 19731 19731 19731 2580658353
+WATCH who.raise_priority_lock 19781 19781 19781 2686258934
+WATCH who.raise_priority_lock 19832 19832 19832 2791858881
+WATCH who.raise_priority_lock 19882 19882 19882 2897459384
+WATCH who.raise_priority_lock 19933 19933 19933 3003059281
+WATCH who.raise_priority_lock 19983 19983 19983 3108659624
+who.raise_priority_lock invariant ok together=0 total=60000
+who.lower_self exact trace=mbn
+who.raise_other exact trace=mbn
+who.prio_on_waiting exact trace=mncb
+who.prio_on_suspended exact trace=mncb
+who.priority_readback exact q0=0 pri0=8 base0=8 setbase_old=0 q1=2 pri1=10 base1=10 setpri_old=10 pri2=12 base2=10 boost_pri=12 disable_old=0 disable=1 lowest_q=-2 lowest_pri=8 lowest_base=6
+who.turns_two measured turn_ticks=20 order=ABABABABABAB
+WATCH who.turns_three 1551542 1592245 1204900
+who.turns_three measured turn_ticks=20 order=ABCABCABCABC
+who.yield_level exact trace=mbn
+who.yield_below exact trace=mbn
+who.sleep0_level exact trace=mbn
+who.sleep0_below exact trace=mnb
+who.boost_on_wake exact pri=10 base=8
+wake.set_auto.above exact trace=atb
+wake.set_auto.level exact trace=abt
+wake.set_auto.below exact trace=abt
+wake.set_manual.above exact trace=atb
+wake.set_manual.level exact trace=abt
+wake.set_manual.below exact trace=abt
+wake.pulse.above exact trace=atb
+wake.pulse.level exact trace=abt
+wake.pulse.below exact trace=abt
+wake.semaphore.above exact trace=atb
+wake.semaphore.level exact trace=abt
+wake.semaphore.below exact trace=abt
+wake.mutant.above exact trace=atb
+wake.mutant.level exact trace=abt
+wake.mutant.below exact trace=abt
+wake.critical_section.above exact trace=atb
+wake.critical_section.level exact trace=abt
+wake.critical_section.below exact trace=abt
+wake.resume.above exact trace=atb
+wake.resume.level exact trace=abt
+wake.resume.below exact trace=abt
+wake.thread_end.above exact trace=aetb
+wake.thread_end.level exact trace=aebt
+wake.thread_end.below exact trace=aebt
+wake.dpc_set_auto.above exact trace=abtc
+wake.dpc_set_auto.level exact trace=abct
+wake.dpc_set_auto.below exact trace=abct
+wake.dpc_set_manual.above exact trace=abtc
+wake.dpc_set_manual.level exact trace=abct
+wake.dpc_set_manual.below exact trace=abct
+wake.dpc_pulse.above exact trace=abtc
+wake.dpc_pulse.level exact trace=abct
+wake.dpc_pulse.below exact trace=abct
+wake.dpc_semaphore.above exact trace=abtc
+wake.dpc_semaphore.level exact trace=abct
+wake.dpc_semaphore.below exact trace=abct
+wake.create.above exact trace=atb
+wake.create.level exact trace=abt
+wake.create.below exact trace=abt
+wake.timer.above exact ran_during_spin=yes
+wake.timer.level exact ran_during_spin=yes
+wake.timer.below exact ran_during_spin=no
+wake.order_same_priority exact order=xyz
+wake.order_rising_priority exact order=xyz
+wake.wait_any exact ret=0 e0=consumed e1=signaled
+wake.wait_all exact ret=0 e0=consumed e1=consumed
+wake.wait_all_one_missing exact ret=0x102 e0=signaled
+wake.signal_and_wait exact status=0x00000000
+wake.signal_then_wait exact status=0x00000102
+wake.zero_timeout exact ret=0x102 trace=abt
+wake.timeout_50ms measured ticks=51 ret=0x102
+wake.set_before_wait exact ret=0x0
+suspend.counts exact s1=0 s2=1 r1=2 r2=1 r3=0
+suspend.resume_first exact r0=0 s0=0 trace=at
+suspend.created_suspended exact before=0 after=1
+suspend.running_lower exact ran_before=yes stopped=yes ran_after=yes
+suspend.ready exact trace=at
+suspend.waiting exact trace=at
+suspend.self exact resume_ret=1 trace=sar
+suspend.owns_critical_section exact trace=halg
+suspend.owns_mutant exact trace=halg
+suspend.feeder invariant ok handled=20000 missing=0 twice=0 ended=1 found_suspended=13861 full_waits=6 drains=0
+lock.cs_contention invariant ok together=0 a=120000 b=120000 want=120000
+lock.cs_recursion exact free=1 self_try=1 held3=0 held2=0 held1=0 held0=1
+lock.cs_order exact trace=axyz
+lock.mutant_calls exact create=0x0 wait=0x0 rel1=0x0 prev1=-1 other=0xc0000046 prev_other=99 rel2=0x0 prev2=0 rel3=0xc0000046 prev3=99
+lock.mutant_abandoned exact wait=0x80 release=0x0
+lock.semaphore exact create=0x0 rel1=0x0 prev1=0 rel2=0x0 prev2=1 rel3=0xc0000047 prev3=99 waits=0,0,258 rel4=0xc0000047 prev4=99 wait4=258
+lock.inversion exact holder_ran_during_spin=no
+lock.read_write invariant ok overlaps=0 readers_together=yes
+lock.critical_region_suspend exact trace=ewal
+lock.tls_churn invariant ok mismatches=0
+irq.connect exact connected=1 vector=51 irql=23
+irq.vblank_rate measured per_1000_ticks=60
+irq.irql_readback exact passive=0 raised=2 old=0 in_dpc=2 in_isr=23
+irq.dpc_from_passive exact trace=da
+irq.dpc_from_dispatch exact trace=adb
+irq.dpc_from_dpc exact trace=12b
+irq.dpc_from_isr exact trace=id
+irq.dpc_order exact trace=123
+irq.dpc_twice_and_removed exact insert=1,0 runs=1 insert=1 remove=1,0 runs=0
+irq.timer_oneshot exact set=0,1 runs=1
+irq.timer_periodic measured runs_in_500_ticks=46
+irq.timer_cancel exact cancel=1 runs_after=0
+irq.timer_cancel_race invariant ok late_runs=0 cancelled=200
+WATCH irq.chain 33
+WATCH irq.chain 94
+irq.chain invariant ok isr=120 dpc=120 thread=120 ahead=0
+irq.spin_for_isr exact ended=yes
+irq.cli_sti invariant ok shared=575875 want=575875 isr_adds=60
+irq.synchronize_execution invariant ok shared=555691 want=555691 isr_adds=60
+irq.dispatch_list invariant ok broken=0 dpcs=250
+irq.isr_list invariant ok pushed=3840 popped=3840
+irq.raise_masks exact at_own=0 at_lower=1 below=yes
+irq.clock_in_isr exact ticks_in_5ms=yes
+irq.dpc_after_isr exact trace=ird dpc_irql=2
+irq.dpc_from_device_level exact trace=abdc
+irq.interrupt_flag exact start=1 inner=0 after_inner=0 after_outer=1
+irq.pushfd_cli_popfd invariant ok shared=553687 want=553687 isr_adds=60
+irq.after_popfd exact vblank_within_500_ticks=yes
+io.spin_on_vblank_word exact lower_ran=no
+io.spin_on_vblank_word.ticks measured ticks=490
+io.stall_processor exact lower_ran=no
+io.stall_processor.ticks measured ticks=302
+io.counter_busy_wait exact lower_ran=no
+io.counter_busy_wait.ticks measured ticks=301
+io.kick_flush exact lower_ran=no
+io.kick_flush.ticks measured ticks=4
+io.kick_flush.cleared exact timeouts=0
+io.kick_flush.longest measured us=5
+io.read_plain exact lower_ran=yes
+io.read_plain.ticks measured ticks=352
+io.read_plain.data invariant ok bad=0
+io.read_with_event exact status=0x0 iosb=0x0 info=65536 event=set data=ok
+io.read_with_apc exact status=0x0 before_wait=4 wait1=0x102 after1=4 wait2=0x102 after2=4 bad=0
+io.apc_alertable_wait exact queue=0x0 wait=0xc0 trace=rwa
+io.apc_plain_wait exact queue=0x0 wait=0x0 trace=aw
+io.apc_running exact queue=0x0 wait=0xffffffff trace=awrs
+io.sleep_1ms measured ticks_per_100=200
+io.sleep_0 measured ticks_per_10000=2
+boost.after_wait exact base=8 sleep=8 join=8 event=9 kevent0=8 kevent2=10 resume=8
+boost.decay exact seq=12,11,10,9,8
+boost.decay.ticks measured at1=14 at2=34 at3=54 at4=74
+WATCH boost.decay_shared 6317457 3865916
+boost.decay_shared exact seq=12,11,10,9,8
+boost.decay_shared.ticks measured at1=14 at2=34 at3=54 at4=91
+boost.resume.above exact trace=atb caller_pri=8 caller_base=8 cleared=-
+boost.resume.above.caller_noboost exact trace=atb caller_pri=8 caller_base=8 cleared=yes
+boost.create.above exact trace=abt caller_pri=8 caller_base=7 cleared=-
+boost.create.above.caller_noboost exact trace=atb caller_pri=7 caller_base=7 cleared=yes
+boost.dpc_set.level.inc1 exact trace=abtc waiter_pri=9 caller_pri=8
+boost.dpc_set.level.inc1.waiter_noboost exact trace=abct waiter_pri=8 caller_pri=9
+boost.dpc_set.level.inc0 exact trace=abct waiter_pri=8 caller_pri=9
+boost.set.level.inc0 exact trace=abt waiter_pri=8 caller_pri=8
+boost.set.level.inc2 exact trace=atb waiter_pri=10 caller_pri=9
+boost.set.level.inc2.waiter_noboost exact trace=abt waiter_pri=8 caller_pri=9
+boost.after_io exact main=8 write=9 flush=9 read=9 dbgprint=8 screen=8
+prio.main.entry exact pri=8 base=8 dec=0 disable=0 sat=0
+prio.main.opened exact pri=9 base=8 dec=0 disable=0 sat=0
+prio.main.begun exact pri=9 base=8 dec=0 disable=0 sat=0
+prio.main.at_prio exact pri=8 base=8 dec=0 disable=0 sat=0
+prio.call.write exact cleared=yes before=8 after=9 base=8 dec=0 disable=0
+prio.call.write.ticks measured call=0 drop=14 q_before=60 q_after=40
+prio.call.flush exact cleared=yes before=8 after=9 base=8 dec=0 disable=0
+prio.call.flush.ticks measured call=30 drop=14 q_before=60 q_after=40
+prio.call.read exact cleared=yes before=8 after=9 base=8 dec=0 disable=0
+prio.call.read.ticks measured call=20 drop=17 q_before=60 q_after=50
+prio.call.dbgprint exact cleared=yes before=8 after=8 base=8 dec=0 disable=0
+prio.call.dbgprint.ticks measured call=0 drop=0 q_before=60 q_after=60
+prio.call.screen exact cleared=yes before=8 after=8 base=8 dec=0 disable=0
+prio.call.screen.ticks measured call=0 drop=0 q_before=60 q_after=60
+prio.call.line exact cleared=yes before=8 after=9 base=8 dec=0 disable=0
+prio.call.line.ticks measured call=5 drop=7 q_before=60 q_after=20
+prio.call.join exact cleared=yes before=8 after=8 base=8 dec=0 disable=0
+prio.call.join.ticks measured call=0 drop=0 q_before=60 q_after=50
+prio.call.sleep0 exact cleared=yes before=8 after=8 base=8 dec=0 disable=0
+prio.call.sleep0.ticks measured call=0 drop=0 q_before=50 q_after=50
+prio.call.sleep1 exact cleared=yes before=8 after=8 base=8 dec=0 disable=0
+prio.call.sleep1.ticks measured call=2 drop=0 q_before=50 q_after=40
+prio.line.before exact cleared=yes pri=8 base=8
+prio.line.after exact pri=8 base=8 dec=0
+prio.line.after.ticks measured call=11 drop=0
+prio.base.main_boosted exact cleared=yes write=9/8 down=8/7 back=9/8
+prio.base.main_plain exact cleared=yes start=8/8 down=7/7 back=8/8
+prio.base.fresh_boosted exact woken=12/8 down=11/7 back=12/8 up2=14/10 back=12/8
+KERNEL_THREADS end v10
