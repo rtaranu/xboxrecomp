@@ -156,7 +156,7 @@ measures.
 | A wait with a zero timeout keeps the CPU. | `wake.zero_timeout` |
 | Nothing is done about priority inversion. | `lock.inversion` |
 | A wake's increment raises a thread that allows boosts to its base plus the increment: Win32 `SetEvent` 1, `KeSetEvent` its argument; a sleep, a thread's end and a resume 0. File reads, writes and flushes boost the caller by 1. | `boost.after_wait`, `boost.after_io` |
-| A boost wears off one step at each quantum's end, the first 14 ticks after the wake; lowering the base keeps it on top. | `boost.decay`, `boost.create.above` |
+| A boost wears off one step at each quantum's end, the first 14 ticks after the wake; a base change keeps it on top. | `boost.decay`, `prio.base.*` |
 
 The title's README lists every case and where the runtime still differs
 from the hardware.
@@ -165,11 +165,11 @@ from the hardware.
 
 | Limit | Effect | Where to look |
 |---|---|---|
-| The quantum drains only while another thread is ready. | | `kernel_cpu.c` |
+| The quantum drains only while another thread is ready or the owner carries a boost; a wait charges it 10 units where the console charges a file write or flush 20. `Quantum` is not kept in the guest thread object. | `prio.call.*.ticks` | `kernel_cpu.c` |
 | A thread woken by a device thread, by a thread's end, or out of a wait for all of several objects is ready when its host wait returns, not at the instruction that woke it. | `wake.thread_end.above` | `kernel_cpu.c` |
 | A boost reaches only the threads that came back from their host waits within the signaller's 2 ms; a wake from a DPC on an idle holder carries no boost. | | `kernel_cpu.c` |
 | A signal whose waiter does not wake (a lost pulse, a wait that timed out at that moment) costs the signaller the full 2 ms. | latency | `kernel_cpu.c` |
-| The main thread's priority differs from the hardware's after its own file I/O. | eight cases of the kernel_threads title | not looked into |
+| Opening or creating a file does not boost the caller; on the console something in opening the title's results file boosts it by 1 (which call is not known yet). | `prio.main.opened`, `begun` | `kernel_cpu.c` (`io_boosts`) |
 | A routine a guest thread runs inside a kernel call for over 3 ms can lose the CPU under it. | | `kernel_cpu.c` |
 | Every change of level takes the CPU's lock. | cost only | `kernel_hal.c` |
 | A routine waits for the owner's next safe point. A loop with no back edge (hand-written C in a game) holds it off; after a second the log names the thread (`[CPU] thread ... has been ready for 1 s`). | interrupt latency | the game's code |
@@ -227,8 +227,12 @@ and the count of device waits.
 One homebrew XBE made with nxdk (no XDK code), in
 `conformance/kernel_threads/`. The same XBE runs on the console and
 through the recompiler, and `compare.py` compares the runs line by line.
-The reference is a real Xbox (`console-hw-5101.txt`); the runtime matches
-it in 154 of 168 cases. The README has the build and run commands, every
+The reference is a real Xbox (`console-hw-v11.txt`); the runtime matches
+it in 161 of the 168 scheduling cases and 17 of the 28 `prio.*` probes.
+Since v11 the title keeps its result lines in memory until the end:
+writing them as it went boosted the main thread, and on the console
+drawing a line took long enough to wear that boost off, so cases depended
+on the CPU's speed. The README has the build and run commands, every
 case's result, and the open findings. The recompiled runs come from
 Pressure Cooker, a local lifting project laid out as a game.
 
@@ -252,7 +256,8 @@ case.
 | Interrupt level, DPCs and interrupts, on the GPU's real vertical blank | 4 | `cases_irq.c` | 17 | 2 | 7 |
 | Device waits, blocking calls and APCs | 2, 3 | `cases_io.c` | 11 | 8 | 1 |
 | Boosts | 3, 5 | `cases_boost.c` | 14 | 2 | |
-| **All** | | | **119** | **15** | **34** |
+| The main thread's own priority around each call (probes) | 3, 5 | `cases_prio.c` | 18 | 10 | |
+| **All** | | | **137** | **25** | **34** |
 
 It does not cover XDK library code (the cases copy the shape of KickOff and
 DirectSound's lists, not their code), code as MSVC writes it (only the

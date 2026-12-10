@@ -65,23 +65,27 @@ cases after it.
 
 ## Console reference
 
-    python compare.py console=console-hw-5101.txt one=<results>
+    python compare.py console=console-hw-v11.txt one=<results>
 
-`console-hw-5101.txt` holds the v9 title's lines (168 cases) from a real
-Xbox, 2026-12-08: revision 1.4, retail kernel 1.0.5101.1, stock hard disk,
-softmodded with Rocky5 1.3.0 (what the softmod patches in memory is not
-checked). It is the first of five runs. It was recorded before the rename:
-only its banner lines were changed, from `STRESS` to `KERNEL_THREADS`
-(compare.py skips banners); every case line is as the console printed it.
-
-**The five runs** agree in all 119 `exact` lines and all 34 `invariant`
-verdicts. Only four measured values move, by a tick or two
-(`io.spin_on_vblank_word.ticks` 487-491, `io.stall_processor.ticks`
-301-302, `io.counter_busy_wait.ticks` 300-301, `io.read_plain.ticks`
-352-353), and the loop counts in the payloads of `irq.cli_sti`,
+`console-hw-v11.txt` holds the v11 title's lines (196 cases: v9's 168 and
+v10's 28 `prio.*`) from a real Xbox, 2026-12-09: revision 1.4, retail
+kernel 1.0.5101.1, stock hard disk, softmodded with Rocky5 1.3.0 (what the
+softmod patches in memory is not checked). It is the first of three runs,
+which agree in every `exact` line and `invariant` verdict. Measured values
+move by a tick or two (`io.spin_on_vblank_word.ticks` 499-500,
+`io.counter_busy_wait.ticks` 300-301, `io.kick_flush.ticks` 3-4,
+`prio.call.*.ticks` `call=` by 1-2), `io.read_plain.ticks` by more
+(421-437), and so do the loop counts in the payloads of
 `irq.synchronize_execution` and `irq.pushfd_cli_popfd`.
 
-**v11 needs its own reference.** Up to v10 each result line was written,
+Older references, for older title versions only:
+
+| File | Title | Runs |
+|---|---|---|
+| `console-hw-5101.txt` | v9, 2026-12-08 | the first of five, which agree in every `exact` line and `invariant` verdict. Recorded before the rename: only its banner lines were changed, from `STRESS` to `KERNEL_THREADS`. |
+| `console-hw-v10-1.txt` | v10, 2026-12-09 | one run; its v9 lines all equal `console-hw-5101.txt` |
+
+**Why v11 needed its own reference.** Up to v10 each result line was written,
 flushed and drawn on the screen as its case ended. The write boosts the
 main thread by 1, and on the console drawing the line takes about 11
 ticks of its quantum, often enough to wear the boost off again (v10's
@@ -93,49 +97,46 @@ cases differ (`who.sleep0_level`, `wake.resume.above`, `wake.create.above`,
 `boost.set.level.inc0`, `boost.after_io`). In the v10 probes the runtime
 and the console followed the same rules: the I/O boost, its wearing off
 and a base change. Since v11 the lines wait in memory until the end
-(`report.c`), so every case starts unboosted. Cases where the console's
-main thread used to be at 9 then change, on the console too:
-`console-hw-5101.txt` stays the reference for v9 only.
+(`report.c`), so every case starts unboosted. On the console 15 v9 lines
+changed with it, exactly the 15 that changed here: the ten `wake.*.level`
+(a waiter woken with a boost of 1 now outranks the caller at 8: `atb`,
+`abtc`), `boost.create.above` and four `boost.*.level` cases (the caller
+now 8). `suspend.feeder` too, in its counts: the worker is found suspended
+every time, on both.
 
 ## The runtime against the reference
 
-The runtime matches 154 of the 168 cases: run `one-35` (toolkit 3eecaed8)
-and run `kt-2` (ee041f8f, the same runtime code).
+Run `kt-v11-1` (runtime ee041f8f, title v11) matches 161 of the 168 v9
+cases and 17 of the 28 `prio.*` cases.
 
-### What still differs (`one-35`, 14 of 168)
+### What still differs (`kt-v11-1`)
 
 Marked in bold in the case tables below.
 
 | Cases | Why |
 |---|---|
-| `who.sleep0_level`, `wake.resume.above`, `wake.create.above`, `wake.thread_end.above`, `boost.resume.above`, `boost.create.above`, `boost.set.level.inc0`, `boost.after_io` | The main thread's priority. Where the hardware's main thread reads 8 on base 8, ours still carries the boost of 1 that its own file I/O gives it (9). After lowering its base to 7 it is the other way: hardware 8, ours 7. The hardware gave the same in all five runs, so these are differences of ours, not timing. Not looked into further. |
+| `wake.thread_end.above` | `aebt`, the console `aetb`: the waiter on a thread's handle is made ready only once the ending thread's host thread has gone, after the caller has the CPU again (`kernel_cpu.c`'s limits) |
 | `lock.read_write` | the read-write lock calls are stubs |
 | `lock.critical_region_suspend` | the critical region calls are no-ops |
 | `io.apc_alertable_wait`, `io.apc_running` | APCs are stubs |
 | `io.read_plain.ticks` | the host's disk, not the scheduler |
 | `io.kick_flush.ticks` | not looked into |
+| `prio.main.opened`, `prio.main.begun` | opening the results file boosts the console's main thread by 1 (9), not ours; which call of `report_open` gives it is not known |
+| the nine `prio.call.*.ticks` | the guest thread object's `Quantum` is not kept by the runtime (reads 0); `drop` is within a tick or three |
 
-`wake.thread_end.above` in detail: a thread's end wakes with increment 0,
-so the waiter stays at 9. The hardware runs it before the caller, which
-the ender had preempted and which was at 8 there. Ours still carries the
-boost, so the caller (9, back at the front of its level after the
-preemption) goes first. Ours would still read `aebt` with the caller at 8:
-the waiter on a thread's handle is made ready only when the host thread has
-gone, after the caller has the CPU again. Not changed, since no case shows
-it while the caller's priority differs.
-
-Two more things vary from run to run in ours. `boost.resume.above` and
-`io.kick_flush.longest` matched in run `kt-2` and not in `one-35`.
-`io.sleep_1ms` follows the host's timer resolution, which any running
+Two more vary from run to run in ours: `io.kick_flush.longest` (`kt-v11-1`
+in range, `-2` and `-5` not) and `who.boost_on_wake` (8 instead of 10 in
+`kt-v11-2`; likely the waiter came back from its host wait after the signaller's
+2 ms). `io.sleep_1ms` follows the host's timer resolution, which any running
 program can raise, because a guest sleep is a host `Sleep`: 171-204 at
 1 ms, and 109 and 125 with another game running (`one-32`, `one-33`; 0.5 ms
 likely, not confirmed).
 
 ## Cases
 
-Hardware is `console-hw-5101.txt`; ours is run `one-35` (toolkit 3eecaed8
-era, title v9). "same" means the payload equals the hardware's; measured
-values are shown as read.
+Hardware is `console-hw-v11.txt`; ours is run `kt-v11-1` (runtime
+ee041f8f, title v11). "same" means the payload equals the hardware's;
+measured values are shown as read.
 
 ### Atomics (`cases_atomic.c`, `atomic_ops.s`)
 
@@ -161,7 +162,7 @@ order the steps run; the comment above each case names them.
 | `who.priority_readback` | exact | 8 on base 8; 10 on 10 after a base +2; 12 after a boost; 8 on 6 at the lowest | same |
 | `who.turns_two`, `turns_three` | measured | 20 ticks a turn, `ABAB` / `ABCABC` | 20, the same order |
 | `who.yield_level`, `yield_below` | exact | `mbn`, `mbn` | same |
-| `who.sleep0_level`, `sleep0_below` | exact | `mbn`, `mnb` | **`mnb`**, same |
+| `who.sleep0_level`, `sleep0_below` | exact | `mbn`, `mnb` | same |
 | `who.boost_on_wake` | exact | 10 on base 8 | same |
 
 ### Wakes (`cases_wake.c`)
@@ -173,13 +174,15 @@ DISPATCH_LEVEL, `t` when the waiter runs, `e` a thread that ends.
 | Case | Kind | Hardware | Ours |
 |---|---|---|---|
 | `wake.{set_auto,set_manual,pulse,semaphore,mutant,critical_section}.above` | exact | `atb` | same |
-| the same, `.level` and `.below` | exact | `abt` | same |
-| `wake.resume.above`, `wake.create.above` | exact | `atb` | **`abt`** |
+| the same, `.level` | exact | `atb`: the waiter, woken with a boost of 1 (Win32 `SetEvent`, `KeSetEvent` 1), outranks the caller at 8 | same |
+| the same, `.below` | exact | `abt` | same |
+| `wake.resume.above`, `wake.create.above` | exact | `atb` | same |
 | `wake.resume`, `wake.create`: `.level`, `.below` | exact | `abt` | same |
 | `wake.thread_end.above` | exact | `aetb` | **`aebt`** |
 | `wake.thread_end.level`, `.below` | exact | `aebt` | same |
 | `wake.dpc_{set_auto,set_manual,pulse,semaphore}.above` | exact | `abtc` | same |
-| the same, `.level` and `.below` | exact | `abct` | same |
+| the same, `.level` | exact | `abtc`: the waiter, boosted to 9, runs at the lower | same |
+| the same, `.below` | exact | `abct` | same |
 | `wake.timer.above`, `level`, `below` (does the waiter run during the caller's 60-tick spin) | exact | yes, yes, no | same |
 | `wake.order_same_priority`, `order_rising_priority` | exact | `xyz`, `xyz` | same |
 | `wake.wait_any`, `wait_all`, `wait_all_one_missing` | exact | 0 (one consumed), 0 (both consumed), `0x102` | same |
@@ -214,7 +217,7 @@ The caller runs at +2; `a` is its step, `t` the other thread's.
 | `lock.mutant_abandoned` | exact | wait returns `0x80` (abandoned) | same |
 | `lock.semaphore` (limit 2) | exact | past the limit `0xc0000047`, count kept | same |
 | `lock.inversion` (low holds, high waits, middle spins 300 ticks) | exact | the holder does not run during the spin | same |
-| `lock.read_write` | invariant | ok | **FAIL**: 7982 overlaps |
+| `lock.read_write` | invariant | ok | **FAIL**: 7967 overlaps |
 | `lock.critical_region_suspend` | exact | `ewal` | **`eawl`** |
 | `lock.tls_churn` (compiler thread-locals, three waves of 8 threads) | invariant | ok | same |
 
@@ -255,51 +258,61 @@ A thread at +1 spins, stalls or reads while a thread at the base counts;
 
 | Case | Kind | Hardware | Ours |
 |---|---|---|---|
-| `io.spin_on_vblank_word` (KickOff's shape, 30 vblanks) | exact, measured | `lower_ran=no`, 491 ticks | no, 498 |
-| `io.stall_processor` (300 x `KeStallExecutionProcessor(1000)`) | exact, measured | no, 301 ticks | no, 300 |
-| `io.counter_busy_wait` (300 x 1 ms on the performance counter) | exact, measured | no, 301 ticks | no, 300 |
+| `io.spin_on_vblank_word` (KickOff's shape, 30 vblanks) | exact, measured | `lower_ran=no`, 499 ticks | no, 496 |
+| `io.stall_processor` (300 x `KeStallExecutionProcessor(1000)`) | exact, measured | no, 301 ticks | no, 301 |
+| `io.counter_busy_wait` (300 x 1 ms on the performance counter) | exact, measured | no, 301 ticks | no, 301 |
 | `io.kick_flush` (1000 x D3D's KickOff: set NV2A 0x100410 bit 16, poll until it clears) | exact, measured | no; 4 ticks; no timeouts; longest 5 us | no; **0 ticks**; none; 5 us |
-| `io.read_plain` (8 MB in 64 KB `ReadFile`s) | exact, measured | `lower_ran=yes`, 352 ticks | yes, **6** |
+| `io.read_plain` (8 MB in 64 KB `ReadFile`s) | exact, measured | `lower_ran=yes`, 421 ticks | yes, **9** |
 | `io.read_plain.data` | invariant | ok | same |
 | `io.read_with_event` | exact | status 0, 65536 bytes, event set | same |
 | `io.read_with_apc` (4 reads with a completion routine) | exact | all 4 routines run inside `NtReadFile`, before any wait; the alertable waits time out (`0x102`) | same |
 | `io.apc_alertable_wait` | exact | the wait returns `0xc0` (`STATUS_USER_APC`); `rwa` | **returns 0; `aw`: the routine never runs** |
 | `io.apc_plain_wait` | exact | `aw` | same |
 | `io.apc_running` | exact | `awrs` | **`aws`** |
-| `io.sleep_1ms` | measured | 200 ticks per 100 | 193 (the host's timer) |
+| `io.sleep_1ms` | measured | 200 ticks per 100 | 191 (the host's timer) |
 | `io.sleep_0` | measured | 2 ticks per 10,000 | 2 |
 
 ### Boosts (`cases_boost.c`)
 
-File I/O gives a boost of 1, and the main thread's result lines are such
-I/O. The caller's boost decides `wake.resume.above` and
-`wake.create.above`: the `caller_noboost` cases below give `atb` once the
-caller's boost is gone.
+File I/O gives a boost of 1. Up to v10 the main thread's result lines were
+such I/O, and the boost they left decided `wake.resume.above` and
+`wake.create.above` (the `caller_noboost` cases give `atb` once the
+caller's boost is gone). Since v11 the caller starts these cases at 8.
 
 | Case | Kind | Hardware | Ours |
 |---|---|---|---|
 | `boost.after_wait` (a fresh thread's priority after each wait, base 8) | exact | a sleep 8, a thread's end 8, a resume 8, `KeSetEvent` increment 0 8 and 2 10, Win32 `SetEvent` 9 | same |
 | `boost.decay`, `decay_shared` (a boost of 4, alone and with a thread at the base ready) | exact | 12, 11, 10, 9, 8 | same |
-| `boost.decay.ticks` | measured | 14, 34, 54, 74: the first step 14 ticks after the wake, then every 20 | 16, 35, 55, 74 |
-| `boost.decay_shared.ticks` | measured | 14, 34, 54, 91 | 13, 33, 53, 90 |
-| `boost.resume.above` | exact | `atb`, caller 8 on base 8 | **`abt`, caller 9** |
-| `boost.create.above` (lowering the base keeps the boost) | exact | `abt`, caller 8 on base 7 | **`atb`, caller 7** |
+| `boost.decay.ticks` | measured | 14, 34, 54, 74: the first step 14 ticks after the wake, then every 20 | 15, 34, 54, 75 |
+| `boost.decay_shared.ticks` | measured | 14, 34, 54, 91 | 15, 35, 54, 91 |
+| `boost.resume.above` | exact | `atb`, caller 8 on base 8 | same |
+| `boost.create.above` (lowering the base keeps a boost) | exact | `atb`, caller 7 on base 7 (no boost to keep) | same |
 | `boost.resume.above.caller_noboost`, `create.above.caller_noboost` | exact | `atb` | same |
 | `boost.dpc_set.level.inc1` | exact | `abtc`: the waiter at 9 runs at the lower | same |
-| `boost.dpc_set.level.inc1.waiter_noboost`, `inc0` | exact | `abct` | same |
-| `boost.set.level.inc0` | exact | `abt`, caller 8 | **caller 9** |
-| `boost.set.level.inc2` (from PASSIVE_LEVEL) | exact | `atb`: the waiter at 10 runs before the caller at 9 | same |
-| `boost.set.level.inc2.waiter_noboost` | exact | `abt` | same |
-| `boost.after_io` (a fresh thread after each kind of output) | exact | main 8; `WriteFile`, flush and `ReadFile` 9; `DbgPrint` and the screen 8 | **main 9** |
+| `boost.dpc_set.level.inc1.waiter_noboost`, `inc0` | exact | `abct`, caller 8 | same |
+| `boost.set.level.inc0` | exact | `abt`, caller 8 | same |
+| `boost.set.level.inc2` (from PASSIVE_LEVEL) | exact | `atb`: the waiter at 10 runs before the caller at 8 | same |
+| `boost.set.level.inc2.waiter_noboost` | exact | `abt`, caller 8 | same |
+| `boost.after_io` (a fresh thread after each kind of output) | exact | main 8; `WriteFile`, flush and `ReadFile` 9; `DbgPrint` and the screen 8 | same |
 
 ### The main thread's priority (`cases_prio.c`, v10)
 
-Probes for the eight cases where only the main thread's priority differs.
-They run last, so every v9 line is unchanged. Each value is read into
-memory first and printed afterwards, since a result line is itself I/O.
-Before each call the thread spins until its Priority is back at its base
-(`cleared`, my limit 300 ticks); `drop` is the ticks until the boost the
-call gave wears off. One console run of v10: `console-hw-v10-1.txt`. Since v11 `prio.line.*` reads a buffered line, which is no I/O.
+Probes written for the eight cases where, up to v10, only the main
+thread's priority differed. They run last. Each value is read into memory
+first and printed afterwards. Before each call the thread spins until its
+Priority is back at its base (`cleared`, my limit 300 ticks); `drop` is
+the ticks until the boost the call gave wears off. Since v11 `prio.line.*`
+reads a buffered line, which is no I/O.
+
+What they showed, on the console and here alike: a write, a flush, a read
+and the writes of a result line boost the main thread by 1; `DbgPrint`,
+the screen, a join and sleeps do not. The boost wears off at the
+quantum's end while the thread spins alone (console 7-17 ticks, ours
+10-17). A base change moves Priority with it, a boost kept on top (12 on
+8, 11 on 7, 14 on 10). The console charges a write and a flush 20 quantum
+units and a read 10; the runtime does not keep `Quantum` in the guest
+thread object. Opening the results file boosts the console's main thread
+(`prio.main.opened` 9) and not ours.
 
 | Case | Kind | Reads |
 |---|---|---|
