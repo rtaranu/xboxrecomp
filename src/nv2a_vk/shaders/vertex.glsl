@@ -83,25 +83,14 @@ vec4 placed(vec4 pos, uint scale_at)
     return finite(pos.x) && finite(pos.y) && finite(pos.z) && finite(pos.w) ? pos : vec4(0.0);
 }
 
-// The fixed-function fog factor, the rules of fog_factor() in nv2a_pb_exec.c.
-float fog_factor(float d)
+// The fog distance, for batch.frag to turn into a factor per pixel as the
+// console does. No infinity or NaN is interpolated: FOG_NONE and FOG_NAN
+// (fog.glsl) stand for them.
+float fog_distance(float d)
 {
-    uint mode = draws[push.index].fog_mode;
-    float a = draws[push.index].fog0, b = draws[push.index].fog1, f;
-
-    if ((draws[push.index].flags & 2u) == 0u)
-        return 1.0;
-    if (isinf(d))
-        return mode == 0x801u || mode == 0x802u || mode == 0x803u ? 0.0 : 1.0;
-    if (mode == 0x800u || mode == 0x802u)
-        f = a + exp2(d * b * 16.0) - 1.5;
-    else if (mode == 0x801u || mode == 0x803u)
-        f = a + exp2(-d * d * b * b * 32.0) - 1.5;
-    else
-        f = a + d * b - 1.0;
-    if (mode == 0x802u || mode == 0x803u || mode == 0x804u)
-        f = abs(f);
-    return isnan(f) ? 1.0 : clamp(f, 0.0, 1.0);
+    if (finite(d))
+        return clamp(d, -FOG_FAR, FOG_FAR);
+    return (floatBitsToUint(d) & 0x007FFFFFu) == 0u ? FOG_NONE : FOG_NAN;
 }
 
 // The position is in surface pixels with the clip w left in pos.w, so
@@ -154,7 +143,7 @@ void emit(vec4 pos, vec4 d0, vec4 d1, vec4 b0, vec4 b1, float size, float fog, v
     o_flat1 = d1;
     o_b0 = o_flat_b0 = TWO_SIDED ? b0 : vec4(0.0);
     o_b1 = o_flat_b1 = TWO_SIDED ? b1 : vec4(0.0);
-    o_fog = fog_factor(fog);
+    o_fog = fog_distance(fog);
     for (int i = 0; i < 4; i++)
         o_tex[i] = tex[i];
 }

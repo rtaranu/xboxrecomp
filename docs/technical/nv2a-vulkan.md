@@ -402,6 +402,12 @@ of the captured frame change, 44 by 2 of 255 and the rest by 1; the frame takes
 as long. Its other dithered draws are into 8:8:8:8, where there is nothing to
 do.
 
+**Fog**: the vertex shaders hand on the fog distance and `batch.frag` works
+out the factor per pixel, as a console does (measured on one: EXP and EXP2
+within 1.2 of 255 of the formula on the interpolated distance, neither linear
+in it). The ABS modes take the absolute value of the distance, not of the
+factor. An infinite distance and NaN travel as two values past any real one.
+
 `tests/nv2a_vk`: 52 greys into 5:6:5 and 1:5:5:5, adding, 8:8:8:8, and off.
 
 **What was left out.** A second public source was found for this: the results

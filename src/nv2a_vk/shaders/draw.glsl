@@ -54,3 +54,31 @@ layout(push_constant) uniform Push {
     uint index;         // into draws
     uint vertex;        // program.vert: where its header is, in words
 } push;
+
+// Fog distances past any real one: an infinite distance (W fog on a vertex
+// whose RHW is 0, as 2D quads and movies send) and NaN. Small enough that
+// interpolating them stays finite.
+const float FOG_FAR = 1.0e29, FOG_NONE = 1.0e30, FOG_NAN = -1.0e30;
+
+// The fixed-function fog factor from the interpolated distance, per pixel as
+// the console works out EXP and EXP2; the ABS modes take the distance's
+// absolute value. The rest as fog_factor() in nv2a_pb_exec.c.
+float fog_factor(float d)
+{
+    uint mode = draws[push.index].fog_mode;
+    float a = draws[push.index].fog0, b = draws[push.index].fog1, f;
+
+    if ((draws[push.index].flags & 2u) == 0u || d <= 0.5 * FOG_NAN)
+        return 1.0;
+    if (d >= 0.5 * FOG_NONE)
+        return mode == 0x801u || mode == 0x802u || mode == 0x803u ? 0.0 : 1.0;
+    if (mode == 0x802u || mode == 0x803u || mode == 0x804u)
+        d = abs(d);
+    if (mode == 0x800u || mode == 0x802u)
+        f = a + exp2(d * b * 16.0) - 1.5;
+    else if (mode == 0x801u || mode == 0x803u)
+        f = a + exp2(-d * d * b * b * 32.0) - 1.5;
+    else
+        f = a + d * b - 1.0;
+    return (floatBitsToUint(f) & 0x7FFFFFFFu) > 0x7F800000u ? 1.0 : clamp(f, 0.0, 1.0);
+}
