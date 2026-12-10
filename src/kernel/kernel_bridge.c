@@ -4978,8 +4978,10 @@ static void bridge_NtReadFile(void)
     {
         int keep_pos = poff && bridge_async_io_enabled() &&
                        bridge_handle_is_async(STACK_ARG(0));
-        LARGE_INTEGER zero = {0}, pos;
-        if (keep_pos && !SetFilePointerEx(handle, zero, &pos, FILE_CURRENT))
+        XBOX_FILE_POSITION_INFORMATION pos;
+        XBOX_IO_STATUS_BLOCK pios;
+        if (keep_pos && xbox_NtQueryInformationFile(handle, &pios, &pos,
+                sizeof pos, XboxFilePositionInformation) != STATUS_SUCCESS)
             keep_pos = 0;
         /* A slow host read, for the audio smoke test: the read holds the
          * title's thread, so a sound waiting on its data starts late. */
@@ -4992,7 +4994,8 @@ static void bridge_NtReadFile(void)
                 APU_ST_SREAD_VALUE(ms > 0xFFFF ? 0xFFFF : ms,
                                    length / 1024 > 0x7FFF ? 0x7FFF : length / 1024), 0);
         if (keep_pos)
-            SetFilePointerEx(handle, pos, NULL, FILE_BEGIN);
+            xbox_NtSetInformationFile(handle, &pios, &pos, sizeof pos,
+                                      XboxFilePositionInformation);
     }
 
     /* What a read actually delivered. A decoder that rejects its input cannot
