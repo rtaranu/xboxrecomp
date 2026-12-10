@@ -77,9 +77,12 @@ void run_jobs(job_t *jobs, int n, int priority)
 
 int main(void)
 {
+    prio_snap(0);
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     report_open();
-    report_line("KERNEL_THREADS", "begin", "v9");
+    prio_snap(1);
+    report_line("KERNEL_THREADS", "begin", "v10");
+    prio_snap(2);
     watchdog_start();
 
     cases_atomic();
@@ -90,8 +93,9 @@ int main(void)
     cases_irq();
     cases_io();
     cases_boost();
+    cases_prio();
 
-    report_line("KERNEL_THREADS", "end", "v9");
+    report_line("KERNEL_THREADS", "end", "v10");
     report_close();
     for (;;)
         Sleep(1000);

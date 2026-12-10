@@ -7,7 +7,8 @@ GEN_XISO = $(XBE_TITLE).iso
 SRCS = $(CURDIR)/main.c $(CURDIR)/report.c $(CURDIR)/cases_atomic.c \
        $(CURDIR)/cases_who.c $(CURDIR)/cases_wake.c \
        $(CURDIR)/cases_suspend.c $(CURDIR)/cases_lock.c $(CURDIR)/cases_irq.c \
-       $(CURDIR)/cases_io.c $(CURDIR)/cases_boost.c $(CURDIR)/util.c \
+       $(CURDIR)/cases_io.c $(CURDIR)/cases_boost.c $(CURDIR)/cases_prio.c \
+       $(CURDIR)/util.c \
        $(CURDIR)/atomic_ops.s
 NXDK_DIR ?= $(HOME)/nxdk
 

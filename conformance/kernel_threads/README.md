@@ -274,6 +274,24 @@ caller's boost is gone.
 | `boost.set.level.inc2.waiter_noboost` | exact | `abt` | same |
 | `boost.after_io` (a fresh thread after each kind of output) | exact | main 8; `WriteFile`, flush and `ReadFile` 9; `DbgPrint` and the screen 8 | **main 9** |
 
+### The main thread's priority (`cases_prio.c`, v10)
+
+Probes for the eight cases where only the main thread's priority differs.
+They run last, so every v9 line is unchanged. Each value is read into
+memory first and printed afterwards, since a result line is itself I/O.
+Before each call the thread spins until its Priority is back at its base
+(`cleared`, my limit 300 ticks); `drop` is the ticks until the boost the
+call gave wears off. Not yet run on the hardware.
+
+| Case | Kind | Reads |
+|---|---|---|
+| `prio.main.entry`, `opened`, `begun`, `at_prio` | exact | the main thread's Priority, BasePriority, PriorityDecrement, DisableBoost and Saturation at entry, after the results file opens, after the begin line, and when these cases start |
+| `prio.call.{write,flush,read,dbgprint,screen,line,join,sleep0,sleep1}` | exact | Priority before and after one call by the main thread; `line` is what a result line does, aimed at a probe file |
+| the same, `.ticks` | measured | the call's ticks, `drop`, and the Quantum before and after |
+| `prio.line.before`, `prio.line.after`, `.after.ticks` | exact, measured | the same around a real result line |
+| `prio.base.main_boosted`, `main_plain` | exact | Priority/BasePriority after a write, then with the base lowered by one and set back; again once the boost has worn off |
+| `prio.base.fresh_boosted` | exact | a fresh thread woken with increment 4 moves its own base: down one, back, up two, back |
+
 ## Findings
 
 Found against expectations from the NT rules, before the hardware
