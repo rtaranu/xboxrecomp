@@ -70,7 +70,7 @@ typedef struct {
     uint32_t dot_mapping;
     float    eye[3];
     uint32_t shadow_func;
-    float    range[2], offset, unused;
+    float    range[2], offset, offset_factor;
     GpuStage stage[4];
 } GpuDraw;
 
@@ -5600,12 +5600,18 @@ static int draw(const Nv2aRawBatch *b)
         key |= KEY_FIXED;
     if (reciprocal)
         key |= KEY_RECIPROCAL;
-    /* Not with a polygon offset: Vulkan's depth bias is lost with the depth the
-     * fragment shader writes. */
+    /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
+     * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
+     * not on float depths, nor when only one side is offset. */
     else if (s_exact_depth && g.has_exact_depth && topo == TOPO_TRIANGLES
-             && !(b->regs[offset_on[fill[0]] / 4] & 1)
-             && !(b->regs[offset_on[fill[1]] / 4] & 1))
+             && (b->regs[offset_on[fill[0]] / 4] & 1) == (b->regs[offset_on[fill[1]] / 4] & 1)
+             && (!(b->regs[offset_on[fill[0]] / 4] & 1) || !depth_is_float(b->regs))) {
         key |= KEY_EXACT;
+        if (b->regs[offset_on[fill[0]] / 4] & 1) {
+            d.offset = as_float(b->regs[0x0388 / 4]);           /* _BIAS: units */
+            d.offset_factor = as_float(b->regs[0x0384 / 4]);    /* _SCALE_FACTOR */
+        }
+    }
     if (s_exact_depth && !g.has_exact_depth)
         say_once(21, "the card has no double or barycentrics: no exact depth", 0);
     if (g.surf == &s_nothing)

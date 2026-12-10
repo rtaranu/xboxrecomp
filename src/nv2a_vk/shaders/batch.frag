@@ -642,11 +642,22 @@ void main()
 #ifdef EXACT_DEPTH
     // From the corners' own depths, only the differences interpolated, rounded
     // once at the end. Only where every corner is near the screen (vertex.glsl).
+    // The barycentrics' slopes outside the branch, where every pixel has them.
+    vec4 slopes = vec4(dFdx(gl_BaryCoordNoPerspEXT.yz), dFdy(gl_BaryCoordNoPerspEXT.yz));
     if (zscale > 0.0 && znear[0] > 0.0 && znear[1] > 0.0 && znear[2] > 0.0) {
         precise vec3 b = gl_BaryCoordNoPerspEXT;
         precise vec2 z0 = vec2(zv[0], zlo[0]), z1 = vec2(zv[1], zlo[1]), z2 = vec2(zv[2], zlo[2]);
         precise vec2 d1 = ff_add(z1, -z0), d2 = ff_add(z2, -z0);
         precise vec2 zz = ff_add(z0, ff_add(ff_mul(d1, b.y), ff_mul(d2, b.z)));
+        // A polygon offset as the console adds it: factor times the larger of
+        // the depth's slopes across a pixel of the title's, plus units, in
+        // whole steps of the depth (Z24 and Z16 alike) before it is stored.
+        float units = draws[push.index].offset, factor = draws[push.index].offset_factor;
+        if (units != 0.0 || factor != 0.0) {
+            float larger = float(max(draws[push.index].flags >> 16 & 0xFFu, 1u));
+            float dx = d1.x * slopes.x + d2.x * slopes.y, dy = d1.x * slopes.z + d2.x * slopes.w;
+            zz = ff_add(zz, vec2(factor * max(abs(dx), abs(dy)) * larger + units, 0.0));
+        }
         precise vec2 r = ff_mul(zz, zscale);
         gl_FragDepth = clamp(r.x + r.y, 0.0, 1.0);
     } else

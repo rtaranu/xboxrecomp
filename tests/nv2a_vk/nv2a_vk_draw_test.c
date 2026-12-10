@@ -2138,6 +2138,64 @@ static void test_fog(void)
     setup();
 }
 
+/* A plane across the surface, its depth z0 + 100 per pixel to the right. */
+static void depth_plane(float z0, uint32_t argb)
+{
+    static const float x[4] = { 0, W, W, 0 }, y[4] = { 0, 0, 8, 8 };
+    unsigned i;
+
+    diffuse(argb);
+    for (i = 0; i < 4; i++) {
+        corner(i, x[i], y[i]);
+        put_float(POS_AT + 16 * i + 8, z0 + 100.0f * x[i]);
+    }
+    drawn_as(8, 4);
+}
+
+/* Whether a plane `behind` the drawn one in depth steps, drawn with LESS and
+ * a polygon offset, covers it. */
+static int offset_wins(float behind, float factor, float units)
+{
+    const uint32_t red = 0xFFFF0000u, green = 0xFF00FF00u;
+
+    clear(0xFF000000u);
+    method(0x0354, 0x203);                       /* less or equal */
+    depth_plane(1000.0f, red);
+    method(0x0354, 0x201);                       /* less */
+    method(0x0338, 1);
+    method_float(0x0384, factor);
+    method_float(0x0388, units);
+    depth_plane(1000.0f + behind, green);
+    method(0x0338, 0);
+    method_float(0x0384, 0.0f);
+    method_float(0x0388, 0.0f);
+    flip();
+    return pixel(20, 4) == green && pixel(40, 4) == green;
+}
+
+/* Exact depth adds a polygon offset as the console does: factor times the
+ * depth's largest slope across a pixel, plus units, in steps of the depth. */
+static void test_exact_depth_offset(void)
+{
+    if (!nv2a_vk_exact_depth_can()) {
+        printf("no exact depth on this card\n");
+        return;
+    }
+    nv2a_vk_exact_depth(1);
+    method(0x030C, 1);
+    method(0x035C, 1);
+    CHECK(!offset_wins(0.0f, 0.0f, 0.0f));
+    CHECK(!offset_wins(250.0f, -2.0f, 0.0f));    /* 200 of 250 */
+    CHECK(offset_wins(250.0f, -3.0f, 0.0f));     /* 300 */
+    CHECK(offset_wins(250.0f, -2.0f, -60.0f));   /* 260 */
+    CHECK(!offset_wins(3.0f, 0.0f, -2.0f));      /* units in steps */
+    CHECK(offset_wins(3.0f, 0.0f, -4.0f));
+    method(0x030C, 0);
+    method(0x035C, 0);
+    method(0x0354, 0x207);
+    nv2a_vk_exact_depth(0);
+}
+
 static void index16(uint32_t a, uint32_t b) { method(0x1800, a | b << 16); }
 
 /* Indices that are few and far apart, and the two ways without arrays. */
@@ -5277,6 +5335,7 @@ static void test_all(void)
     RUN(test_w_buffer);
     RUN(test_vertex_formats);
     RUN(test_fog);
+    RUN(test_exact_depth_offset);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);
     RUN(test_program_corners);
