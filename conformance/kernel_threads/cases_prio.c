@@ -84,7 +84,7 @@ static char s_io_buf[4096];
 static DWORD __stdcall nothing(void *arg) { (void)arg; return 0; }
 
 /* One call, as the main thread makes it. C_LINE is what a result line does
- * (report.c's emit), aimed at the probe file instead of results.txt. */
+ * (report.c's emit), aimed at the probe file instead of the results file. */
 static void do_call(int c)
 {
     DWORD n;

@@ -103,7 +103,7 @@ int main(void)
     /* 5 s to read the screen, then a quick reboot to the dashboard (nxdk's
      * XLaunchXBE with no path), as the depth title does. A recompiled run
      * is ended at the end line before this. */
-    debugPrint("Back to the dashboard in 5 s.\n");
+    debugPrint("Saved as %s. Back to the dashboard in 5 s.\n", report_name());
     Sleep(5000);
     XLaunchXBE(NULL);
     XReboot();                                  /* if the launch returned */

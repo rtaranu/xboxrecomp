@@ -32,7 +32,7 @@ flag, run `build.sh clean` once so the libraries rebuild.
 
 | Where | How | Results |
 |---|---|---|
-| Console (hardware) | copy `bin/default.xbe` to a folder on the console and run it | `E:\TDATA\kernel-threads\results.txt`, taken off by FTP |
+| Console (hardware) | copy `bin/default.xbe` to a folder on the console and run it | `E:\TDATA\kernel-threads\results-<n>.txt`, taken off by FTP: each run takes the first number not used yet (since v11; before, `results.txt`, overwritten by each run) |
 | xemu, without a console | load `kernel-threads.iso`; close xemu when it ends, so the last lines reach the disk image | the same file: `python hdd_read.py <xemu's xbox_hdd.qcow2> -o console.txt` copies it out (read-only, plain Python). Not a reference: xemu differs from the hardware in wake orders and timing. |
 | Recompiled | Pressure Cooker, a local game-style repository that lifts this XBE with static-cling's `regen.sh` and `--back-edge-yield`. Its `tools/rebuild.sh` builds the XBE, seeds the hand-written routines, regens and builds; `tools/run.py <label>` runs it muted, in a window that never takes focus, and ends it by PID. | `runs/<label>/results.txt` |
 

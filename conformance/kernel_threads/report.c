@@ -12,9 +12,10 @@
 #include <xboxkrnl/xboxkrnl.h>
 
 #define RESULTS_DIR  "E:\\TDATA\\kernel-threads"
-#define RESULTS_PATH RESULTS_DIR "\\results.txt"
+#define RESULTS_MAX  999    /* results-1.txt to results-999.txt */
 
 static HANDLE s_file = INVALID_HANDLE_VALUE;
+static char s_name[32] = "none";
 static CRITICAL_SECTION s_out_lock;
 
 volatile uint32_t g_progress[KT_MAX_WORKERS];
@@ -97,11 +98,28 @@ void report_open(void)
     nxMountDrive('E', "\\Device\\Harddisk0\\Partition1\\");
     CreateDirectoryA("E:\\TDATA", NULL);
     CreateDirectoryA(RESULTS_DIR, NULL);
-    s_file = CreateFileA(RESULTS_PATH, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-                         CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, NULL);
+    /* Each run its own file, the first number not taken, so runs need no
+     * renaming between them. Taken is asked of the file's attributes, not
+     * read from CREATE_NEW's error: the recompiler's runtime answers a
+     * create over an existing file with a generic failure. */
+    for (int i = 1; i <= RESULTS_MAX; i++) {
+        char path[64];
+        snprintf(path, sizeof path, RESULTS_DIR "\\results-%d.txt", i);
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
+            continue;
+        s_file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (s_file != INVALID_HANDLE_VALUE)
+            snprintf(s_name, sizeof s_name, "results-%d.txt", i);
+        break;
+    }
     if (s_file == INVALID_HANDLE_VALUE)
         emit("KERNEL_THREADS no results file, screen and debug output only", 1);
+}
+
+const char *report_name(void)
+{
+    return s_name;
 }
 
 void report_close(void)
