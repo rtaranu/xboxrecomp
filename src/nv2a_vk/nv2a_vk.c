@@ -3888,9 +3888,20 @@ static VkStencilOp stencil_op(uint32_t op)
 
 enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 
-/* What Vulkan bakes into a pipeline, as a key. From bit KEY_FILL on, how it fills
- * triangles (fill_mode). */
-#define KEY_FILL 30
+/* What Vulkan bakes into a pipeline, as a key. Bit 0 is always set: 0 is no key.
+ * The numbers without a 1ull are where a field of several bits starts. */
+#define KEY_TOPO   1                            /* two bits: TOPO_* */
+#define KEY_ZETA   (1ull << 3)                  /* a depth buffer */
+#define KEY_DEPTH_CLAMP (1ull << 4)
+#define KEY_MASK   5                            /* four bits: the colour write mask */
+#define KEY_BLEND  (1ull << 9)
+#define KEY_BLEND_SRC 10                        /* six bits: VkBlendFactor */
+#define KEY_BLEND_DST 16                        /* six bits: VkBlendFactor */
+#define KEY_BLEND_OP 22                         /* three bits: VkBlendOp */
+#define KEY_PROGRAM (1ull << 25)                /* the title's vertex program, on the card */
+#define KEY_CLASS  26                           /* three bits: the colour surface's class */
+#define KEY_TWO_SIDED (1ull << 29)              /* back faces have colours of their own */
+#define KEY_FILL 30                             /* two bits: how triangles fill (fill_mode) */
 #define KEY_SMOOTH (1ull << 32)                 /* lines, by how much is covered */
 #define KEY_LOGIC  33                           /* one bit, and four of VkLogicOp */
 #define KEY_DEPTH_REPLACE (1ull << 38)          /* the fragment's program sets it */
@@ -3899,20 +3910,21 @@ enum { TOPO_TRIANGLES, TOPO_LINES, TOPO_POINTS };
 #define KEY_EACH   (1ull << 42)                 /* the fragment's program runs for each */
 #define KEY_NOTHING (1ull << 43)                /* no colour surface */
 #define KEY_RECIPROCAL (1ull << 44)             /* the depths drawn are 1 over the title's */
-#define KEY_FIXED  (1ull << 45)                 /* with bit 25: fixed.vert, not program.vert */
+#define KEY_FIXED  (1ull << 45)                 /* with KEY_PROGRAM: fixed.vert, not program.vert */
 #define KEY_EXACT  (1ull << 46)                 /* the shaders with the exact depth */
 static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t src,
                              uint32_t dst, uint32_t eq, int zeta, int depth_clamp,
                              int program, uint32_t cls, int two_sided)
 {
-    uint64_t k = 1u | topo << 1 | (zeta ? 1u << 3 : 0u) | (depth_clamp ? 1u << 4 : 0u)
-               | (program ? 1u << 25 : 0u) | cls << 26 | (two_sided ? 1u << 29 : 0u);
+    uint64_t k = 1u | (uint64_t)topo << KEY_TOPO | (zeta ? KEY_ZETA : 0u)
+               | (depth_clamp ? KEY_DEPTH_CLAMP : 0u) | (program ? KEY_PROGRAM : 0u)
+               | (uint64_t)cls << KEY_CLASS | (two_sided ? KEY_TWO_SIDED : 0u);
 
     if (blue_first(cls))
         mask = (mask & ~5u) | (mask & 4u) >> 2 | (mask & 1u) << 2;
     if (cls == C_1555)                          /* the bit is not alpha's */
         mask &= 7u;
-    k |= (uint64_t)mask << 5;                   /* 4 bits */
+    k |= (uint64_t)mask << KEY_MASK;
     if (blend) {
         VkBlendFactor from = blend_factor(src), to = blend_factor(dst);
 
@@ -3920,8 +3932,8 @@ static uint64_t pipeline_key(uint32_t topo, uint32_t mask, int blend, uint32_t s
             from = without_alpha(from);
             to = without_alpha(to);
         }
-        k |= 1ull << 9 | (uint64_t)from << 10 | (uint64_t)to << 16
-           | (uint64_t)blend_op(eq) << 22;
+        k |= KEY_BLEND | (uint64_t)from << KEY_BLEND_SRC | (uint64_t)to << KEY_BLEND_DST
+           | (uint64_t)blend_op(eq) << KEY_BLEND_OP;
     }
     return k;
 }
@@ -3972,6 +3984,35 @@ static void specialized_words(const GpuDraw *d, uint32_t *w)
     memcpy(&w[18], d->alpha_icw, n * 4);
     memcpy(&w[26], d->color_ocw, n * 4);
     memcpy(&w[34], d->alpha_ocw, n * 4);
+}
+
+/* The fragment shader, or the vertex shader, a key draws with. */
+static VkShaderModule shader_for(uint64_t k, int fragment)
+{
+    if (fragment && (k & KEY_EXACT)) {
+        if (k & KEY_EACH)
+            return k & KEY_DEPTH_REPLACE ? g.x_each_depth_frag : g.x_each_frag;
+        if (k & KEY_DEPTH_REPLACE)
+            return g.x_depth_frag;
+        return k & KEY_CUTOUT ? g.x_cutout_frag : g.x_frag;
+    }
+    if (fragment) {
+        if (k & KEY_EACH)
+            return k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag;
+        if (k & KEY_DEPTH_REPLACE)
+            return g.depth_frag;
+        return k & KEY_CUTOUT ? g.cutout_frag : g.frag;
+    }
+    if (k & KEY_EXACT) {
+        if (k & KEY_FIXED)
+            return g.x_fixed;
+        return k & KEY_PROGRAM ? g.x_prog : g.x_vert;
+    }
+    if (k & KEY_FIXED)
+        return k & KEY_RECIPROCAL ? g.w_fixed : g.fixed;
+    if (k & KEY_RECIPROCAL)
+        return k & KEY_PROGRAM ? g.w_prog : g.w_vert;
+    return k & KEY_PROGRAM ? g.prog : g.vert;
 }
 
 /* With the state's words, or for any state: all of it (PART_ALL), what shades the
@@ -4028,7 +4069,7 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
                                 constants };
     uint32_t i;
 
-    constants[0] = (k >> 29) & 1;           /* two-sided */
+    constants[0] = (k & KEY_TWO_SIDED) != 0;
     constants[1] = words != NULL;
     if (words)
         memcpy(&constants[2], words, SPECIALIZED_WORDS * sizeof *words);
@@ -4041,19 +4082,7 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     for (i = 0; i < 2; i++) {
         st[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         st[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
-        st[i].module = i && (k & KEY_EXACT)
-                       ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.x_each_depth_frag
-                                                               : g.x_each_frag
-                          : k & KEY_DEPTH_REPLACE ? g.x_depth_frag
-                          : k & KEY_CUTOUT ? g.x_cutout_frag : g.x_frag)
-                     : i ? (k & KEY_EACH ? k & KEY_DEPTH_REPLACE ? g.each_depth_frag : g.each_frag
-                            : k & KEY_DEPTH_REPLACE ? g.depth_frag
-                            : k & KEY_CUTOUT ? g.cutout_frag : g.frag)
-                         : k & KEY_EXACT ? k & KEY_FIXED ? g.x_fixed
-                                         : (k >> 25) & 1 ? g.x_prog : g.x_vert
-                         : k & KEY_FIXED ? k & KEY_RECIPROCAL ? g.w_fixed : g.fixed
-                         : k & KEY_RECIPROCAL ? (k >> 25) & 1 ? g.w_prog : g.w_vert
-                         : (k >> 25) & 1 ? g.prog : g.vert;
+        st[i].module = shader_for(k, i);
         st[i].pName = "main";
         st[i].pSpecializationInfo = &si;
     }
@@ -4063,15 +4092,15 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
         va[i].format = VK_FORMAT_R32G32B32A32_SFLOAT;
         va[i].offset = i * 16;
     }
-    if (!((k >> 25) & 1)) {             /* program.vert reads the buffer itself */
+    if (!(k & KEY_PROGRAM)) {           /* program.vert reads the buffer itself */
         vi.vertexBindingDescriptionCount = 1;
         vi.pVertexBindingDescriptions = &vb;
         vi.vertexAttributeDescriptionCount = 11;
         vi.pVertexAttributeDescriptions = va;
     }
-    ia.topology = topologies[(k >> 1) & 3];
+    ia.topology = topologies[(k >> KEY_TOPO) & 3];
     vp.viewportCount = vp.scissorCount = 1;
-    rs.depthClampEnable = (k >> 4) & 1;
+    rs.depthClampEnable = (k & KEY_DEPTH_CLAMP) != 0;
     rs.polygonMode = (VkPolygonMode)((k >> KEY_FILL) & 3);
     if (k & KEY_SMOOTH) {
         ls.lineRasterizationMode = VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_EXT;
@@ -4082,12 +4111,12 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     ms.sampleShadingEnable = (k & KEY_EACH) != 0;
     ms.minSampleShading = 1.0f;
     memset(&at, 0, sizeof at);
-    at.colorWriteMask = (VkColorComponentFlags)((k >> 5) & 0xF);
-    if ((k >> 9) & 1) {
+    at.colorWriteMask = (VkColorComponentFlags)((k >> KEY_MASK) & 0xF);
+    if (k & KEY_BLEND) {
         at.blendEnable = VK_TRUE;
-        at.srcColorBlendFactor = at.srcAlphaBlendFactor = (VkBlendFactor)((k >> 10) & 0x3F);
-        at.dstColorBlendFactor = at.dstAlphaBlendFactor = (VkBlendFactor)((k >> 16) & 0x3F);
-        at.colorBlendOp = at.alphaBlendOp = (VkBlendOp)((k >> 22) & 7);
+        at.srcColorBlendFactor = at.srcAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_SRC) & 0x3F);
+        at.dstColorBlendFactor = at.dstAlphaBlendFactor = (VkBlendFactor)((k >> KEY_BLEND_DST) & 0x3F);
+        at.colorBlendOp = at.alphaBlendOp = (VkBlendOp)((k >> KEY_BLEND_OP) & 7);
     }
     cb.attachmentCount = (k & KEY_NOTHING) == 0;
     cb.pAttachments = &at;
@@ -4096,8 +4125,8 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
     dy.dynamicStateCount = sizeof dynamic / sizeof dynamic[0];
     dy.pDynamicStates = dynamic;
     rc.colorAttachmentCount = (k & KEY_NOTHING) == 0;
-    rc.pColorAttachmentFormats = &s_classes[(k >> 26) & 7].format;
-    if ((k >> 3) & 1)
+    rc.pColorAttachmentFormats = &s_classes[(k >> KEY_CLASS) & 7].format;
+    if (k & KEY_ZETA)
         rc.depthAttachmentFormat = rc.stencilAttachmentFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
     ci.pNext = &rc;
     ci.stageCount = 2;
@@ -4137,7 +4166,7 @@ static VkPipeline pipeline_part(uint64_t k, const uint32_t *words, int part, VkP
 static VkPipeline pipeline_any(uint64_t k)
 {
     static Pipeline shared[128];
-    uint64_t of = k & (1ull << 29 | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE | KEY_CUTOUT
+    uint64_t of = k & (KEY_TWO_SIDED | 3ull << KEY_SAMPLES | KEY_DEPTH_REPLACE | KEY_CUTOUT
                        | KEY_EACH | KEY_EXACT);
     VkPipeline out;
     uint32_t i;
