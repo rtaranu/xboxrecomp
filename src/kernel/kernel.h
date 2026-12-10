@@ -878,6 +878,9 @@ typedef struct {
     long taken;         /* CPU taken from an owner stuck in a kernel call */
     long settles;       /* signals that waited for the threads they woke */
     long settle_misses; /* of those, given up after the time limit */
+    long end_holds;     /* thread ends that kept the CPU for a higher waiter */
+    long end_misses;    /* of those, given up after the time limit */
+    long end_hold_us, max_end_hold_us;  /* the CPU idle in them */
     long isrs;          /* interrupt routines run on the CPU */
     long dpc_drains;    /* DPC queue drains on the CPU */
     long idle_holds;    /* times a device or the timer thread held the idle CPU */

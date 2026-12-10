@@ -107,15 +107,17 @@ every time, on both.
 ## The runtime against the reference
 
 Run `kt-v11-1` (runtime ee041f8f, title v11) matches 161 of the 168 v9
-cases and 17 of the 28 `prio.*` cases.
+cases and 17 of the 28 `prio.*` cases. Run `kt-hold-1`, the same with a
+thread's end keeping the idle CPU for a higher waiter, matches 162: only
+`wake.thread_end.above` changed, to the console's `aetb`. The tables below
+are `kt-v11-1` with that one row as `kt-hold-1`.
 
-### What still differs (`kt-v11-1`)
+### What still differs (`kt-hold-1`)
 
 Marked in bold in the case tables below.
 
 | Cases | Why |
 |---|---|
-| `wake.thread_end.above` | `aebt`, the console `aetb`: the waiter on a thread's handle is made ready only once the ending thread's host thread has gone, after the caller has the CPU again (`kernel_cpu.c`'s limits) |
 | `lock.read_write` | the read-write lock calls are stubs |
 | `lock.critical_region_suspend` | the critical region calls are no-ops |
 | `io.apc_alertable_wait`, `io.apc_running` | APCs are stubs |
@@ -178,7 +180,7 @@ DISPATCH_LEVEL, `t` when the waiter runs, `e` a thread that ends.
 | the same, `.below` | exact | `abt` | same |
 | `wake.resume.above`, `wake.create.above` | exact | `atb` | same |
 | `wake.resume`, `wake.create`: `.level`, `.below` | exact | `abt` | same |
-| `wake.thread_end.above` | exact | `aetb` | **`aebt`** |
+| `wake.thread_end.above` | exact | `aetb` | same |
 | `wake.thread_end.level`, `.below` | exact | `aebt` | same |
 | `wake.dpc_{set_auto,set_manual,pulse,semaphore}.above` | exact | `abtc` | same |
 | the same, `.level` | exact | `abtc`: the waiter, boosted to 9, runs at the lower | same |

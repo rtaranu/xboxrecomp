@@ -480,6 +480,65 @@ static void boost_limits(void)
           "a wake that empties the quantum refills it and takes a step off");
 }
 
+/* A thread's end keeps the idle CPU for a higher waiter (xsched_hold). */
+static void holds(void)
+{
+    XSched s;
+    int ender, waiter, other, low;
+
+    xsched_init(&s);
+    waiter = xsched_thread_create(&s, 2, 0);
+    xsched_block(&s, waiter);
+    ender = xsched_thread_create(&s, 0, 0);
+    xsched_thread_create(&s, 0, 0);
+    check(s.owner == ender, "the ender owns the CPU");
+    xsched_hold(&s, waiter);
+    xsched_thread_exit(&s, ender);
+    check(s.owner == XSCHED_NONE && quiet(&s),
+          "held: a ready thread below the waiter does not get the CPU");
+    xsched_wake(&s, waiter);
+    check(s.owner == waiter && s.held_for == XSCHED_NONE,
+          "the waiter's wake ends the hold, and it runs");
+
+    xsched_init(&s);
+    waiter = xsched_thread_create(&s, 2, 0);
+    xsched_block(&s, waiter);
+    ender = xsched_thread_create(&s, 0, 0);
+    other = xsched_thread_create(&s, 0, 0);
+    xsched_hold(&s, waiter);
+    xsched_thread_exit(&s, ender);
+    xsched_hold_end(&s);
+    check(s.owner == other, "the hold given up: the ready thread runs");
+    xsched_block(&s, other);
+    xsched_wake(&s, waiter);
+    check(s.owner == waiter, "the waiter, late, runs as any woken thread");
+
+    xsched_init(&s);
+    waiter = xsched_thread_create(&s, 2, 0);
+    xsched_block(&s, waiter);
+    ender = xsched_thread_create(&s, 0, 0);
+    other = xsched_thread_create(&s, 4, 0);
+    low = xsched_thread_create(&s, -2, 0);
+    check(switches_to(&s, other), "the highest thread takes the CPU");
+    xsched_block(&s, other);
+    check(s.owner == ender, "then the ender");
+    xsched_wake(&s, other);
+    xsched_hold(&s, waiter);
+    xsched_thread_exit(&s, ender);
+    check(s.owner == other, "a thread above the waiter still runs");
+    xsched_block(&s, other);
+    check(s.owner == XSCHED_NONE, "below the waiter, the hold keeps the CPU");
+    xsched_thread_exit(&s, waiter);
+    check(s.owner == low && s.held_for == XSCHED_NONE,
+          "the waiter leaving the table ends the hold");
+
+    xsched_init(&s);
+    xsched_thread_create(&s, 0, 0);
+    other = xsched_thread_create(&s, 0, 0);
+    xsched_hold(&s, other);
+    check(s.held_for == XSCHED_NONE, "no hold for a thread that is not waiting");
+}
+
 static void table_full(void)
 {
     XSched s;
@@ -510,6 +569,7 @@ int main(void)
     boosts();
     boost_handover();
     boost_limits();
+    holds();
     table_full();
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

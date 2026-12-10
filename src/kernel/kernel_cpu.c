@@ -88,6 +88,8 @@ static volatile LONG s_dev_waiters;
 static long s_dev_gen;                  /* under s_lock */
 static volatile LONG64 s_wait_mask;     /* a bit per object waited on */
 static int s_settle_ms = CPU_SETTLE_MS;
+static uint64_t s_hold_until;           /* a thread end's hold gives up */
+static uint64_t s_hold_start;           /* and when it began */
 static int s_dump;
 static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
 static volatile LONG s_inited;          /* cpu_init has run */
@@ -260,7 +262,7 @@ static void changed(void)
     InterlockedExchange(&s_attn, xsched_attention(&s_s));
     word_set();
     mirror();
-    need = ready || (s_s.owner != XSCHED_NONE
+    need = ready || s_s.held_for != XSCHED_NONE || (s_s.owner != XSCHED_NONE
                      && s_s.th[s_s.owner].priority > s_s.th[s_s.owner].base
                      && s_s.th[s_s.owner].base <= XSCHED_TOP_DYNAMIC);
     if (need && !s_clock_need)
@@ -344,9 +346,13 @@ static void wait_cpu(int me)
  * is ready, and runs when the scheduler says so. */
 static void wait_mask_set(void);
 
+static void hold_over(void);
+
 static void come_back(int me)
 {
     EnterCriticalSection(&s_lock);
+    if (s_s.held_for == me)
+        hold_over();
     if (s_t[me].wait_n) {
         s_t[me].wait_n = 0;
         wait_mask_set();
@@ -473,6 +479,12 @@ static DWORD WINAPI cpu_clock(LPVOID arg)
         now = xbox_HostNowNs();
         if (!s_clock_need)
             continue;
+        if (s_s.held_for != XSCHED_NONE && now >= s_hold_until) {
+            s_stats.end_misses++;
+            hold_over();
+            xsched_hold_end(&s_s);
+            changed();
+        }
         {
             int ms = (int)((now - last) / 1000000ull);
 
@@ -645,13 +657,71 @@ void xbox_CpuJoin(void)
     t_st = ST_RUN;
 }
 
+/* Under s_lock: a thread end's hold is over; its length is counted. */
+static void hold_over(void)
+{
+    long us = (long)((xbox_HostNowNs() - s_hold_start) / 1000ull);
+
+    s_stats.end_hold_us += us;
+    if (us > s_stats.max_end_hold_us)
+        s_stats.max_end_hold_us = us;
+}
+
+/* Under s_lock: the highest waiter on slot `id`'s thread, or NONE. A wait
+ * for all of several objects is not recorded (wait_on), so is not found. */
+static int end_waiter(int id)
+{
+    int i, k, best = XSCHED_NONE;
+
+    for (i = 0; i < XSCHED_MAX_THREADS; i++) {
+        if (i == id || s_s.th[i].state != XSCHED_WAITING)
+            continue;
+        for (k = 0; k < s_t[i].wait_n; k++) {
+            HANDLE w = s_t[i].wait[k];
+            int hit = w && (w == s_t[id].h[0] || w == s_t[id].h[1]);
+#ifdef _WIN32
+            if (!hit && w && s_t[id].tid)
+                hit = (unsigned long)GetThreadId(w) == s_t[id].tid;
+#endif
+            if (hit)
+                break;
+        }
+        if (k < s_t[i].wait_n
+                && (best == XSCHED_NONE
+                    || s_s.th[i].priority > s_s.th[best].priority))
+            best = i;
+    }
+    return best;
+}
+
+/* On the console a thread's end makes its waiters ready at once, so one
+ * above every ready thread runs next. Here a waiter is ready only once the
+ * ending host thread has gone and its host wait has returned: the idle CPU
+ * is kept for it (xsched_hold) until then, or the settle limit, after which
+ * the clock lets it go. */
 void xbox_CpuPart(void)
 {
-    int me = t_idp1 - 1;
+    int me = t_idp1 - 1, w = XSCHED_NONE, i, top = -1;
 
     if (me < 0)
         return;
     EnterCriticalSection(&s_lock);
+    if (s_settle_ms > 0 && s_s.owner == me)
+        w = end_waiter(me);
+    if (w != XSCHED_NONE) {
+        for (i = 0; i < XSCHED_MAX_THREADS; i++)
+            if (s_s.th[i].state == XSCHED_READY && !s_s.th[i].suspend
+                    && s_s.th[i].priority > top)
+                top = s_s.th[i].priority;
+        /* Level with the best ready thread, the console runs that one
+         * first (wake.thread_end.level): no hold. */
+        if (s_s.th[w].priority > top) {
+            s_hold_start = xbox_HostNowNs();
+            s_hold_until = s_hold_start + (uint64_t)s_settle_ms * 1000000ull;
+            s_stats.end_holds++;
+            xsched_hold(&s_s, w);
+        }
+    }
     xsched_thread_exit(&s_s, me);
     slot_reset(me);
     changed();
@@ -1397,10 +1467,13 @@ void xbox_CpuReport(void)
     fprintf(stderr, "  [CPU] %d threads, %.0f switches/s (%ld at a back edge),"
             " %.0f blocking calls/s; waits for the CPU %ld, %.1f ms in all,"
             " longest %.2f ms; a thread ready %.0f ms/s; signals that waited"
-            " for their waiters %ld (%ld in vain); taken %ld",
+            " for their waiters %ld (%ld in vain); thread ends that held the"
+            " CPU for a waiter %ld (%ld in vain, %.2f ms in all, longest"
+            " %.3f ms); taken %ld",
             threads, s.switches / secs, s.preempts, s.blocks / secs, s.waits,
             s.wait_us / 1000.0, s.max_wait_us / 1000.0, s.ready_ms / secs,
-            s.settles, s.settle_misses, s.taken);
+            s.settles, s.settle_misses, s.end_holds, s.end_misses,
+            s.end_hold_us / 1000.0, s.max_end_hold_us / 1000.0, s.taken);
     if (s.taken)
         fprintf(stderr, " (last in ordinal %u)", s.taken_ordinal);
     fprintf(stderr, "; routines %.0f/s, DPC drains %.0f/s, idle CPU held"
