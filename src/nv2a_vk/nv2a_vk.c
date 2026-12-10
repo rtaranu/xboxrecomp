@@ -5595,119 +5595,136 @@ static int refused(void)
     return 0;
 }
 
-static int draw(const Nv2aRawBatch *b)
+/* The batch's vertices: run on the card (1 the title's program, 2 the fixed
+ * function; `plan`), or transformed here into s_verts, with the fixed function's
+ * placing on the card if it can (*fixed, `place`). -1: nothing to draw. */
+static int draw_vertices(const Nv2aRawBatch *b, Nv2aVkVertices *plan, Fixed *place,
+                         int *fixed)
+{
+    uint32_t n = b->index_count, i;
+    double from = draw_ms();
+    int gpu = vertices_on_gpu(b, plan);
+
+    s_stats.vertex_ms += draw_ms() - from;
+    *fixed = 0;
+    if (gpu < 0)
+        return -1;                      /* nothing to run: as on the CPU path */
+    if (gpu)
+        return gpu;
+    arrays_read(b);
+    from = draw_ms();
+    if (!nv2a_batch_transform(0, n, s_verts))
+        return -1;
+    s_stats.transform_ms += draw_ms() - from;
+    for (i = 0; i < n; i++)
+        if (!finite_pos(&s_verts[i]))   /* no image: clipped away */
+            memset(s_verts[i].pos, 0, sizeof s_verts[i].pos);
+    *fixed = fixed_on_gpu(b, place);
+    return 0;
+}
+
+/* The batch's primitives as indices into s_index: how many, of which topology,
+ * and how front and back faces fill (wireframe quads as their outlines). */
+static uint32_t draw_primitives(const Nv2aRawBatch *b, int gpu, const Nv2aVkVertices *plan,
+                                uint32_t *topo, uint32_t fill[2])
 {
     const Nv2aRenderState *r = b->state;
-    GpuDraw d;
-    VkRect2D scissor;
-    uint32_t n = b->index_count, indices, topo, i, vertex = UINT32_MAX, fill[2], sides;
-    static Nv2aVkVertices plan;
-    Fixed place;
-    uint64_t key;
-    double from;
-    int gpu, fixed = 0, part, clamp, replace = 0, reciprocal;
+    uint32_t n = b->index_count, indices, i;
 
-    if (!bind_target(b->target))
-        return refused();
-    choose_many(in_depth(r), 0);
-    if (!scratch(n))
-        return 0;
-    part = nv2a_perf_part(NV2A_PERF_VERTICES);
-    from = draw_ms();
-    gpu = vertices_on_gpu(b, &plan);
-    s_stats.vertex_ms += draw_ms() - from;
-    if (gpu < 0)
-        return 1;                       /* nothing to run: as on the CPU path */
-    if (!gpu) {
-        arrays_read(b);
-        from = draw_ms();
-        if (!nv2a_batch_transform(0, n, s_verts))
-            return 1;
-        s_stats.transform_ms += draw_ms() - from;
-        for (i = 0; i < n; i++)
-            if (!finite_pos(&s_verts[i]))   /* no image: clipped away */
-                memset(s_verts[i].pos, 0, sizeof s_verts[i].pos);
-        fixed = fixed_on_gpu(b, &place);
-    }
     /* SET_PROVOKING_VERTEX: 1 is D3D's, the first vertex. */
-    indices = expand(b->prim, n, !(b->regs[0x09FC / 4] & 1), s_index, &topo);
+    indices = expand(b->prim, n, !(b->regs[0x09FC / 4] & 1), s_index, topo);
     fill[0] = fill_mode(b->regs[0x038C / 4]);
     fill[1] = fill_mode(b->regs[0x0390 / 4]);
-    if (topo != TOPO_TRIANGLES || !g.has_fill_modes)
+    if (*topo != TOPO_TRIANGLES || !g.has_fill_modes)
         fill[0] = fill[1] = VK_POLYGON_MODE_FILL;
     else if (b->prim >= 8 && fill[0] == VK_POLYGON_MODE_LINE && fill[1] == fill[0]
              && !r->cull_enable && !(b->regs[0x0334 / 4] & 1)) {
         indices = outline(b->prim, n, s_index);     /* without the diagonals */
-        topo = TOPO_LINES;
+        *topo = TOPO_LINES;
         fill[0] = fill[1] = VK_POLYGON_MODE_FILL;
     }
-    if (gpu && !plan.gather)
+    if (gpu && !plan->gather)
         for (i = 0; i < indices; i++)
-            s_index[i] = b->indices[s_index[i]] - plan.first;
-    nv2a_perf_part(part);
-    clip_rect(b->target, b->regs, &scissor);
-    s_stats.draws++;
-    s_stats.vertices += n;
-    if (!indices || !scissor.extent.width || !scissor.extent.height)
-        return 1;
-    zeta_for_batch(b);
-    fill_draw(&d, b);
-    clamp = ((b->regs[0x1D78 / 4] >> 4) & 0xF) == 1;
+            s_index[i] = b->indices[s_index[i]] - plan->first;
+    return indices;
+}
+
+/* What decides the depths a draw writes, before its pipeline key. */
+typedef struct {
+    int clamp;          /* ZMIN_MAX_CONTROL: depths held at the limits */
+    int replace;        /* a texture stage sets the depth */
+    int reciprocal;     /* drawn as 1 over the title's depth (w-buffers) */
+} DrawDepth;
+
+static DrawDepth depth_state(const Nv2aRawBatch *b, const uint32_t fill[2], GpuDraw *d)
+{
+    DrawDepth z = { ((b->regs[0x1D78 / 4] >> 4) & 0xF) == 1, 0, 0 };
+    uint32_t i;
+
     for (i = 0; i < 20; i += 5)
-        if (((d.stage_program >> i) & 0x1F) == 10)
-            replace = 1;
-    if (replace && clamp)
-        d.flags |= 2048;
-    reciprocal = by_w(b->regs) || (zeta_used() && zeta_used()->reciprocal && in_depth(r));
-    if (reciprocal) {
-        d.flags |= FLAG_RECIPROCAL;
-        if (by_w(b->regs)) {
-            /* Fragment by fragment: what is cut at a limit, and has others as
-             * corners, has other depths than a pass with another limit. */
-            d.flags |= FLAG_BY_W | (clamp ? 0u : FLAG_RANGE);
-            d.range[0] = as_float(b->regs[0x0394 / 4]);     /* SET_CLIP_MIN, _MAX */
-            d.range[1] = as_float(b->regs[0x0398 / 4]);
-        }
-        if (b->regs[offset_on[fill[0]] / 4] & 1)
-            d.offset = as_float(b->regs[0x0388 / 4]);
-        if (zeta_used() && !zeta_used()->reciprocal)        /* no depths to replace */
-            d.flags &= ~FLAG_RECIPROCAL;
+        if (((d->stage_program >> i) & 0x1F) == 10)
+            z.replace = 1;
+    if (z.replace && z.clamp)
+        d->flags |= 2048;
+    z.reciprocal = by_w(b->regs)
+                   || (zeta_used() && zeta_used()->reciprocal && in_depth(b->state));
+    if (!z.reciprocal)
+        return z;
+    d->flags |= FLAG_RECIPROCAL;
+    if (by_w(b->regs)) {
+        /* Fragment by fragment: what is cut at a limit, and has others as
+         * corners, has other depths than a pass with another limit. */
+        d->flags |= FLAG_BY_W | (z.clamp ? 0u : FLAG_RANGE);
+        d->range[0] = as_float(b->regs[0x0394 / 4]);       /* SET_CLIP_MIN, _MAX */
+        d->range[1] = as_float(b->regs[0x0398 / 4]);
     }
-    key = pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0, r->blend_src,
-                       r->blend_dst, r->blend_eq, zeta_used() != NULL,
-                       clamp, gpu, g.surf->cls,
-                       topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
-    if (gpu == 2)
-        key |= KEY_FIXED;
-    if (reciprocal)
-        key |= KEY_RECIPROCAL;
+    if (b->regs[offset_on[fill[0]] / 4] & 1)
+        d->offset = as_float(b->regs[0x0388 / 4]);
+    if (zeta_used() && !zeta_used()->reciprocal)            /* no depths to replace */
+        d->flags &= ~FLAG_RECIPROCAL;
+    return z;
+}
+
+/* The key's depth shaders: 1 over the depth, the exact depth or neither. */
+static uint64_t depth_key(const Nv2aRawBatch *b, uint32_t topo, const uint32_t fill[2],
+                          const DrawDepth *z, GpuDraw *d)
+{
+    uint32_t front = b->regs[offset_on[fill[0]] / 4] & 1;
+    uint32_t back = b->regs[offset_on[fill[1]] / 4] & 1;
+    uint64_t key = z->replace ? KEY_DEPTH_REPLACE : 0;
+
+    if (s_exact_depth && !g.has_exact_depth)
+        say_once(21, "the card has no double or barycentrics: no exact depth", 0);
+    if (z->reciprocal)
+        return key | KEY_RECIPROCAL;
     /* Vulkan's depth bias is lost with the depth the fragment shader writes, so
      * batch.frag adds a polygon offset itself, in steps of a fixed-point depth:
      * not on float depths, nor when only one side is offset. */
-    else if (s_exact_depth && g.has_exact_depth && topo == TOPO_TRIANGLES
-             && (b->regs[offset_on[fill[0]] / 4] & 1) == (b->regs[offset_on[fill[1]] / 4] & 1)
-             && (!(b->regs[offset_on[fill[0]] / 4] & 1) || !depth_is_float(b->regs))) {
-        key |= KEY_EXACT;
-        if (b->regs[offset_on[fill[0]] / 4] & 1) {
-            d.offset = as_float(b->regs[0x0388 / 4]);           /* _BIAS: units */
-            d.offset_factor = as_float(b->regs[0x0384 / 4]);    /* _SCALE_FACTOR */
-        }
+    if (!s_exact_depth || !g.has_exact_depth || topo != TOPO_TRIANGLES || front != back
+        || (front && depth_is_float(b->regs)))
+        return key;
+    if (front) {
+        d->offset = as_float(b->regs[0x0388 / 4]);           /* _BIAS: units */
+        d->offset_factor = as_float(b->regs[0x0384 / 4]);    /* _SCALE_FACTOR */
     }
-    if (s_exact_depth && !g.has_exact_depth)
-        say_once(21, "the card has no double or barycentrics: no exact depth", 0);
+    return key | KEY_EXACT;
+}
+
+/* The key's samples: each shaded, and alpha as coverage; and the logic op. */
+static uint64_t output_key(const Nv2aRawBatch *b, uint32_t topo, int replace, GpuDraw *d,
+                           uint64_t key)
+{
     if (g.surf == &s_nothing)
         key |= KEY_NOTHING;
     if (g.many)
         key |= (uint64_t)log2_of(g.samples) << KEY_SAMPLES;
-    if (replace)
-        key |= KEY_DEPTH_REPLACE;
     if (g.many && s_shade_samples && !g.each_frag)
         say_once(16, "the card shades no samples: MSAA", g.samples);
     if (g.many && s_shade_samples && g.each_frag)
         key |= KEY_EACH;
-    if (g.many && !replace && topo == TOPO_TRIANGLES && !r->blend_enable
-        && (d.alpha_func == 0x201 || d.alpha_func == 0x203 || d.alpha_func == 0x204
-            || d.alpha_func == 0x206)) {
+    if (g.many && !replace && topo == TOPO_TRIANGLES && !b->state->blend_enable
+        && (d->alpha_func == 0x201 || d->alpha_func == 0x203 || d->alpha_func == 0x204
+            || d->alpha_func == 0x206)) {
         LONG how = s_alpha_test_aa;
 
         if (how == NV2A_VK_ALPHA_TEST_AA_PIXEL) /* all of it once for a pixel */
@@ -5716,7 +5733,7 @@ static int draw(const Nv2aRawBatch *b)
             key |= KEY_EACH;
         else if (!(key & KEY_EACH))
             key |= KEY_CUTOUT;
-        d.flags |= (uint32_t)how << 14;
+        d->flags |= (uint32_t)how << 14;
     }
     if (b->regs[0x17BC / 4] & 1) {
         /* SET_LOGIC_OP's values are OpenGL's, from CLEAR (0x1500) to SET, in
@@ -5726,19 +5743,24 @@ static int draw(const Nv2aRawBatch *b)
         else
             say_once(8, "logic op ignored", b->regs[0x17C0 / 4]);
     }
-    /* Rendering must be open for the state, and submit() opens it after its
-     * last chance to flush; so the state goes in between. */
-    {
-        VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof d + 4096
-            + (gpu ? plan.bytes + sizeof plan.header + PROGRAM_BYTES + CONSTANT_BYTES
-                     + (FIXED_MATRICES + FIXED_REST) * 4u + 32u
-                   : (VkDeviceSize)n * sizeof(Nv2aVshOutput) + sizeof place);
+    return key;
+}
 
-        if (fill[0] != fill[1])
-            need *= 2;
-        if (g.stream_at + need > g.stream_end)
-            flush();
-    }
+/* Room in the stream for the draw, then rendering open, counting pixels if
+ * the title asks. Rendering must be open for the state, and submit() opens it
+ * after its last chance to flush; so the state goes in between. */
+static void draw_open(const Nv2aRawBatch *b, int gpu, const Nv2aVkVertices *plan,
+                      uint32_t indices, const uint32_t fill[2])
+{
+    VkDeviceSize need = (VkDeviceSize)indices * 4 + 4 * sizeof(GpuDraw) + 4096
+        + (gpu ? plan->bytes + sizeof plan->header + PROGRAM_BYTES + CONSTANT_BYTES
+                 + (FIXED_MATRICES + FIXED_REST) * 4u + 32u
+               : (VkDeviceSize)b->index_count * sizeof(Nv2aVshOutput) + sizeof(Fixed));
+
+    if (fill[0] != fill[1])
+        need *= 2;
+    if (g.stream_at + need > g.stream_end)
+        flush();
     if (b->regs[0x17CC / 4])
         count_room();
     begin_rendering();
@@ -5746,6 +5768,74 @@ static int draw(const Nv2aRawBatch *b)
         count_begin();
     else
         count_end();
+}
+
+/* The vertices into the stream: where they start, or UINT32_MAX for s_verts'
+ * own (the CPU's, unplaced). 0: none could be. */
+static int draw_upload(const Nv2aRawBatch *b, int gpu, int fixed, Nv2aVkVertices *plan,
+                       const Fixed *place, int part, uint32_t *vertex)
+{
+    double from;
+
+    *vertex = UINT32_MAX;
+    if (gpu) {
+        nv2a_perf_part(NV2A_PERF_VERTICES);
+        from = draw_ms();
+        *vertex = stream_vertices(b, plan, gpu == 2);
+        s_stats.vertex_ms += draw_ms() - from;
+        nv2a_perf_part(part);
+        if (*vertex == UINT32_MAX)
+            return 0;
+        if (gpu == 1)
+            s_stats.programs++;
+    } else if (fixed) {
+        *vertex = stream_fixed(place);
+        if (*vertex == UINT32_MAX)
+            return 0;
+    }
+    return 1;
+}
+
+static int draw(const Nv2aRawBatch *b)
+{
+    const Nv2aRenderState *r = b->state;
+    GpuDraw d;
+    VkRect2D scissor;
+    uint32_t n = b->index_count, indices, topo, i, vertex, fill[2], sides;
+    static Nv2aVkVertices plan;
+    Fixed place;
+    DrawDepth z;
+    uint64_t key;
+    int gpu, fixed, part;
+
+    if (!bind_target(b->target))
+        return refused();
+    choose_many(in_depth(r), 0);
+    if (!scratch(n))
+        return 0;
+    part = nv2a_perf_part(NV2A_PERF_VERTICES);
+    gpu = draw_vertices(b, &plan, &place, &fixed);
+    if (gpu < 0)
+        return 1;
+    indices = draw_primitives(b, gpu, &plan, &topo, fill);
+    nv2a_perf_part(part);
+    clip_rect(b->target, b->regs, &scissor);
+    s_stats.draws++;
+    s_stats.vertices += n;
+    if (!indices || !scissor.extent.width || !scissor.extent.height)
+        return 1;
+    zeta_for_batch(b);
+    fill_draw(&d, b);
+    z = depth_state(b, fill, &d);
+    key = pipeline_key(topo, write_mask(r->color_mask), r->blend_enable != 0, r->blend_src,
+                       r->blend_dst, r->blend_eq, zeta_used() != NULL,
+                       z.clamp, gpu, g.surf->cls,
+                       topo == TOPO_TRIANGLES && (b->regs[0x17C4 / 4] & 1));
+    if (gpu == 2)
+        key |= KEY_FIXED;
+    key |= depth_key(b, topo, fill, &z, &d);
+    key = output_key(b, topo, z.replace, &d, key);
+    draw_open(b, gpu, &plan, indices, fill);
     batch_state(b);
     if (topo == TOPO_LINES || fill[0] == VK_POLYGON_MODE_LINE || fill[1] == VK_POLYGON_MODE_LINE) {
         vkCmdSetLineWidth(g.cmd, line_width(b));
@@ -5755,21 +5845,8 @@ static int draw(const Nv2aRawBatch *b)
         if (g.has_smooth_lines && (b->regs[0x0320 / 4] & 1) && !(b->regs[0x1D7C / 4] & 1))
             key |= KEY_SMOOTH;
     }
-    if (gpu) {
-        nv2a_perf_part(NV2A_PERF_VERTICES);
-        from = draw_ms();
-        vertex = stream_vertices(b, &plan, gpu == 2);
-        s_stats.vertex_ms += draw_ms() - from;
-        nv2a_perf_part(part);
-        if (vertex == UINT32_MAX)
-            return 1;
-        if (gpu == 1)
-            s_stats.programs++;
-    } else if (fixed) {
-        vertex = stream_fixed(&place);
-        if (vertex == UINT32_MAX)
-            return 1;
-    }
+    if (!draw_upload(b, gpu, fixed, &plan, &place, part, &vertex))
+        return 1;
     sides = fill[0] != fill[1] ? 2 : 1;             /* back faces after front ones */
     for (i = 0; i < sides; i++) {
         fill_state(b, fill[i], sides == 1 ? VK_CULL_MODE_NONE
@@ -5783,9 +5860,9 @@ static int draw(const Nv2aRawBatch *b)
         surface_changed(g.surf);
     }
     if (g.zeta && ((r->depth_test_enable && r->depth_write) || r->stencil_enable)) {
-        Nv2aVkDepth z = depth_of(b->target, b->regs);
+        Nv2aVkDepth dz = depth_of(b->target, b->regs);
 
-        zeta_drawn(g.zeta, &z, b->target);
+        zeta_drawn(g.zeta, &dz, b->target);
     }
     return 1;
 }
