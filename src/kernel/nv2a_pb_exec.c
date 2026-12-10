@@ -2598,6 +2598,7 @@ typedef struct {
     const float *a, *b, *c;
     float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
+    float zlo, zhi;                  /* the corners' depth range */
     float zmax;                      /* largest depth the zeta format holds */
     float *zb;
     int minx, maxx, miny, maxy, use_rc, textured;
@@ -2660,13 +2661,15 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
             l0 = w1 * T->inv_area; l1 = w2 * T->inv_area; l2 = w0 * T->inv_area;
             z = l0 * a[2] + l1 * b[2] + l2 * c[2];
-            /* The NV2A keeps depth in fixed point and clamps it to the zeta
-             * range. Interpolated in float, a quad drawn exactly at the far
-             * plane (z = 0xFFFFFF, as 2D movie backdrops are) rounds to
-             * 0x1000000 in scattered pixels and then fails LEQUAL against
-             * the cleared buffer: vertical streaks through every movie. */
-            if (z > T->zmax) z = T->zmax;
-            else if (z < 0.0f) z = 0.0f;
+            /* Interpolated in float, a quad drawn exactly at the far plane
+             * (z = 0xFFFFFF, as 2D movie backdrops are) rounds to 0x1000000
+             * in scattered pixels and then fails LEQUAL against the cleared
+             * buffer: vertical streaks through every movie. Interpolation
+             * can never leave the corners' own range, so clamp to that, not
+             * to the zeta range: a triangle wholly beyond the far plane must
+             * still fail the test against a cleared buffer. */
+            if (z > T->zhi) z = T->zhi;
+            else if (z < T->zlo) z = T->zlo;
             {
                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
                 int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
@@ -3077,6 +3080,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
     v[0] = va; v[1] = vb; v[2] = vc;
     a = va->pos; b = vb->pos; c = vc->pos;
     T.a = a; T.b = b; T.c = c;
+    T.zlo = fminf(a[2], fminf(b[2], c[2]));
+    T.zhi = fmaxf(a[2], fmaxf(b[2], c[2]));
     if (T.bpp != 4 && T.bpp != 2)
         return;
     if (a[3] <= 0.0f || b[3] <= 0.0f || c[3] <= 0.0f) {
