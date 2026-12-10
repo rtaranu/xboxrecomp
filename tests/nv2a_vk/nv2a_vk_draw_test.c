@@ -5,6 +5,7 @@
  * nv2a_vsh_interp.h) over random programs.
  * Exit 77: no Vulkan here.
  */
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2081,6 +2082,60 @@ static void test_vertex_formats(void)
     nv2a_vk_stats(&st);
     CHECK(st.programs - was.programs == st.draws - was.draws);
     method(0x1760 + 4 * 5, 0);
+}
+
+/* One row of a quad across the surface, its fog distance d0 on the left and
+ * d1 on the right: how many of its pixels' fog factors (the final combiner's
+ * fog alpha) are more than 2 of 255 off f(distance at the pixel's centre). */
+static unsigned fog_row(uint32_t mode, float a, float b, float d0, float d1,
+                        double (*f)(double d, double a, double b))
+{
+    const float d[4] = { d0, d1, d1, d0 };
+    const uint32_t at = 0x60000u;
+    unsigned x, wrong = 0;
+
+    memcpy(s_mem + at, d, sizeof d);
+    method(0x1720 + 4 * 5, at);
+    method(0x1760 + 4 * 5, PB_FMT_F(1u, 4u));
+    method(0x029C, mode);
+    method_float(0x09C0, a);
+    method_float(0x09C4, b);
+    clear(0);
+    quad(0, 0, W, 4, 0, 1, 1);
+    flip();
+    for (x = 0; x < W; x++) {
+        double t = (x + 0.5) / W, want = f(d0 + (d1 - d0) * t, a, b);
+
+        want = want < 0 ? 0 : want > 1 ? 1 : want;
+        wrong += abs((int)(pixel(x, 1) >> 24) - (int)(want * 255.0 + 0.5)) > 2;
+    }
+    return wrong;
+}
+
+static double fog_exp(double d, double a, double b) { return a + exp2(d * b * 16.0) - 1.5; }
+static double fog_exp_abs(double d, double a, double b) { return fog_exp(fabs(d), a, b); }
+static double fog_linear_abs(double d, double a, double b) { return a + fabs(d) * b - 1.0; }
+
+/* The fog factor per pixel from the interpolated distance, as the console
+ * works it out (EXP and EXP2 are not linear in it); the ABS modes take the
+ * distance's absolute value, not the factor's. */
+static void test_fog(void)
+{
+    program_begin();
+    pass_attribute(0, 0, 0);
+    pass_attribute(5, 5, 1);                     /* oFog from attribute 5 */
+    method(0x1EA0, 0);
+    method(0x02A8, 0x00808080u);
+    method(0x02A4, 1);
+    pass(3);                                     /* the fog register */
+    CHECK(fog_row(0x800, 1.5f, -0.375f, 0.0f, 1.0f, fog_exp) == 0);
+    CHECK(fog_row(0x802, 1.5f, -0.375f, -1.0f, 1.0f, fog_exp_abs) == 0);
+    CHECK(fog_row(0x804, 1.0f, 0.5f, -1.0f, 1.0f, fog_linear_abs) == 0);
+    method(0x02A4, 0);
+    method(0x029C, 0x2601);
+    method(0x1720 + 4 * 5, 0);
+    method(0x1760 + 4 * 5, 0);
+    setup();
 }
 
 static void index16(uint32_t a, uint32_t b) { method(0x1800, a | b << 16); }
@@ -5221,6 +5276,7 @@ static void test_all(void)
     RUN(test_title_over_depth);
     RUN(test_w_buffer);
     RUN(test_vertex_formats);
+    RUN(test_fog);
     RUN(test_vertex_sources);
     RUN(test_vertex_paths);
     RUN(test_program_corners);

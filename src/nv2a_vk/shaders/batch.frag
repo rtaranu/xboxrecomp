@@ -507,7 +507,7 @@ vec4 combiners()
     uint n = min(state_control() & 0xFu, 8u);
     uint f0 = state_final0(), f1 = state_final1();
 
-    r3 = vec4(argb(draws[push.index].fog_color).bgr, fog);    // R in bits 0-7
+    r3 = vec4(argb(draws[push.index].fog_color).bgr, fog_factor(fog));    // R in bits 0-7
     r4 = colours[0];
     r5 = colours[1];
     r6 = r7 = vec4(0.0);
