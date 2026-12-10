@@ -42,7 +42,7 @@ struct Draw {
     uint shadow_func;
     vec2 range;         // of w
     float offset;       // what is added to depths
-    float unused;
+    float offset_factor;    // times the depth's largest slope (exact depth)
     Stage stage[4];
 };
 

@@ -578,8 +578,12 @@ for one run.
   two floats per corner and interpolated there from the corners' differences
   (fragment shader barycentrics, float-float sums), written as `gl_FragDepth`.
   Surfaces one to four steps of a 24-bit depth buffer apart otherwise swap where
-  the GPU interpolates in float. Not for draws with a polygon offset (the depth
-  bias would be lost), a w-buffer, lines or points. A game may turn it on before
+  the GPU interpolates in float. A polygon offset is added there as a console
+  adds it (measured on one): the factor times the larger of the depth's slopes
+  across one of the title's pixels, plus the units, in steps of the depth.
+  Draws with an offset on a float depth, or on one side only, keep the plain
+  path and Vulkan's depth bias. Not for a w-buffer, lines or points. A game
+  may turn it on before
   the renderer starts (`nv2a_vk_exact_depth()`); the file and the variable win.
 - **The menu** (`nv2a_vk_menu.cpp`, F1, in a build with `XBOXRECOMP_IMGUI`) is
   drawn in the panel's Dear ImGui context, by the thread that presents. The
