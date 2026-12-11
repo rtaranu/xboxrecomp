@@ -136,6 +136,10 @@ void nv2a_vk_wait(void);
 /* Everything drawn, into guest memory. On the executor's thread. */
 void nv2a_vk_store(void);
 
+/* The pipeline cache's file written now, not after the compiler's quiet
+ * spell: for a process that ends sooner. */
+void nv2a_vk_pipeline_cache_flush(void);
+
 /* Guest memory's [va, va + bytes) as the title would read it now, into `out`:
  * the pixels of the surfaces newer than it over it, oldest first. Nothing else
  * changes; it waits for the GPU. For tests. Returns how many surfaces there were. */

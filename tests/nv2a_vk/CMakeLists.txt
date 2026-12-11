@@ -34,13 +34,21 @@ if(XBOXRECOMP_NV2A_VK)
     # once: 42 s with the driver's shader cache empty (shader-compile.
     # test_combiners), 36 s for an unexplained stall; 9 s as a rule.
     set(limit 120)
+    # Each test keeps its compiled pipelines in a file of its own. The
+    # driver's cache does not do: NVIDIA's keeps several files per exe, and a
+    # copy started beside 8 others got one without its pipelines (test_combiners
+    # 35 s, not 0.6 s).
+    set(cache ${CMAKE_CURRENT_BINARY_DIR}/pipelines)
+    file(MAKE_DIRECTORY ${cache})
     foreach(t IN LISTS runs)
         add_test(NAME nv2a-vk-draw.${t} COMMAND nv2a-vk-draw-test ${t})
         add_test(NAME nv2a-vk-shader-compile.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-draw.${t} nv2a-vk-shader-compile.${t} PROPERTIES
             SKIP_RETURN_CODE 77 TIMEOUT ${limit})
-        set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES
-            ENVIRONMENT RECOMP_NV2A_VK_SHADER_COMPILE=sync)
+        set_tests_properties(nv2a-vk-draw.${t} PROPERTIES
+            ENVIRONMENT RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/draw.${t}.cache)
+        set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES ENVIRONMENT
+            "RECOMP_NV2A_VK_SHADER_COMPILE=sync;RECOMP_NV2A_VK_PIPELINE_CACHE=${cache}/shader-compile.${t}.cache")
     endforeach()
     if(WIN32)                           # opens a window, off the screen
         add_test(NAME nv2a-vk-present COMMAND nv2a-vk-draw-test present)

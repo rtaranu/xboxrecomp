@@ -6647,7 +6647,9 @@ int main(int argc, char **argv)
     }
     RUN(test_cache_file);
 #if defined(_WIN32)
-    _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
+    /* ctest gives each test a file of its own (CMakeLists.txt); none by hand. */
+    if (!getenv("RECOMP_NV2A_VK_PIPELINE_CACHE"))
+        _putenv_s("RECOMP_NV2A_VK_PIPELINE_CACHE", "0");
 #endif
     if (!memory_init()) {
         puts("no guest memory: skipped");
@@ -6682,6 +6684,7 @@ int main(int argc, char **argv)
         printf("checked %u passes, %u not as through guest memory\n", st.checked,
                st.check_differ);
     CHECK(st.check_differ == 0);
+    nv2a_vk_pipeline_cache_flush();
     if (!s_fail)
         puts("NV2A Vulkan draws: ok");
     return s_fail;

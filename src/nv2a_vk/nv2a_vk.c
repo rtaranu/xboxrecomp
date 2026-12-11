@@ -4277,11 +4277,17 @@ static void cache_save(void)
 
 #define CACHE_QUIET_MS 3000             /* nothing compiled for so long: saved */
 static volatile LONG s_cache_new;
+static SRWLOCK saving = SRWLOCK_INIT;
+
+void nv2a_vk_pipeline_cache_flush(void)
+{
+    AcquireSRWLockExclusive(&saving);
+    cache_save();
+    ReleaseSRWLockExclusive(&saving);
+}
 
 static DWORD WINAPI specialized_thread(LPVOID unused)
 {
-    static SRWLOCK saving = SRWLOCK_INIT;
-
     (void)unused;
     for (;;) {                          /* one for each */
         if (WaitForSingleObject(s_specialized_ready, CACHE_QUIET_MS) == WAIT_OBJECT_0) {
