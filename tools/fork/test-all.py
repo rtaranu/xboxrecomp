@@ -74,9 +74,10 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # kernel_tick_count reads the tick in a spin for 50 ms and wants 25 values:
 # 1 run in 5 failed with every project's tests at once, none in 20 alone.
 TIMED = {"cpu_one", "host_timer_until", "vblank_ack", "kernel_tick_count"}
-# No warm-up pass for the driver's shader cache: with no build beside the
-# tests, nv2a_vk's whole ctest from a fresh build took 32 s, test_combiners
-# 0.45 s (a warm-up first: 37 s more).
+# Tests that keep their compiled pipelines in a file of their own
+# (RECOMP_NV2A_VK_PIPELINE_CACHE) run once untimed first wherever that file
+# is missing or older than the test exe: with no pipelines anywhere,
+# test_combiners compiles for 31 s; from its file, 0.7 s.
 # Tests at once, where fewer than its count is better. nv2a_vk: one GPU;
 # its slowest tests (test_scale, test_late) wait on it some 7,500 times each,
 # 5 s alone, ~11 s four at once, 34-60+ s beside the other projects' builds.
@@ -263,9 +264,52 @@ def build(p):
     return name, True, "", []
 
 
+def stale(test):
+    """The environment to run a test with, if its pipeline file is missing or
+    older than its exe; else None."""
+    props = {p["name"]: p["value"] for p in test.get("properties", [])}
+    env = dict(e.split("=", 1) for e in props.get("ENVIRONMENT", []))
+    cache, cmd = env.get("RECOMP_NV2A_VK_PIPELINE_CACHE"), test.get("command")
+    if not cache or not cmd:
+        return None
+    try:
+        if os.path.getmtime(cache) >= os.path.getmtime(cmd[0]):
+            return None
+    except OSError:
+        pass
+    return dict(os.environ, **env)
+
+
+def warm(name, jobs):
+    """The tests whose pipeline files are stale, once, untimed, their results
+    ignored: only the files they write matter."""
+    log = os.path.join(args.out, name, "warm.log")
+    t = time.time()
+    todo = [(x, e) for x in tests_of(name) for e in [stale(x)] if e]
+    if not todo:
+        return
+
+    def go(item):
+        x, env = item
+        try:
+            return subprocess.run(x["command"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, creationflags=LOW,
+                                  timeout=600).returncode
+        except subprocess.TimeoutExpired:
+            return "timeout"
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        codes = list(pool.map(go, todo))
+    spent[log] = time.time() - t
+    with open(log, "w") as f:
+        f.write(f"{len(codes)} tests with stale pipeline files run once, untimed, in "
+                f"{spent[log]:.1f} s; {sum(c != 0 for c in codes)} did not exit 0 (not counted)\n")
+
+
 def test(name, width):
     """A built project's tests, holding `width` slots."""
     with slots.take(width) as n:
+        warm(name, n)
         return name, ctest(name, n)
 
 
