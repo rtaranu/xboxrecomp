@@ -521,6 +521,7 @@ VOID __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         crt_lock_trace("drop", CriticalSection);
         cs_watch("drop", CriticalSection);
         xbox_cs_clear_owner(cs);
+        xbox_CpuSignalBegin((HANDLE)cs);
         LeaveCriticalSection(cs);
         xbox_CpuSignalled((HANDLE)cs, 1, 1);   /* NT's EVENT_INCREMENT (assumed) */
     }

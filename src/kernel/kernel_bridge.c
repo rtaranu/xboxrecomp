@@ -2309,6 +2309,7 @@ static void bridge_KeSetEvent(void)
         if (ge) {
             g_eax = BRIDGE_MEM32(guest_va + 4) != 0;   /* previous state */
             BRIDGE_MEM32(guest_va + 4) = 1;
+            xbox_CpuSignalBegin(ge);
             SetEvent(ge);
             xbox_CpuSignalled(ge, 0, increment);
             return;
@@ -2320,6 +2321,7 @@ static void bridge_KeSetEvent(void)
     if (!h)
         h = XBOX_TO_NATIVE(guest_va);
     if (h) {
+        xbox_CpuSignalBegin(h);
         g_eax = (uint32_t)SetEvent(h);
         xbox_CpuSignalled(h, 0, increment);
     } else {
@@ -2412,6 +2414,7 @@ static void bridge_NtPulseEvent(void)
 {
     HANDLE handle = bridge_resolve_handle(STACK_ARG(0));
     if (handle) {
+        xbox_CpuSignalBegin(handle);
         PulseEvent(handle);
         xbox_CpuSignalled(handle, 0, 1);   /* NT's EVENT_INCREMENT (assumed) */
     }
@@ -9029,6 +9032,7 @@ static void bridge_KePulseEvent(void)
         int type;
         HANDLE ge = ke_guest_event(guest_va, &type);
         if (ge) {
+            xbox_CpuSignalBegin(ge);
             PulseEvent(ge);
             BRIDGE_MEM32(guest_va + 4) = 0;
             xbox_CpuSignalled(ge, 0, increment);
@@ -9040,6 +9044,7 @@ static void bridge_KePulseEvent(void)
     if (!h)
         h = XBOX_TO_NATIVE(guest_va);
     if (h) {
+        xbox_CpuSignalBegin(h);
         PulseEvent(h);
         xbox_CpuSignalled(h, 0, increment);
     }
@@ -9062,6 +9067,8 @@ static void bridge_KeReleaseMutant(void)
     h = ke_shadow_lookup(guest_va);
     if (!h)
         h = XBOX_TO_NATIVE(guest_va);
+    if (h)
+        xbox_CpuSignalBegin(h);
     if (h && ReleaseMutex(h))
         xbox_CpuSignalled(h, 1, increment);
 
@@ -9082,6 +9089,8 @@ static void bridge_KeReleaseSemaphore(void)
     h = ke_shadow_lookup(guest_va);
     if (!h)
         h = XBOX_TO_NATIVE(guest_va);
+    if (h)
+        xbox_CpuSignalBegin(h);
     if (h && ReleaseSemaphore(h, (LONG)adjustment, NULL))
         xbox_CpuSignalled(h, (LONG)adjustment > 0 ? (int)adjustment : 1,
                           increment);

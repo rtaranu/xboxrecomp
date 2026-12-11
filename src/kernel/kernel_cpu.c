@@ -1125,37 +1125,88 @@ static int event_wakes_all(HANDLE h)
 static int event_wakes_all(HANDLE h) { (void)h; return 0; }
 #endif
 
+/* The waiters on `h` a host signal is about to wake, and their wake counts:
+ * taken before the signal, since a woken thread may come back, and clear
+ * its wait, before xbox_CpuSignalled runs. */
+typedef struct {
+    HANDLE h;
+    int n, ids[XSCHED_MAX_THREADS];
+    long marks[XSCHED_MAX_THREADS];
+} SignalWaiters;
+
+static XBOX_THREAD_LOCAL SignalWaiters t_sig;
+
+/* Under s_lock: the threads other than me that wait on h. */
+static void waiters_of(HANDLE h, int me, SignalWaiters *w)
+{
+    int i, k;
+
+    w->h = h;
+    w->n = 0;
+    for (i = 0; i < XSCHED_MAX_THREADS; i++) {
+        if (i == me || s_s.th[i].state != XSCHED_WAITING)
+            continue;
+        for (k = 0; k < s_t[i].wait_n; k++)
+            if (s_t[i].wait[k] == h) {
+                w->marks[w->n] = s_t[i].wakes;
+                w->ids[w->n++] = i;
+                break;
+            }
+    }
+}
+
+static int signal_counts(HANDLE h)
+{
+    return t_idp1 && h && (t_st == ST_CALL || t_st == ST_RUN);
+}
+
+/* Just before a host signal on h, which xbox_CpuSignalled follows. */
+void xbox_CpuSignalBegin(HANDLE h)
+{
+    t_sig.h = NULL;
+    if (!signal_counts(h) || !((s_wait_mask >> wait_bit(h)) & 1))
+        return;
+    EnterCriticalSection(&s_lock);
+    waiters_of(h, t_idp1 - 1, &t_sig);
+    LeaveCriticalSection(&s_lock);
+}
+
 /* A guest thread with the CPU has just signalled `h` on the host (an event
  * set or pulsed: count 0; a semaphore: the units released; a mutant or a
  * lock: 1). The threads this wakes are ready on the console before the
  * call returns; here each is ready when its host wait has returned, so wait
  * for as many as the signal can wake. Each that came back gets the wake's
  * `increment` as a boost (one that comes back after the wait gives up gets
- * none). A higher one then takes the CPU at the call's return. */
+ * none). A higher one then takes the CPU at the call's return. The waiters
+ * are those xbox_CpuSignalBegin found before the signal. */
 void xbox_CpuSignalled(HANDLE h, int count, int increment)
 {
-    int me = t_idp1 - 1, ids[XSCHED_MAX_THREADS], n = 0, i, k, want, got;
-    long marks[XSCHED_MAX_THREADS];
+    int me = t_idp1 - 1, n, i, want, got;
+    int *ids;
+    long *marks;
+    SignalWaiters now;
     uint64_t until;
 
-    if (me < 0 || !h || (t_st != ST_CALL && t_st != ST_RUN)
-            || !((s_wait_mask >> wait_bit(h)) & 1))
+    if (!signal_counts(h))
         return;
+    if (t_sig.h == h ? !t_sig.n : !((s_wait_mask >> wait_bit(h)) & 1)) {
+        t_sig.h = NULL;
+        return;
+    }
     EnterCriticalSection(&s_lock);
     if (s_s.owner != me) {              /* the clock took the CPU: no order to keep */
         LeaveCriticalSection(&s_lock);
+        t_sig.h = NULL;
         return;
     }
-    for (i = 0; i < XSCHED_MAX_THREADS; i++) {
-        if (i == me || s_s.th[i].state != XSCHED_WAITING)
-            continue;
-        for (k = 0; k < s_t[i].wait_n; k++)
-            if (s_t[i].wait[k] == h) {
-                marks[n] = s_t[i].wakes;
-                ids[n++] = i;
-                break;
-            }
-    }
+    if (t_sig.h != h)                   /* no Begin: those still waiting */
+        waiters_of(h, me, &now);
+    else
+        now = t_sig;
+    t_sig.h = NULL;
+    n = now.n;
+    ids = now.ids;
+    marks = now.marks;
     if (n) {
         want = count > 0 ? count : event_wakes_all(h) ? n : 1;
         if (want > n)

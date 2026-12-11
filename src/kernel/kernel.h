@@ -860,8 +860,10 @@ void     xbox_CpuBlockedOn(void *key);          /* ... on a lock a leave signals
 /* A guest wait: keeps the CPU unless it blocks (kernel_cpu.c). */
 DWORD    xbox_CpuWait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable);
 int      xbox_CpuSleep(int zero);
-/* After a host signal on h (count 0: an event; else the most it wakes),
- * with the wake's priority increment (xsched_boost). */
+/* Around a host signal on h: Begin before it notes h's waiters, Signalled
+ * after it (count 0: an event; else the most it wakes) waits for them and
+ * gives the wake's priority increment (xsched_boost). */
+void     xbox_CpuSignalBegin(HANDLE h);
 void     xbox_CpuSignalled(HANDLE h, int count, int increment);
 void     xbox_CpuPreempt(uint32_t va);
 int      xbox_CpuEnterCallback(void);

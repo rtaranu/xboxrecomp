@@ -118,6 +118,7 @@ static void call_set(HANDLE h)
 {
     int held = xbox_GuestCpuRelease(XBOX_GUEST_CPU_KERNEL, ORD_PLAIN);
 
+    xbox_CpuSignalBegin(h);
     SetEvent(h);
     xbox_CpuSignalled(h, 0, 0);
     if (held)

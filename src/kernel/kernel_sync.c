@@ -100,6 +100,7 @@ NTSTATUS __stdcall xbox_NtSetEvent(HANDLE EventHandle, PLONG PreviousState)
     if (PreviousState)
         *PreviousState = 0; /* We don't track previous state */
 
+    xbox_CpuSignalBegin(EventHandle);
     if (!SetEvent(EventHandle)) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
             "NtSetEvent: SetEvent failed for handle %p (error %u)",
@@ -124,6 +125,7 @@ LONG __stdcall xbox_KeSetEvent(PVOID Event, LONG Increment, BOOLEAN Wait)
     (void)Wait;
 
     /* We can't easily query previous state, so just set and return 0 */
+    xbox_CpuSignalBegin(hEvent);
     SetEvent(hEvent);
     xbox_CpuSignalled(hEvent, 0, (int)Increment);
     return 0;
@@ -167,6 +169,7 @@ NTSTATUS __stdcall xbox_NtReleaseSemaphore(
     LONG ReleaseCount,
     PLONG PreviousCount)
 {
+    xbox_CpuSignalBegin(SemaphoreHandle);
     if (!ReleaseSemaphore(SemaphoreHandle, ReleaseCount, PreviousCount)) {
         DWORD err = GetLastError();
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
@@ -719,6 +722,7 @@ NTSTATUS __stdcall xbox_NtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount
      * change it while it owns the mutant. */
     LONG prev = PreviousCount ? mutant_count(MutantHandle) : 0;
 
+    xbox_CpuSignalBegin(MutantHandle);
     if (!ReleaseMutex(MutantHandle)) {
         DWORD err = GetLastError();
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_SYNC,
