@@ -30,17 +30,21 @@ if(XBOXRECOMP_NV2A_VK)
     file(STRINGS nv2a_vk_draw_test.c runs REGEX "RUN\\(test_[a-z0-9_]+\\)")
     string(REGEX MATCHALL "test_[a-z0-9_]+" runs "${runs}")
     list(REMOVE_DUPLICATES runs)
+    # The limit only catches a hang. Measured worst on an RTX 3080, four at
+    # once: 42 s with the driver's shader cache empty (shader-compile.
+    # test_combiners), 36 s for an unexplained stall; 9 s as a rule.
+    set(limit 120)
     foreach(t IN LISTS runs)
         add_test(NAME nv2a-vk-draw.${t} COMMAND nv2a-vk-draw-test ${t})
         add_test(NAME nv2a-vk-shader-compile.${t} COMMAND nv2a-vk-draw-test ${t})
         set_tests_properties(nv2a-vk-draw.${t} nv2a-vk-shader-compile.${t} PROPERTIES
-            SKIP_RETURN_CODE 77 TIMEOUT 60)
+            SKIP_RETURN_CODE 77 TIMEOUT ${limit})
         set_tests_properties(nv2a-vk-shader-compile.${t} PROPERTIES
             ENVIRONMENT RECOMP_NV2A_VK_SHADER_COMPILE=sync)
     endforeach()
     if(WIN32)                           # opens a window, off the screen
         add_test(NAME nv2a-vk-present COMMAND nv2a-vk-draw-test present)
-        set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+        set_tests_properties(nv2a-vk-present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT ${limit})
     endif()
 endif()
 if(MSVC)
