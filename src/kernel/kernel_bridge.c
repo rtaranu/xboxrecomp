@@ -3923,6 +3923,13 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
  * the next kernel timer and a 10 ms cap, on the nanosecond clock, then
  * raise what is due, drain DPCs and fire timers.
  *
+ * A sleep that ends at a vblank edge polls the clock over its last stretch
+ * (RECOMP_VBLANK_SPIN_US, 750; 0 for the plain sleep): the host's timer
+ * alone wakes up to half a millisecond late, a console's vblank is steady to
+ * a few microseconds against the clock its titles read, and a title that
+ * steps its world by that clock takes the difference as a step more or less
+ * on some frames.
+ *
  * DPCs still queued after a pass (the CPU's holder runs them where its
  * level drops) bring the next pass within 1 ms: found again only at the
  * next vblank or the 10 ms tick, the title's vblank callback, which runs in
@@ -3930,8 +3937,14 @@ static int kernel_fire_timers(long long now, long long *next_due_ms)
 static void kernel_timer_loop_ns(void)
 {
     const uint64_t ms = 1000000u;
-    uint64_t wait = 10 * ms;
+    uint64_t wait = 10 * ms, edge = 0, spin;
+    const char *e = getenv("RECOMP_VBLANK_SPIN_US");
+    int bad;
 
+    spin = xbox_VblankSpinUs(e, &bad) * 1000ull;
+    if (bad)
+        fprintf(stderr, "  [NV2A] RECOMP_VBLANK_SPIN_US=%s is not 0 to 5000:"
+                " %u is used\n", e, XBOX_VBLANK_SPIN_US);
     xbox_HostTimerThreadInit();
     for (;;) {
         uint64_t now, vbl_next, target;
@@ -3940,7 +3953,10 @@ static void kernel_timer_loop_ns(void)
 
         /* Wakeable: KeInsertQueueDpc ends it, so a DPC that no guest thread
          * drains at a raise runs now rather than at the next edge. */
-        xbox_HostTimerSleepNs(wait);
+        if (edge && spin)
+            xbox_HostTimerSleepUntilNs(edge, spin);
+        else
+            xbox_HostTimerSleepNs(wait);
         kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
         kernel_gpu_trap_tick();
         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
@@ -3951,12 +3967,13 @@ static void kernel_timer_loop_ns(void)
 
         now = xbox_HostNowNs();
         target = now + 10 * ms;
+        edge = 0;
         if (vbl_next) {
             /* Behind the grid (a late pass): catch up one vblank per
              * millisecond, not in a burst. */
             uint64_t v = vbl_next > now ? vbl_next : now + ms;
             if (v < target)
-                target = v;
+                target = edge = v;
         }
         if (timer_due >= 0) {
             uint64_t t = now + (timer_due > now_ms
@@ -3966,6 +3983,8 @@ static void kernel_timer_loop_ns(void)
         }
         if (busy && now + ms < target)
             target = now + ms;
+        if (target != edge)
+            edge = 0;
         wait = target > now ? target - now : 0;
     }
 }

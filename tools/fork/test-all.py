@@ -39,7 +39,9 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # and after stage 8: the 3 ms catch moves the CPU on during the settle.
 # vblank_ack's DPC checks allow 20 ms of wall time: 5 runs in 10 failed
 # beside 16 busy processes on 16 cores, none in 10 alone.
-TIMED = {"cpu_one", "vblank_ack"}
+# host_timer_until's wake checks allow 100 ms (400 of them) and more: never
+# seen to fail beside the rest, and here as a test of the same kind.
+TIMED = {"cpu_one", "host_timer_until", "vblank_ack"}
 # Tests that compile Vulkan pipelines: each is run once with no time limit
 # before its ctest, to fill the driver's shader cache (NVIDIA: GLCache, per
 # exe). A rebuilt test exe or changed SPIR-V starts it cold: test_combiners

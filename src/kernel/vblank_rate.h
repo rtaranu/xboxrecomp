@@ -38,6 +38,13 @@ XboxVblankRate xbox_VblankRate(uint32_t av_mode, const char *env);
 /* When vblank n of a schedule that started at t0_ns is due. */
 uint64_t xbox_VblankDueNs(uint64_t t0_ns, uint64_t n, XboxVblankRate rate);
 
+/* RECOMP_VBLANK_SPIN_US: how long before each vblank the timer thread polls
+ * the clock, in microseconds, 0 to 5000 as a whole number; NULL or empty is
+ * the default. Anything else is the default too, with *bad set (it may be
+ * NULL), for the caller to say so. */
+#define XBOX_VBLANK_SPIN_US 750u
+uint32_t xbox_VblankSpinUs(const char *env, int *bad);
+
 #ifdef __cplusplus
 }
 #endif

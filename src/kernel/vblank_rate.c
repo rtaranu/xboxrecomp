@@ -41,3 +41,22 @@ uint64_t xbox_VblankDueNs(uint64_t t0_ns, uint64_t n, XboxVblankRate rate)
 
     return t0_ns + n / rate.num * per + n % rate.num * per / rate.num;
 }
+
+uint32_t xbox_VblankSpinUs(const char *env, int *bad)
+{
+    uint32_t us = 0;
+    const char *p = env;
+
+    if (bad)
+        *bad = 0;
+    if (!env || !*env)
+        return XBOX_VBLANK_SPIN_US;
+    /* Digits only: strtoul would take "-1", " 5" and "750us". */
+    for (; *p >= '0' && *p <= '9' && us <= 5000; p++)
+        us = us * 10 + (uint32_t)(*p - '0');
+    if (!*p && us <= 5000)
+        return us;
+    if (bad)
+        *bad = 1;
+    return XBOX_VBLANK_SPIN_US;
+}

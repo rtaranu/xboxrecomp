@@ -4,7 +4,8 @@
  * The rate follows the display mode as a console's does: 60/1.001 Hz in
  * 480i and 480p, 60 Hz in 720p and 1080i, and still 60 in the modes nobody
  * measured (50 Hz, VGA). RECOMP_VBLANK_HZ replaces it when it is a rate from
- * 10 to 240. Then the schedule: exact over whole seconds, each gap within a
+ * 10 to 240, and RECOMP_VBLANK_SPIN_US is a whole number from 0 to 5000 or
+ * the default. Then the schedule: exact over whole seconds, each gap within a
  * nanosecond of the period, no overflow on a long run, and what the rate is
  * for: a title that runs one 1/60 s step per 1/60 s on its clock gets a step
  * on every frame at 60/1.001 Hz.
@@ -75,6 +76,25 @@ int main(void)
           && is(xbox_VblankRate(0x880B0A02, "9.9"), 60, 1)
           && is(xbox_VblankRate(0x880B0A02, "241"), 60, 1),
           "empty, not a number or out of range: the mode's rate");
+
+    printf("polled stretch\n");
+    {
+        int bad = 1, b[6];
+
+        check(xbox_VblankSpinUs(NULL, &bad) == 750 && !bad
+              && xbox_VblankSpinUs("", &bad) == 750 && !bad
+              && xbox_VblankSpinUs(NULL, NULL) == 750,
+              "RECOMP_VBLANK_SPIN_US unset or empty: 750");
+        check(xbox_VblankSpinUs("0", &b[0]) == 0 && xbox_VblankSpinUs("300", &b[1]) == 300
+              && xbox_VblankSpinUs("5000", &b[2]) == 5000 && !b[0] && !b[1] && !b[2],
+              "0, 300, 5000: as given");
+        check(xbox_VblankSpinUs("5001", &b[0]) == 750 && xbox_VblankSpinUs("750us", &b[1]) == 750
+              && xbox_VblankSpinUs("off", &b[2]) == 750 && xbox_VblankSpinUs("-1", &b[3]) == 750
+              && xbox_VblankSpinUs(" 5", &b[4]) == 750
+              && xbox_VblankSpinUs("99999999999999999999", &b[5]) == 750
+              && b[0] && b[1] && b[2] && b[3] && b[4] && b[5],
+              "over 5000 or not a whole number: 750, and said");
+    }
 
     printf("schedule\n");
     check(xbox_VblankDueNs(5, 0, r5994) == 5 && xbox_VblankDueNs(5, 0, r60) == 5,

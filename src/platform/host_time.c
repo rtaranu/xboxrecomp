@@ -107,7 +107,8 @@ static BOOL CALLBACK timer_wake_init(PINIT_ONCE once, PVOID param, PVOID *ctx)
     return TRUE;
 }
 
-void xbox_HostTimerSleepNs(uint64_t ns)
+/* The sleep; 1 when a wake ended it (and is taken), 0 when its time did. */
+static int timer_sleep_ns(uint64_t ns)
 {
     static HOST_THREAD_LOCAL HANDLE timer;
     static HOST_THREAD_LOCAL int timer_failed;
@@ -116,7 +117,7 @@ void xbox_HostTimerSleepNs(uint64_t ns)
     InitOnceExecuteOnce(&s_timer_wake_once, timer_wake_init, NULL, NULL);
     if (!ns || !s_timer_wake) {
         xbox_HostSleepNs(ns);
-        return;
+        return 0;
     }
     if (!timer && !timer_failed) {
         timer = CreateWaitableTimerExW(NULL, NULL,
@@ -130,11 +131,11 @@ void xbox_HostTimerSleepNs(uint64_t ns)
         if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
             hs[0] = s_timer_wake;
             hs[1] = timer;
-            WaitForMultipleObjects(2, hs, FALSE, INFINITE);
-            return;
+            return WaitForMultipleObjects(2, hs, FALSE, INFINITE) == WAIT_OBJECT_0;
         }
     }
-    WaitForSingleObject(s_timer_wake, (DWORD)((ns + 999999u) / 1000000u));
+    return WaitForSingleObject(s_timer_wake, (DWORD)((ns + 999999u) / 1000000u))
+           == WAIT_OBJECT_0;
 }
 
 void xbox_HostTimerWake(void)
@@ -142,6 +143,12 @@ void xbox_HostTimerWake(void)
     InitOnceExecuteOnce(&s_timer_wake_once, timer_wake_init, NULL, NULL);
     if (s_timer_wake)
         SetEvent(s_timer_wake);
+}
+
+/* Take a pending wake, 1 when there was one. */
+static int timer_wake_take(void)
+{
+    return s_timer_wake && WaitForSingleObject(s_timer_wake, 0) == WAIT_OBJECT_0;
 }
 #else
 static pthread_mutex_t s_timer_wake_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -164,8 +171,11 @@ static void timer_wake_init(void)
 #endif
 }
 
-void xbox_HostTimerSleepNs(uint64_t ns)
+/* The sleep; 1 when a wake ended it (and is taken), 0 when its time did. */
+static int timer_sleep_ns(uint64_t ns)
 {
+    int woken;
+
     pthread_once(&s_timer_wake_once, timer_wake_init);
     pthread_mutex_lock(&s_timer_wake_lock);
     if (ns && !s_timer_wake_pending) {
@@ -186,8 +196,10 @@ void xbox_HostTimerSleepNs(uint64_t ns)
         pthread_cond_timedwait(&s_timer_wake_cv, &s_timer_wake_lock, &ts);
 #endif
     }
+    woken = s_timer_wake_pending;
     s_timer_wake_pending = 0;
     pthread_mutex_unlock(&s_timer_wake_lock);
+    return woken;
 }
 
 void xbox_HostTimerWake(void)
@@ -198,7 +210,43 @@ void xbox_HostTimerWake(void)
     pthread_cond_signal(&s_timer_wake_cv);
     pthread_mutex_unlock(&s_timer_wake_lock);
 }
+
+/* Take a pending wake, 1 when there was one. */
+static int timer_wake_take(void)
+{
+    int pending;
+
+    pthread_once(&s_timer_wake_once, timer_wake_init);
+    pthread_mutex_lock(&s_timer_wake_lock);
+    pending = s_timer_wake_pending;
+    s_timer_wake_pending = 0;
+    pthread_mutex_unlock(&s_timer_wake_lock);
+    return pending;
+}
 #endif
+
+void xbox_HostTimerSleepNs(uint64_t ns)
+{
+    (void)timer_sleep_ns(ns);
+}
+
+void xbox_HostTimerSleepUntilNs(uint64_t deadline_ns, uint64_t spin_ns)
+{
+    uint64_t now = xbox_HostNowNs();
+
+    if (deadline_ns > now + spin_ns) {
+        /* A wake ended the sleep: the sleep took it, so the poll below
+         * would not see it, whatever the clock says by now. Back before
+         * the spin's start without one (a spurious wake-up): the caller's
+         * pass, as for the plain sleep. */
+        if (timer_sleep_ns(deadline_ns - now - spin_ns)
+            || xbox_HostNowNs() + spin_ns < deadline_ns)
+            return;
+    }
+    while (xbox_HostNowNs() < deadline_ns)
+        if (timer_wake_take())
+            return;
+}
 
 void xbox_HostTimerThreadInit(void)
 {

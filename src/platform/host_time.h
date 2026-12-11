@@ -44,6 +44,13 @@ void xbox_HostTimerThreadInit(void);
 void xbox_HostTimerSleepNs(uint64_t ns);
 void xbox_HostTimerWake(void);
 
+/* The same sleep to a time on xbox_HostNowNs, exact: it sleeps to spin_ns
+ * before the deadline and polls the clock from there, so it returns within
+ * microseconds of the deadline where the sleep alone is up to its timer's
+ * step late (0.5 ms on Windows). A wake still ends it early. spin_ns is
+ * what the host's sleep can be late by; the thread is busy for that long. */
+void xbox_HostTimerSleepUntilNs(uint64_t deadline_ns, uint64_t spin_ns);
+
 #ifdef __cplusplus
 }
 #endif
