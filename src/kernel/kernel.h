@@ -1197,7 +1197,7 @@ NTSTATUS __stdcall xbox_ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, P
 
 /* ---- AV option codes for AvSendTVEncoderOption ---- */
 #define AV_OPTION_QUERY_MODE            0x01
-#define AV_OPTION_SET_MODE              0x02
+#define AV_OPTION_ENABLE_CC             0x02
 #define AV_OPTION_QUERY_AVPACK          0x06
 #define AV_OPTION_QUERY_ENCODER_TYPE    0x08
 #define AV_OPTION_QUERY_AV_CAPABILITIES 0x09

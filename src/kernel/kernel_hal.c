@@ -1033,11 +1033,9 @@ VOID __stdcall xbox_AvSendTVEncoderOption(
                 | AV_FLAGS_60Hz;
         break;
 
-    case AV_OPTION_SET_MODE:
-        g_av_display_mode = Param;
-        *Result = 0;
-        break;
-
+    /* Closed captions on: line 21 of an analogue picture, nothing here.
+     * Not a mode set: only AvSetDisplayMode sets the mode. */
+    case AV_OPTION_ENABLE_CC:
     case AV_OPTION_BLANK_SCREEN:
     case AV_OPTION_MACROVISION_MODE:
     case AV_OPTION_FLICKER_FILTER:
