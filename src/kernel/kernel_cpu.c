@@ -68,6 +68,7 @@ typedef struct {
     HANDLE wait[CPU_WAIT_MAX];  /* what its blocking wait is on */
     int wait_n;
     long wakes;                 /* times it came back from a blocking call */
+    HANDLE woke_by;             /* what ended that wait, NULL: anything else */
     uint32_t obj;               /* its guest KTHREAD, 0: not known */
     int shown[3];               /* Priority, BasePriority, DisableBoost as
                                  * last written there (-1: not yet) */
@@ -108,6 +109,7 @@ static int s_clock_started;
 static XBOX_THREAD_LOCAL int t_idp1;    /* slot + 1; 0: not a guest thread */
 static XBOX_THREAD_LOCAL int t_st;
 static XBOX_THREAD_LOCAL int t_io;     /* the call is file I/O: a boost on return */
+static XBOX_THREAD_LOCAL HANDLE t_woke; /* the object that ended the host wait */
 static XBOX_THREAD_LOCAL int t_holder; /* holds the idle CPU for a routine or DPCs */
 static XBOX_THREAD_LOCAL int t_dpc_thread;  /* may run DPCs as an idle holder */
 static int s_handoff;                   /* a device thread holds the idle CPU
@@ -353,6 +355,8 @@ static void come_back(int me)
     EnterCriticalSection(&s_lock);
     if (s_s.held_for == me)
         hold_over();
+    s_t[me].woke_by = s_t[me].wait_n ? t_woke : NULL;
+    t_woke = NULL;
     if (s_t[me].wait_n) {
         s_t[me].wait_n = 0;
         wait_mask_set();
@@ -543,6 +547,7 @@ static void slot_reset(int id)
     s_t[id].ordinal = 0;
     s_t[id].wait_n = 0;
     s_t[id].wakes = 0;
+    s_t[id].woke_by = NULL;
     s_t[id].obj = 0;
     s_t[id].shown[0] = s_t[id].shown[1] = s_t[id].shown[2] = -1;
     if (s_evict == id)
@@ -1055,6 +1060,7 @@ void xbox_CpuBlockedOn(void *key)
     HANDLE h = (HANDLE)key;
 
     cpu_ready();
+    t_woke = h;                         /* the lock's wait ends only on it */
     wait_on(&h, 1, 0);
 }
 
@@ -1078,7 +1084,10 @@ DWORD xbox_CpuWait(const HANDLE *h, DWORD n, BOOL all, DWORD ms, BOOL alertable)
     if (r != WAIT_TIMEOUT)
         return r;
     wait_on(h, (int)n, all);
-    return host_wait(h, n, all, ms, alertable);
+    r = host_wait(h, n, all, ms, alertable);
+    t_woke = r - WAIT_OBJECT_0 < n ? h[r - WAIT_OBJECT_0]
+           : r - WAIT_ABANDONED_0 < n ? h[r - WAIT_ABANDONED_0] : NULL;
+    return r;
 }
 
 /* KeDelayExecutionThread. A sleep of zero offers the CPU to the caller's
@@ -1181,7 +1190,7 @@ void xbox_CpuSignalBegin(HANDLE h)
  * are those xbox_CpuSignalBegin found before the signal. */
 void xbox_CpuSignalled(HANDLE h, int count, int increment)
 {
-    int me = t_idp1 - 1, n, i, want, got;
+    int me = t_idp1 - 1, n, i, want, got, gone;
     int *ids;
     long *marks;
     SignalWaiters now;
@@ -1214,9 +1223,16 @@ void xbox_CpuSignalled(HANDLE h, int count, int increment)
         until = xbox_HostNowNs() + (uint64_t)s_settle_ms * 1000000ull;
         s_stats.settles++;
         for (;;) {
-            for (got = 0, i = 0; i < n; i++)
-                got += s_t[ids[i]].wakes != marks[i];
-            if (got >= want)
+            /* One that came back for another reason (a timeout, another
+             * object, an APC) was not woken by this signal. */
+            for (got = 0, gone = 0, i = 0; i < n; i++)
+                if (s_t[ids[i]].wakes != marks[i]) {
+                    if (s_t[ids[i]].woke_by == h)
+                        got++;
+                    else
+                        gone++;
+                }
+            if (got >= want || got >= n - gone)
                 break;
             if (xbox_HostNowNs() >= until) {
                 s_stats.settle_misses++;
@@ -1226,7 +1242,7 @@ void xbox_CpuSignalled(HANDLE h, int count, int increment)
         }
         if (increment > 0) {
             for (i = 0; i < n; i++)
-                if (s_t[ids[i]].wakes != marks[i])
+                if (s_t[ids[i]].wakes != marks[i] && s_t[ids[i]].woke_by == h)
                     xsched_boost(&s_s, ids[i], increment);
             changed();
         }
