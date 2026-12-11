@@ -347,6 +347,8 @@ void xbox_WatchInit(void);
 #define KDATA_SIGNATURE_KEY     0x110  /* XboxSignatureKey (16 bytes) */
 #define KDATA_LAN_KEY           0x120  /* XboxLANKey (16 bytes) */
 #define KDATA_ALT_SIGNATURE_KEYS 0x130 /* XboxAlternateSignatureKeys (256 bytes) */
+#define KDATA_INTERRUPT_TIME    0x230  /* KeInterruptTime (KSYSTEM_TIME, 12 bytes) */
+#define KDATA_SYSTEM_TIME       0x240  /* KeSystemTime (KSYSTEM_TIME, 12 bytes) */
 #define KDATA_XE_PUBLIC_KEY     0x300  /* XePublicKeyData (284 bytes) */
 /* HAL disk identity strings (ordinals 41/42). Each is an XBOX_ANSI_STRING
  * (Length, MaximumLength, Buffer VA) followed by the string bytes it points to,

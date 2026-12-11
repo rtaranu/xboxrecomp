@@ -181,6 +181,8 @@ static uint32_t kernel_data_va_for_ordinal(ULONG ordinal)
     case  64: return XBOX_KERNEL_DATA_BASE + KDATA_IO_COMPLETION_TYPE;
     case  70: return XBOX_KERNEL_DATA_BASE + KDATA_IO_DEVICE_TYPE;
     case  71: return XBOX_KERNEL_DATA_BASE + KDATA_FILE_OBJ_TYPE;
+    case 120: return XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME;
+    case 154: return XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME;
     case 156: return XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT;
     case 157: return XBOX_KERNEL_DATA_BASE + KDATA_TIME_INCREMENT;
     case 164: return XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE;
@@ -200,6 +202,30 @@ static uint32_t kernel_data_va_for_ordinal(ULONG ordinal)
 }
 
 static void persist_restore(void);
+
+/* One KSYSTEM_TIME (LowPart, High1Time, High2Time), written the way the
+ * kernel's clock interrupt writes it: High2Time, LowPart, then High1Time. A
+ * reader takes High1Time, LowPart, High2Time and reads again when the two
+ * high parts differ, so it never sees half an update. */
+static void ksystem_time_store(uint32_t va, uint64_t t)
+{
+    BRIDGE_MEM32(va + 8) = (uint32_t)(t >> 32);
+    BRIDGE_MEM32(va + 0) = (uint32_t)t;
+    BRIDGE_MEM32(va + 4) = (uint32_t)(t >> 32);
+}
+
+/* KeInterruptTime and KeSystemTime are data exports: titles read them
+ * through the thunk rather than call KeQueryInterruptTime/KeQuerySystemTime.
+ * They hold what those two functions return. */
+void xbox_KernelTimesPublish(void)
+{
+    LARGE_INTEGER now;
+    xbox_KeQuerySystemTime(&now);
+    ksystem_time_store(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME,
+                       xbox_KeQueryInterruptTime());
+    ksystem_time_store(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME,
+                       (uint64_t)now.QuadPart);
+}
 
 /**
  * Initialize kernel data export values at the kernel data area.
@@ -229,6 +255,10 @@ static void kernel_data_init(void)
 
     /* KeTickCount (ordinal 156): the NV2A ack thread keeps it current. */
     BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT) = xbox_TickCountNow();
+
+    /* KeInterruptTime (120) and KeSystemTime (154): the same thread keeps
+     * them current too. */
+    xbox_KernelTimesPublish();
 
     /* LaunchDataPage (ordinal 164).
      *
@@ -8272,7 +8302,7 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * Data Exports (102, 120, 154, 240, 245, 249)
+ * Data Exports (102, 240, 245, 249)
  *
  * These ordinals are DATA exports, not functions. The bridge returns a guest
  * VA inside the kernel data page so the title can dereference it. The offsets
@@ -8283,12 +8313,6 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
  */
 #ifndef KDATA_MMGLOBAL
 #define KDATA_MMGLOBAL          0x510  /* MmGlobalData (4 bytes) */
-#endif
-#ifndef KDATA_INTERRUPT_TIME
-#define KDATA_INTERRUPT_TIME    0x520  /* KeInterruptTime (LARGE_INTEGER, 8 bytes) */
-#endif
-#ifndef KDATA_SYSTEM_TIME
-#define KDATA_SYSTEM_TIME       0x530  /* KeSystemTime (LARGE_INTEGER, 8 bytes) */
 #endif
 #ifndef KDATA_OBJ_DIR_TYPE
 #define KDATA_OBJ_DIR_TYPE      0x540  /* ObDirectoryObjectType (4 bytes) */
@@ -8308,27 +8332,6 @@ static void bridge_MmGlobalData(void)
     BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL) =
         XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL;
     g_eax = XBOX_KERNEL_DATA_BASE + KDATA_MMGLOBAL;
-}
-
-/* --- KeInterruptTime (ordinal 120, 0 args) --- */
-static void bridge_KeInterruptTime(void)
-{
-    /* Refresh the 100ns-since-boot counter before handing out the pointer. */
-    ULONGLONG t = (ULONGLONG)GetTickCount64() * 10000ull;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME + 0) = (uint32_t)t;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME + 4) = (uint32_t)(t >> 32);
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME;
-}
-
-/* --- KeSystemTime (ordinal 154, 0 args) --- */
-static void bridge_KeSystemTime(void)
-{
-    /* Refresh the 100ns-since-1601 clock before handing out the pointer. */
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME + 0) = ft.dwLowDateTime;
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME + 4) = ft.dwHighDateTime;
-    g_eax = XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME;
 }
 
 /* --- ObDirectoryObjectType (ordinal 240, 0 args) --- */
@@ -10687,8 +10690,6 @@ static int stdcall_args_for_ordinal(ULONG ordinal)
 
     /* Data exports */
     case 102: return 0;  /* MmGlobalData (void/data) */
-    case 120: return 0;  /* KeInterruptTime (void/data) */
-    case 154: return 0;  /* KeSystemTime (void/data) */
     case 240: return 0;  /* ObDirectoryObjectType (void/data) */
     case 245: return 0;  /* ObpObjectHandleTable (void/data) */
     case 249: return 0;  /* ObSymbolicLinkObjectType (void/data) */
@@ -11208,8 +11209,6 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
 
     /* Data exports */
     case 102: return bridge_MmGlobalData;
-    case 120: return bridge_KeInterruptTime;
-    case 154: return bridge_KeSystemTime;
     case 240: return bridge_ObDirectoryObjectType;
     case 245: return bridge_ObpObjectHandleTable;
     case 249: return bridge_ObSymbolicLinkObjectType;

@@ -2069,6 +2069,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * console's clock interrupt adds them. */
         *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
                                + g_memory_offset) = xbox_TickCountNow();
+        xbox_KernelTimesPublish();
 
         Sleep(0);  /* yield; the waiter is spinning on another core */
     }
