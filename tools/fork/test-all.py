@@ -31,6 +31,8 @@ afterwards rather than reproduced:
                     (nvidia-smi, typeperf; skipped where missing)
   <project>/ctest.log  ctest -V: every test's own output, each line with
                     its time from the run's start
+  kept/<when>/      a run with a failure or a slow test keeps the files
+                    above, and its projects' logs, here
 """
 import argparse
 import concurrent.futures
@@ -425,11 +427,12 @@ with open(history, "a", newline="") as f:
         w.writeheader()
     w.writerows(rows)
 
-report = []
+report, kept_projects = [], set()
 for r in sorted(records, key=lambda r: -r["seconds"]):
     seen = usual.get((r["project"], r["test"]), [])
     med = statistics.median(seen) if len(seen) >= 3 else None
     if r["status"] not in ("Passed", "Skipped") or (med is not None and r["seconds"] > max(3 * med, med + 5)):
+        kept_projects.add(r["project"])
         names = sorted(f"{o['project']}:{o['test']}" for o in r["beside"])
         report.append(f"{r['project']}:{r['test']} {r['status']} {r['seconds']:.1f} s"
                       + (f" (usual {med:.1f} s over {len(seen)} runs)" if med is not None else "")
@@ -439,6 +442,18 @@ for r in sorted(records, key=lambda r: -r["seconds"]):
                       + (" ..." if len(names) > 20 else ""))
 with open(os.path.join(args.out, "slow.txt"), "w") as f:
     f.write("\n".join(report) + "\n" if report else "none\n")
+# The next run writes over these: a run with something to explain keeps them.
+kept = ""
+if report or failed:
+    kept = os.path.join(args.out, "kept", run_id.replace(":", "-"))
+    os.makedirs(kept, exist_ok=True)
+    for name in ("run.txt", "timings.csv", "slow.txt", "gpu.csv", "cpu.csv", "times.txt", "pytest.log"):
+        if os.path.isfile(os.path.join(args.out, name)):
+            shutil.copy2(os.path.join(args.out, name), kept)
+    for name in kept_projects | {f.split(":")[0] for f in failed}:
+        for log in ("configure.log", "build.log", "ctest.log"):
+            if os.path.isfile(os.path.join(args.out, name, log)):
+                shutil.copy2(os.path.join(args.out, name, log), os.path.join(kept, f"{name}-{log}"))
 print("\nslowest tests:")
 for r in sorted(records, key=lambda r: -r["seconds"])[:8]:
     print(f"  {r['seconds']:6.1f} s  {r['project']}:{r['test']}  (beside {len(r['beside'])})")
@@ -447,6 +462,8 @@ if report:
     for line in report:
         print("  " + line)
 print(f"\n{len(records)} tests timed: {os.path.join(args.out, 'timings.csv')}")
+if kept:
+    print(f"this run's logs kept in {kept}")
 
 print(f"\n{passed} projects passed, {len(refused)} refuse this host, "
       f"{len(failed)} failures, {time.time() - t0:.0f} s")
