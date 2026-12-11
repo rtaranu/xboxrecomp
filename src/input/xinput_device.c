@@ -13,6 +13,7 @@
 #include "xinput_xbox.h"
 #include "keyboard.h"
 #include "mkb_input.h"
+#include "rumble_map.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -137,12 +138,14 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 {
     XINPUT_VIBRATION xi_vib;
+    XBOX_VIBRATION v;
 
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
 
-    xi_vib.wLeftMotorSpeed = pVibration->wLeftMotorSpeed;
-    xi_vib.wRightMotorSpeed = pVibration->wRightMotorSpeed;
+    xbox_RumbleMapApply(dwPort, pVibration, &v);
+    xi_vib.wLeftMotorSpeed = v.wLeftMotorSpeed;
+    xi_vib.wRightMotorSpeed = v.wRightMotorSpeed;
     return XInputSetState(dwPort, &xi_vib);
 }
 
@@ -368,8 +371,9 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
 
     /* SDL rumble needs a duration; refresh for ~1s on each call (the game
      * polls vibration continuously). */
-    SDL_GameControllerRumble(c, pVibration->wLeftMotorSpeed,
-                             pVibration->wRightMotorSpeed, 1000);
+    XBOX_VIBRATION v;
+    xbox_RumbleMapApply(dwPort, pVibration, &v);
+    SDL_GameControllerRumble(c, v.wLeftMotorSpeed, v.wRightMotorSpeed, 1000);
     SDL_UnlockJoysticks();
     return ERROR_SUCCESS;
 }

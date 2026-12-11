@@ -2,6 +2,7 @@
 
 add_library(xbox_input STATIC
     xinput_device.c
+    rumble_map.c        # console-like rumble (rumble_map.h)
     keyboard.c          # the key table and the one key map (every host)
 )
 
