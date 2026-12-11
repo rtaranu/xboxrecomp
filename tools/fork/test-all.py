@@ -51,11 +51,9 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # kernel_tick_count reads the tick in a spin for 50 ms and wants 25 values:
 # 1 run in 5 failed with every project's tests at once, none in 20 alone.
 TIMED = {"cpu_one", "host_timer_until", "vblank_ack", "kernel_tick_count"}
-# Tests that compile Vulkan pipelines: each is run once with no time limit
-# before its ctest, to fill the driver's shader cache (NVIDIA: GLCache, per
-# exe). A rebuilt test exe or changed SPIR-V starts it cold: test_combiners
-# took ~28 s cold and 0.7 s warm.
-WARM = {"nv2a_vk"}
+# No warm-up pass for the driver's shader cache: with no build beside the
+# tests, nv2a_vk's whole ctest from a fresh build took 32 s, test_combiners
+# 0.45 s (a warm-up first: 37 s more).
 # Tests at once, where fewer than its count is better. nv2a_vk: one GPU;
 # its slowest tests (test_scale, test_late) wait on it some 7,500 times each,
 # 5 s alone, ~11 s four at once, 34-60+ s beside the other projects' builds.
@@ -170,31 +168,6 @@ def ctest(name, jobs):
     return []
 
 
-def warm(name, jobs):
-    """Each of a project's tests once, untimed, its result ignored: only
-    what the driver caches matters."""
-    b = os.path.join(args.out, name)
-    log = os.path.join(b, "warm.log")
-    t = time.time()
-
-    def go(test):
-        props = {p["name"]: p["value"] for p in test.get("properties", [])}
-        env = dict(os.environ, **dict(e.split("=", 1) for e in props.get("ENVIRONMENT", [])))
-        try:
-            return subprocess.run(test["command"], cwd=props.get("WORKING_DIRECTORY", ROOT), env=env,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  creationflags=LOW, timeout=600).returncode
-        except subprocess.TimeoutExpired:
-            return "timeout"
-
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        codes = list(pool.map(go, [t for t in tests_of(name) if t.get("command")]))
-    spent[log] = time.time() - t
-    with open(log, "w") as f:
-        f.write(f"{len(codes)} tests run once, untimed, in {spent[log]:.1f} s; "
-                f"{sum(c != 0 for c in codes)} did not exit 0 (not counted)\n")
-
-
 def build(p):
     """Configure and build one project: (name, built, refusal, failures)."""
     name = os.path.basename(p)
@@ -216,8 +189,6 @@ def build(p):
 def test(name, width):
     """A built project's tests, holding `width` slots."""
     with slots.take(width) as n:
-        if name in WARM:
-            warm(name, n)
         return name, ctest(name, n)
 
 
