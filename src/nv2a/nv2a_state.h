@@ -153,6 +153,15 @@ typedef struct NV2AState {
         uint8_t palette[256*3];
     } puserdac;
 
+    /* The VGA DAC aliased in PRMDIO: the display palette, the gamma ramp
+     * the picture passes through on its way out. */
+    struct {
+        uint8_t palette[256*3];
+        uint8_t mask, write_index, write_part, read_index, read_part;
+        uint8_t reading;        /* the last index set was the read one */
+        uint32_t written;       /* entries written since the start */
+    } prmdio;
+
 } NV2AState;
 
 /* ============================================================
@@ -201,6 +210,7 @@ DEFINE_PROTO(pfb)
 DEFINE_PROTO(pgraph)
 DEFINE_PROTO(pcrtc)
 DEFINE_PROTO(pramdac)
+DEFINE_PROTO(prmdio)
 #undef DEFINE_PROTO
 
 /* Stub read/write for blocks we haven't implemented yet */

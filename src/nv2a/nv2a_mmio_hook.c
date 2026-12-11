@@ -8,6 +8,7 @@
 #include "nv2a_mmio_hook.h"
 #include "nv2a_state.h"
 #include <stdio.h>
+#include <string.h>
 
 /* NV2A MMIO base in Xbox VA space */
 #define NV2A_MMIO_BASE  0xFD000000u
@@ -16,6 +17,7 @@
 #define NV2A_VRAM_SIZE  (64 * 1024 * 1024)  /* 64MB Xbox VRAM */
 #define NV2A_RAMIN_SIZE (1 * 1024 * 1024)   /* 1MB RAMIN */
 #define NV2A_PVIDEO_MMIO 0x8000u            /* PVIDEO's 4 KB register block */
+#define NV2A_PRMDIO_MMIO 0x681000u          /* the VGA DAC: the display palette */
 
 static ptrdiff_t g_mem_offset = 0;
 static uint8_t *g_nv2a_vram = NULL;
@@ -45,6 +47,21 @@ bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4])
         regs[i] = state->pvideo.regs[i * 4];
     ReleaseSRWLockShared(&g_pvideo_lock);
     return true;
+}
+
+/* The palette is written by the title's thread and read by the present's. */
+static SRWLOCK g_prmdio_lock = SRWLOCK_INIT;
+
+uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3])
+{
+    NV2AState *state = nv2a_get_state();
+    uint32_t written;
+    if (!state) return 0;
+    AcquireSRWLockShared(&g_prmdio_lock);
+    memcpy(rgb, state->prmdio.palette, 256 * 3);
+    written = state->prmdio.written;
+    ReleaseSRWLockShared(&g_prmdio_lock);
+    return written;
 }
 
 /* The scanout has taken the bank: clear its pending bit in BUFFER, which is
@@ -431,6 +448,12 @@ void nv2a_hook_init(ptrdiff_t xbox_mem_offset)
         if (!VirtualProtect(page, 0x1000, PAGE_NOACCESS, &old_protect))
             fprintf(stderr, "[NV2A] PVIDEO registers not trapped (error %lu); "
                     "the video overlay will not show\n", GetLastError());
+        /* The DAC's data port takes a byte at a time and moves its index on,
+         * which plain memory cannot: the gamma ramp would be lost. */
+        page = (void *)((uintptr_t)(NV2A_MMIO_BASE + NV2A_PRMDIO_MMIO) + g_mem_offset);
+        if (!VirtualProtect(page, 0x1000, PAGE_NOACCESS, &old_protect))
+            fprintf(stderr, "[NV2A] PRMDIO registers not trapped (error %lu); "
+                    "the display gamma will not show\n", GetLastError());
     }
 }
 
@@ -439,13 +462,13 @@ bool nv2a_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
 {
     /* Compute MMIO offset within NV2A register space */
     uint32_t mmio_offset = fault_xbox_va - NV2A_MMIO_BASE;
-    bool pvideo = mmio_offset >= NV2A_PVIDEO_MMIO &&
-                  mmio_offset < NV2A_PVIDEO_MMIO + 0x1000u;
+    SRWLOCK *lock = mmio_offset - NV2A_PVIDEO_MMIO < 0x1000u ? &g_pvideo_lock
+                  : mmio_offset - NV2A_PRMDIO_MMIO < 0x1000u ? &g_prmdio_lock : NULL;
     bool handled;
 
-    if (pvideo) AcquireSRWLockExclusive(&g_pvideo_lock);
+    if (lock) AcquireSRWLockExclusive(lock);
     handled = decode_and_handle(ctx, mmio_offset, is_write);
-    if (pvideo) ReleaseSRWLockExclusive(&g_pvideo_lock);
+    if (lock) ReleaseSRWLockExclusive(lock);
     return handled;
 }
 
@@ -473,6 +496,7 @@ bool nv2a_hook_handle_vram(uintptr_t fault_addr, uint32_t fault_xbox_va)
 bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4])
 { (void)regs; return false; }
 void nv2a_hook_pvideo_consume(unsigned bank) { (void)bank; }
+uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]) { (void)rgb; return 0; }
 
 void nv2a_hook_init(ptrdiff_t xbox_mem_offset)
 { (void)xbox_mem_offset; }

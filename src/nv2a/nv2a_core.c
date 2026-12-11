@@ -475,6 +475,93 @@ void pramdac_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 }
 
 /* ============================================================
+ * PRMDIO - the VGA DAC: the display palette
+ * ============================================================ */
+
+/* The VGA ports, as offsets in the block: the pixel mask, the read index (and
+ * the DAC's state when read), the write index, and the data. An index is set,
+ * then each entry is red, green and blue in turn, and the index moves on. The
+ * values are taken as 8 bits, as the XDK writes them. */
+#define PRMDIO_MASK     0x3C6
+#define PRMDIO_READ     0x3C7
+#define PRMDIO_WRITE    0x3C8
+#define PRMDIO_DATA     0x3C9
+
+static uint8_t prmdio_read_byte(NV2AState *d, hwaddr addr)
+{
+    uint8_t v = 0;
+
+    switch (addr) {
+    case PRMDIO_MASK:
+        return d->prmdio.mask;
+    case PRMDIO_READ:
+        return d->prmdio.reading ? 3 : 0;
+    case PRMDIO_WRITE:
+        return d->prmdio.write_index;
+    case PRMDIO_DATA:
+        v = d->prmdio.palette[d->prmdio.read_index * 3 + d->prmdio.read_part];
+        if (++d->prmdio.read_part == 3) {
+            d->prmdio.read_part = 0;
+            d->prmdio.read_index++;
+        }
+        return v;
+    default:
+        return 0;
+    }
+}
+
+static void prmdio_write_byte(NV2AState *d, hwaddr addr, uint8_t v)
+{
+    switch (addr) {
+    case PRMDIO_MASK:
+        d->prmdio.mask = v;
+        break;
+    case PRMDIO_READ:
+        d->prmdio.read_index = v;
+        d->prmdio.read_part = 0;
+        d->prmdio.reading = 1;
+        break;
+    case PRMDIO_WRITE:
+        d->prmdio.write_index = v;
+        d->prmdio.write_part = 0;
+        d->prmdio.reading = 0;
+        break;
+    case PRMDIO_DATA:
+        d->prmdio.palette[d->prmdio.write_index * 3 + d->prmdio.write_part] = v;
+        if (++d->prmdio.write_part == 3) {
+            d->prmdio.write_part = 0;
+            d->prmdio.write_index++;
+            d->prmdio.written++;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+uint64_t prmdio_read(void *opaque, hwaddr addr, unsigned int size)
+{
+    NV2AState *d = (NV2AState *)opaque;
+    uint64_t r = 0;
+    unsigned i;
+
+    for (i = 0; i < size && i < 8; i++)
+        r |= (uint64_t)prmdio_read_byte(d, addr + i) << (i * 8);
+    nv2a_reg_log_read(NV_PRMDIO, addr, size, r);
+    return r;
+}
+
+void prmdio_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
+{
+    NV2AState *d = (NV2AState *)opaque;
+    unsigned i;
+
+    nv2a_reg_log_write(NV_PRMDIO, addr, size, val);
+    for (i = 0; i < size && i < 8; i++)
+        prmdio_write_byte(d, addr + i, (uint8_t)(val >> (i * 8)));
+}
+
+/* ============================================================
  * PVIDEO - video overlay (stub)
  * ============================================================ */
 
@@ -713,7 +800,7 @@ const NV2ABlockInfo blocktable[NV_NUM_BLOCKS] = {
     ENTRY(PCRTC,    pcrtc,    0x600000, 0x001000),
     STUB_ENTRY(PRMCIO,        0x601000, 0x001000),
     ENTRY(PRAMDAC,  pramdac,  0x680000, 0x001000),
-    STUB_ENTRY(PRMDIO,        0x681000, 0x001000),
+    ENTRY(PRMDIO,   prmdio,   0x681000, 0x001000),
     /* NV_PRAMIN = 19 */
     { .name = NULL },
     /* NV_USER = 20 */
@@ -787,6 +874,11 @@ NV2AState *nv2a_init_standalone(uint8_t *vram_ptr, uint32_t vram_size,
     /* Default PLL: 233 MHz core clock (Xbox default) */
     d->pramdac.core_clock_coeff = 0x00011C01; /* n=0x1C, m=1, p=0 */
     d->pramdac.core_clock_freq = NV2A_CRYSTAL_FREQ * 0x1C; /* ~233 MHz */
+
+    /* The palette starts as the identity: the picture as drawn. */
+    for (int i = 0; i < 256 * 3; i++)
+        d->prmdio.palette[i] = (uint8_t)(i / 3);
+    d->prmdio.mask = 0xFF;
 
     /* Default timer divisors */
     d->ptimer.numerator = 1;

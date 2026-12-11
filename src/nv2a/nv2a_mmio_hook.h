@@ -31,6 +31,10 @@ void nv2a_hook_init(ptrdiff_t xbox_mem_offset);
 bool nv2a_hook_pvideo_snapshot(uint32_t regs[0x1000 / 4]);
 void nv2a_hook_pvideo_consume(unsigned bank);
 
+/* For the present: the display palette as red, green and blue per entry, and
+ * the entries titles have written to it (0: none, it is still the identity). */
+uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]);
+
 /*
  * Handle an NV2A MMIO access fault.
  *
