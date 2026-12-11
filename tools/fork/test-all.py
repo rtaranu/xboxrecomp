@@ -17,19 +17,39 @@ Three steps, none overlapping the next: every project is built, then every
 test is run, then the timed tests alone. While testing, the projects share
 one count of slots (--slots, default one per logical CPU): a project's ctest
 takes as many as it runs tests at once, and waits until they are free.
+
+What each run leaves in <out>, so a slow or failed test can be explained
+afterwards rather than reproduced:
+  run.txt           when, which commit, which machine, GPU and driver
+  timings.csv       every test: status, seconds, start and end (seconds from
+                    the run's start), how many tests ran beside it
+  timings-history.csv  the same rows from every run, kept
+  slow.txt          tests far slower than their usual (history: at least 3
+                    earlier runs), with the tests beside them and the GPU and
+                    CPU during them; also printed
+  gpu.csv, cpu.csv  sampled every 0.5 s / 1 s through the whole run
+                    (nvidia-smi, typeperf; skipped where missing)
+  <project>/ctest.log  ctest -V: every test's own output, each line with
+                    its time from the run's start
 """
 import argparse
 import concurrent.futures
 import contextlib
+import csv
+import datetime
 import glob
 import importlib.util
 import json
 import os
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
 import time
+
+T0 = time.time()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -145,8 +165,14 @@ def refusal(log):
 def first(log, words):
     for ln in open(log, encoding="utf-8", errors="replace"):
         if any(w in ln for w in words):
-            return ln.strip()[:160]
+            return STAMP.sub("", ln).strip()[:160]
     return ""
+
+
+STAMP = re.compile(r"^ *\d+\.\d{3} ")              # the time ctest() puts on each line
+START = re.compile(r"^\s*Start\s+(\d+): (\S+)")
+END = re.compile(r"Test\s+#(\d+): (\S+) [ .]*(?:\*\*\*)?(.+?)\s+([\d.]+) sec")
+records, records_lock = [], threading.Lock()   # one dict per test run
 
 
 def tests_of(name):
@@ -159,11 +185,37 @@ def tests_of(name):
         return []
 
 
-def ctest(name, jobs):
+def ctest(name, jobs, phase="tests"):
+    """A project's ctest, verbose, each line stamped as it comes: a test's
+    start and end are when ctest says so."""
     b = os.path.join(args.out, name)
     log = os.path.join(b, "ctest.log")
-    if run(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
-            "--output-on-failure", "--timeout", "60", "-j", str(jobs)], log) != 0:
+    t = time.time()
+    began = {}
+    with open(log, "w", encoding="utf-8", errors="replace") as f:
+        p = subprocess.Popen(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
+                              "-V", "--timeout", "60", "-j", str(jobs)],
+                             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             encoding="utf-8", errors="replace", bufsize=1, creationflags=LOW)
+        killer = threading.Timer(1800, p.kill)
+        killer.start()
+        for ln in p.stdout:
+            now = time.time() - T0
+            f.write(f"{now:9.3f} {ln}")
+            m = START.match(ln)
+            if m:
+                began[m.group(1)] = now
+                continue
+            m = END.search(ln)
+            if m:
+                with records_lock:
+                    records.append({"project": name, "test": m.group(2), "status": m.group(3).strip("* "),
+                                    "seconds": float(m.group(4)), "start": began.get(m.group(1), now),
+                                    "end": now, "phase": phase})
+        code = p.wait()
+        killer.cancel()
+    spent[log] = time.time() - t
+    if code != 0:
         return [f"{name}: ctest: {first(log, ('tests passed',))} (see {log})"]
     return []
 
@@ -198,18 +250,51 @@ def pytest():
     xdist = importlib.util.find_spec("xdist") is not None
     with slots.take(PYTEST_WORKERS if xdist else 1) as n:
         side = ["-n", str(n)] if xdist else []
-        if run([sys.executable, "-m", "pytest", os.path.join(ROOT, "tools"), "-q", "-p", "no:cacheprovider"]
-               + side, log) != 0:
+        if run([sys.executable, "-m", "pytest", os.path.join(ROOT, "tools"), "-q", "-p", "no:cacheprovider",
+                "--durations=0"] + side, log) != 0:
             return "pytest", [f"pytest: {first(log, (' failed',))} (see {log})"]
     return "pytest", []
 
+
+def sampler(cmd):
+    """A program that samples the machine until the run ends, or None."""
+    if not shutil.which(cmd[0]):
+        return None
+    try:
+        return subprocess.Popen(cmd, cwd=args.out, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=LOW)
+    except OSError:
+        return None
+
+
+def query(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+GPU_CSV, CPU_CSV = os.path.join(args.out, "gpu.csv"), os.path.join(args.out, "cpu.csv")
+samplers = [s for s in (
+    sampler(["nvidia-smi", "--query-gpu=timestamp,pstate,clocks.gr,clocks.mem,utilization.gpu,"
+             "utilization.memory,temperature.gpu,power.draw", "--format=csv,nounits",
+             "-lms", "500", "-f", GPU_CSV]),
+    sampler(["typeperf", r"\Processor(_Total)\% Processor Time", r"\System\Processor Queue Length",
+             "-si", "1", "-o", CPU_CSV, "-y"]) if os.name == "nt" else None) if s]
+with open(os.path.join(args.out, "run.txt"), "w") as f:
+    f.write(f"started {datetime.datetime.fromtimestamp(T0).isoformat(timespec='seconds')}\n"
+            f"commit {query(['git', '-C', ROOT, 'rev-parse', 'HEAD'])}\n"
+            f"command {' '.join(sys.argv)}\n"
+            f"cpus {os.cpu_count()}, slots {args.slots}, build jobs {args.jobs}\n"
+            f"gpu {query(['nvidia-smi', '--query-gpu=name,driver_version,pstate', '--format=csv,noheader'])}\n"
+            f"ctest {query(['ctest', '--version']).splitlines()[0] if query(['ctest', '--version']) else ''}\n")
 
 # Building: a configure uses one core, so one project at a time leaves most
 # of the machine idle. Each build gets its share of the cores.
 jobs = max(1, args.jobs)
 per_job = max(2, (os.cpu_count() or 2) // jobs)
 failed, refused, built = [], [], []
-t0 = time.time()
+t0 = T0
 with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
     for f in concurrent.futures.as_completed([pool.submit(build, p) for p in projects]):
         name, ok, why, fails = f.result()
@@ -245,7 +330,7 @@ t_tested = time.time()
 
 # The timed tests alone, one test at a time, on an otherwise quiet machine.
 for name in sorted(n for n in built if n in TIMED):
-    fails = ctest(name, 1)
+    fails = ctest(name, 1, "alone")
     failed += fails
     passed += not fails
     print(f"{name} (alone): {'ok' if not fails else 'FAIL'}", flush=True)
@@ -257,6 +342,111 @@ with open(os.path.join(args.out, "times.txt"), "w") as f:
         f.write(f"{t:7.1f} s  {os.path.relpath(log, args.out)}\n")
 print(f"building {t_built - t0:.0f} s, testing {t_tested - t_built:.0f} s "
       f"(at most {slots.most} of {slots.n} slots), alone {time.time() - t_tested:.0f} s")
+
+for s in samplers:
+    s.terminate()
+for s in samplers:
+    try:
+        s.wait(10)
+    except subprocess.TimeoutExpired:
+        s.kill()
+
+
+def stamped(path, fmt, col):
+    """Rows of a sampler's CSV with their time from the run's start."""
+    rows = []
+    try:
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            for r in csv.reader(f):
+                try:
+                    at = datetime.datetime.strptime(r[col].strip(), fmt).timestamp() - T0
+                except (ValueError, IndexError):
+                    continue
+                rows.append((at, [x.strip() for x in r]))
+    except OSError:
+        pass
+    return rows
+
+
+gpu = stamped(GPU_CSV, "%Y/%m/%d %H:%M:%S.%f", 0)  # timestamp, pstate, gr MHz, mem MHz, gpu %, mem %, C, W
+cpu = stamped(CPU_CSV, "%m/%d/%Y %H:%M:%S.%f", 0)  # time, cpu %, queue length
+
+
+def during(rows, a, b):
+    return [r for at, r in rows if a - 0.5 <= at <= b + 0.5]
+
+
+def machine(a, b):
+    """The GPU and CPU while a test ran, in a line."""
+    out = []
+    g = during(gpu, a, b)
+    if g:
+        try:
+            out.append(f"GPU {'/'.join(sorted({r[1] for r in g}))} {min(int(r[2]) for r in g)}-"
+                       f"{max(int(r[2]) for r in g)} MHz, busy {min(int(r[4]) for r in g)}-"
+                       f"{max(int(r[4]) for r in g)} %")
+        except (ValueError, IndexError):
+            pass
+    c = during(cpu, a, b)
+    if c:
+        try:
+            out.append(f"CPU {statistics.mean(float(r[1]) for r in c):.0f} % mean, queue up to "
+                       f"{max(float(r[2]) for r in c):.0f}")
+        except (ValueError, IndexError, statistics.StatisticsError):
+            pass
+    return "; ".join(out) or "no samples"
+
+
+# Every test of this run, with how many ran beside it.
+for r in records:
+    r["beside"] = [o for o in records if o is not r and o["start"] < r["end"] and o["end"] > r["start"]]
+run_id = datetime.datetime.fromtimestamp(T0).isoformat(timespec="seconds")
+fields = ["run", "project", "test", "status", "seconds", "start", "end", "beside", "phase"]
+rows = [{"run": run_id, **{k: r[k] for k in ("project", "test", "status", "phase")},
+         "seconds": f"{r['seconds']:.2f}", "start": f"{r['start']:.3f}", "end": f"{r['end']:.3f}",
+         "beside": len(r["beside"])} for r in sorted(records, key=lambda r: r["start"])]
+with open(os.path.join(args.out, "timings.csv"), "w", newline="") as f:
+    w = csv.DictWriter(f, fields)
+    w.writeheader()
+    w.writerows(rows)
+
+# Far slower than usual: more than 3 times the median of earlier runs, and 5 s more.
+history = os.path.join(args.out, "timings-history.csv")
+usual = {}
+if os.path.isfile(history):
+    with open(history, newline="") as f:
+        for h in csv.DictReader(f):
+            if h.get("status") == "Passed":
+                usual.setdefault((h["project"], h["test"]), []).append(float(h["seconds"]))
+new = not os.path.isfile(history)
+with open(history, "a", newline="") as f:
+    w = csv.DictWriter(f, fields)
+    if new:
+        w.writeheader()
+    w.writerows(rows)
+
+report = []
+for r in sorted(records, key=lambda r: -r["seconds"]):
+    seen = usual.get((r["project"], r["test"]), [])
+    med = statistics.median(seen) if len(seen) >= 3 else None
+    if r["status"] not in ("Passed", "Skipped") or (med is not None and r["seconds"] > max(3 * med, med + 5)):
+        names = sorted(f"{o['project']}:{o['test']}" for o in r["beside"])
+        report.append(f"{r['project']}:{r['test']} {r['status']} {r['seconds']:.1f} s"
+                      + (f" (usual {med:.1f} s over {len(seen)} runs)" if med is not None else "")
+                      + f", from {r['start']:.1f} to {r['end']:.1f} s\n"
+                      f"    {machine(r['start'], r['end'])}\n"
+                      f"    beside it ({len(names)}): {', '.join(names[:20])}"
+                      + (" ..." if len(names) > 20 else ""))
+with open(os.path.join(args.out, "slow.txt"), "w") as f:
+    f.write("\n".join(report) + "\n" if report else "none\n")
+print("\nslowest tests:")
+for r in sorted(records, key=lambda r: -r["seconds"])[:8]:
+    print(f"  {r['seconds']:6.1f} s  {r['project']}:{r['test']}  (beside {len(r['beside'])})")
+if report:
+    print("\nfailed, or far slower than usual (slow.txt):")
+    for line in report:
+        print("  " + line)
+print(f"\n{len(records)} tests timed: {os.path.join(args.out, 'timings.csv')}")
 
 print(f"\n{passed} projects passed, {len(refused)} refuse this host, "
       f"{len(failed)} failures, {time.time() - t0:.0f} s")
