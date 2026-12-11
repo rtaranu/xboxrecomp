@@ -3951,7 +3951,7 @@ static void kernel_timer_loop_ns(void)
     for (;;) {
         uint64_t now, vbl_next, target;
         long long now_ms, timer_due;
-        int ran, busy;
+        int ran, busy, raised;
 
         /* Wakeable: KeInsertQueueDpc ends it, so a DPC that no guest thread
          * drains at a raise runs now rather than at the next edge. */
@@ -3959,7 +3959,7 @@ static void kernel_timer_loop_ns(void)
             xbox_HostTimerSleepUntilNs(edge, spin);
         else
             xbox_HostTimerSleepNs(wait);
-        kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
+        raised = kernel_vblank_tick_ns(xbox_HostNowNs(), &vbl_next);
         kernel_gpu_trap_tick();
         busy = kernel_drain_dpcs(&ran);   /* deferred work, before due timers */
         now_ms = kernel_timer_clock_ms();
@@ -3971,9 +3971,11 @@ static void kernel_timer_loop_ns(void)
         target = now + 10 * ms;
         edge = 0;
         if (vbl_next) {
-            /* Behind the grid (a late pass): catch up one vblank per
-             * millisecond, not in a burst. */
-            uint64_t v = vbl_next > now ? vbl_next : now + ms;
+            /* Behind the grid after raising one (a late pass): catch up one
+             * vblank per millisecond, not in a burst. Past the edge without
+             * having raised one (a wake just before it, and this pass's work
+             * ran over it): that vblank is due now, not in a millisecond. */
+            uint64_t v = vbl_next > now ? vbl_next : raised ? now + ms : now;
             if (v < target)
                 target = edge = v;
         }
