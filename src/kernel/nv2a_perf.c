@@ -243,7 +243,26 @@ static int by_size(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-#define VBLANK_MS (1000.0 / 60.0)
+static double s_vblank_ms = 1000.0 / 60.0;
+
+void nv2a_perf_vblank(double ms)
+{
+    if (ms <= 0.0)
+        return;
+    lock();
+    s_vblank_ms = ms;
+    unlock();
+}
+
+double nv2a_perf_vblank_ms(void)
+{
+    double ms;
+
+    lock();
+    ms = s_vblank_ms;
+    unlock();
+    return ms;
+}
 
 uint32_t nv2a_perf_frames(Nv2aPerfFrame *out, uint32_t room)
 {
@@ -275,6 +294,7 @@ void nv2a_perf_stats(double ms, Nv2aPerfStats *out)
 /* Of `n` times, the latest first, at least one; left in order of size. */
 static void pace(float *t, uint32_t n, Nv2aPerfPace *out)
 {
+    const double vblank = nv2a_perf_vblank_ms();
     double sum = 0.0, step = 0.0;
     uint32_t i;
 
@@ -293,8 +313,8 @@ static void pace(float *t, uint32_t n, Nv2aPerfPace *out)
     out->jitter = n > 1 ? step / (n - 1) : 0.0;
     qsort(t, n, sizeof t[0], by_size);
     out->target = t[n / 2];
-    if (out->target > VBLANK_MS * 0.75)
-        out->target = VBLANK_MS * (double)(uint32_t)(out->target / VBLANK_MS + 0.5);
+    if (out->target > vblank * 0.75)
+        out->target = vblank * (double)(uint32_t)(out->target / vblank + 0.5);
     out->hitches = 0;
     for (i = 0; i < n; i++)
         out->hitches += t[i] >= out->target * 1.5;

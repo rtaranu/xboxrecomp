@@ -34,8 +34,6 @@ const ImU32 kViolet = IM_COL32(0x90, 0x85, 0xe9, 255), kMagenta = IM_COL32(0xd5,
 const ImU32 kGround = IM_COL32(0x14, 0x14, 0x14, 225), kInk = IM_COL32(0xf0, 0xf0, 0xf0, 255);
 const ImU32 kDim = IM_COL32(0xa0, 0xa0, 0xa0, 255), kLine = IM_COL32(255, 255, 255, 80);
 
-const double kVblank = 1000.0 / 60.0;
-
 std::atomic<int> s_mode{ -1 };
 std::atomic<bool> s_fresh;          // the numbers are another mode's
 ImGuiContext *s_ctx;
@@ -232,7 +230,8 @@ void graphs(Panel &p, int mode)
 {
     const Nv2aPerfStats &s = s_now;
     const Nv2aPerfPace at = pace();
-    const double frame = at.target > kVblank ? at.target : kVblank;
+    const double vblank = nv2a_perf_vblank_ms();
+    const double frame = at.target > vblank ? at.target : vblank;
     char t[96];
     Series a[2] = { { "CPU", kBlue, cpu(s) }, { "GPU", kOrange, s.gpu } };
 

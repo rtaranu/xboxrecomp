@@ -211,6 +211,25 @@ static void test_pace(void)
     s = stats(900);
     CHECK(near_to(s.target, 5.0) && s.hitches == 1);
 
+    /* Another vblank rate: 40 Hz, where a steady 25 ms sits on what a
+     * 1/60 s vblank calls a hitch (1.5 of them), and 50 Hz. */
+    CHECK(near_to(nv2a_perf_vblank_ms(), 1000.0 / 60));
+    for (i = 0; i < 99; i++)
+        frame(i % 3 == 2 ? 25.5 : 24.5);
+    s = stats(2000);
+    CHECK(near_to(s.target, 1000.0 / 60) && s.hitches >= 20);
+    nv2a_perf_vblank(25.0);
+    s = stats(2000);
+    CHECK(near_to(s.target, 25.0) && s.hitches == 0);
+    nv2a_perf_vblank(20.0);
+    for (i = 0; i < 100; i++)
+        frame(i == 50 ? 61.0 : 40.0);
+    s = stats(3900);
+    CHECK(near_to(s.target, 40.0) && s.hitches == 1);
+    nv2a_perf_vblank(0.0);                      /* not a period: as it was */
+    CHECK(near_to(nv2a_perf_vblank_ms(), 20.0));
+    nv2a_perf_vblank(1000.0 / 60);
+
     /* More than are kept. */
     for (i = 0; i < 5000; i++)
         frame(i < 4000 ? 4.0 : 2.0);

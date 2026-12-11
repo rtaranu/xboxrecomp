@@ -80,6 +80,11 @@ void nv2a_perf_shown(uint32_t frame);
 /* On or off, from the next flip; the log keeps it on. Any thread. */
 void nv2a_perf_set(int on);
 
+/* The time between two vblanks, in ms: what the pace's target is a whole
+ * number of. 1000/60 until told. Any thread. */
+void nv2a_perf_vblank(double ms);
+double nv2a_perf_vblank_ms(void);
+
 /* Looks where the thread is. The sampling thread's. */
 void nv2a_perf_sample(void);
 

@@ -31,6 +31,7 @@
 #include "kernel_missing.h"
 #include "xbox_memory_layout.h"
 #include "vblank_rate.h"
+#include "nv2a_perf.h"
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
@@ -3545,6 +3546,7 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
         t0_ns = rate.num ? xbox_VblankDueNs(t0_ns, count, rate) : now_ns;
         count = 0;
         rate = r;
+        nv2a_perf_vblank(1000.0 * r.den / r.num);
         fprintf(stderr, "  [NV2A] vblanks at %.3f Hz (display mode 0x%08X%s)\n",
                 (double)r.num / r.den, xbox_DisplayMode(),
                 r.den == 1000 ? ", RECOMP_VBLANK_HZ" : "");
