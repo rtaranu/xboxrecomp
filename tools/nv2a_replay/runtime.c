@@ -173,6 +173,7 @@ void xbox_InputSetOverlay(int on) { (void)on; }
 void xbox_InputKeysClear(void) {}
 void recomp_exit_hook_run(const char *why) { (void)why; }
 int xbox_FramebufferOverlayState(void) { return 0; }
+uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3]) { (void)rgb; return 0; }
 void xbox_FramebufferOverlay(uint32_t *rgb) { (void)rgb; }
 uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
 void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }

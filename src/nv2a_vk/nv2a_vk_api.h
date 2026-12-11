@@ -32,7 +32,7 @@
     F(vkCreateShaderModule) F(vkDestroyShaderModule) \
     F(vkCreateDescriptorSetLayout) F(vkCreateDescriptorPool) \
     F(vkAllocateDescriptorSets) F(vkUpdateDescriptorSets) \
-    F(vkCreatePipelineLayout) F(vkCreateGraphicsPipelines) \
+    F(vkCreatePipelineLayout) F(vkCreateGraphicsPipelines) F(vkCreateComputePipelines) \
     F(vkCreatePipelineCache) F(vkGetPipelineCacheData) \
     F(vkCreateCommandPool) F(vkResetCommandPool) F(vkAllocateCommandBuffers) \
     F(vkBeginCommandBuffer) F(vkEndCommandBuffer) \
@@ -45,6 +45,7 @@
     F(vkCmdBeginRendering) F(vkCmdEndRendering) F(vkCmdClearAttachments) \
     F(vkCmdBindPipeline) F(vkCmdBindDescriptorSets) F(vkCmdPushConstants) \
     F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) F(vkCmdDrawIndexed) F(vkCmdDraw) \
+    F(vkCmdDispatch) \
     F(vkCmdSetViewport) F(vkCmdSetScissor) F(vkCmdSetBlendConstants) F(vkCmdSetLineWidth) \
     F(vkCmdSetCullMode) F(vkCmdSetFrontFace) F(vkCmdSetDepthTestEnable) \
     F(vkCmdSetDepthWriteEnable) F(vkCmdSetDepthCompareOp) \

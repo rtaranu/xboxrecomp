@@ -1,7 +1,7 @@
 /*
  * GLSL to SPIR-V in a C header, with glslang's library (CMakeLists.txt).
  *
- *   nv2a-vk-compile <folder of the sources> <header to write>
+ *   nv2a-vk-compile <folder of the sources> <header to write> <the present's header>
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,7 +106,7 @@ int main(int argc, char **argv)
 {
     FILE *out;
 
-    if (argc != 3)
+    if (argc != 4)
         return 2;
     glslang_initialize_process();
     out = fopen(argv[2], "wb");
@@ -155,5 +155,14 @@ int main(int argc, char **argv)
     one(out, argv[1], "zeta.frag", "nv2a_vk_zeta_frag_spv", GLSLANG_STAGE_FRAGMENT, "");
     one(out, argv[1], "zeta.frag", "nv2a_vk_zeta_stencil_frag_spv", GLSLANG_STAGE_FRAGMENT,
         "#define STENCIL\n");
+    if (fclose(out) != 0)
+        return 1;
+    /* The present's, in a header of its own. */
+    out = fopen(argv[3], "wb");
+    if (!out)
+        return 2;
+    fprintf(out, "/* Generated from shaders/ by nv2a-vk-compile "
+                 "(shaders/CMakeLists.txt): do not edit. */\n");
+    one(out, argv[1], "palette.comp", "nv2a_vk_palette_comp_spv", GLSLANG_STAGE_COMPUTE, "");
     return fclose(out) != 0;
 }

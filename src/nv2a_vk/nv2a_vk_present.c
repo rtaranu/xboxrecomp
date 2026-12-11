@@ -100,6 +100,8 @@ int nv2a_vk_present_filter_is(void)
 #include "platform/host_time.h"
 #include "platform/recomp_exit_hook.h"
 #include "../video/video_player.h"
+#include "../nv2a/nv2a_mmio_hook.h"     /* the display palette */
+#include "nv2a_vk_present_spirv.h"
 #if defined(XBOXRECOMP_IMGUI)
 #include "nv2a_vk_menu.h"
 #include "nv2a_vk_panel.h"
@@ -148,6 +150,12 @@ typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
     VkSemaphore acquired;
+    /* The display palette's pass (palette_now). */
+    VkDescriptorSet set;
+    VkBuffer rgb_buffer;
+    VkDeviceMemory rgb_mem;
+    uint32_t *rgb;
+    VkImageView from;           /* the picture it reads */
 } Slot;
 
 static struct {
@@ -189,6 +197,15 @@ static struct {
     uint32_t *over_px;
     Slot over_slot;
     int over_made;              /* -1: cannot be */
+
+    /* The display palette (palette.comp), made once a title sets one. */
+    int pal_made;               /* -1: cannot be */
+    VkDescriptorSetLayout pal_set_layout;
+    VkPipelineLayout pal_layout;
+    VkPipeline pal_pipe;
+    VkDescriptorPool pal_pool;
+    Picture pal_out;            /* the picture through it, shown in its place */
+    VkImageView pal_view;
 } p;
 
 static Picture s_pic[PICTURES];
@@ -460,7 +477,9 @@ static int chain_make(void)
 static VkPipelineStageFlags2 stage_of(VkAccessFlags2 access)
 {
     return access & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-         ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+         ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+         : access & (VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT)
+         ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
 }
 
 static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
@@ -660,6 +679,9 @@ static void read_done(Read *r, Slot *s, int want)
 /* ---- the video overlay ---------------------------------------------------- */
 
 static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h);
+static int image_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h,
+                      VkImageUsageFlags usage);
+static int can_sample(VkFormat format);
 static const char *slot_make(Slot *s);
 static void choose_mode(void);
 
@@ -808,7 +830,217 @@ static void note_fill(void)
                                                       (uint32_t)(to[1].y - to[0].y)));
 }
 
-static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read)
+/* ---- the display palette ------------------------------------------------- */
+
+/* The pass's pipeline, once. 0: it cannot be, and pictures go out as drawn. */
+static int palette_make(void)
+{
+    VkQueueFamilyProperties fam[16];
+    VkDescriptorSetLayoutBinding b[3];
+    VkDescriptorPoolSize sizes[3];
+    VkDescriptorSetLayoutCreateInfo li = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    VkShaderModule module = VK_NULL_HANDLE;
+    uint32_t i, n = 16;
+    VkResult r;
+
+    if (p.pal_made)
+        return p.pal_made > 0;
+    p.pal_made = -1;
+    vkGetPhysicalDeviceQueueFamilyProperties(p.phys, &n, fam);
+    if (p.family >= n || !(fam[p.family].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no compute on the queue\n");
+        return 0;
+    }
+    memset(b, 0, sizeof b);
+    for (i = 0; i < 3; i++) {
+        b[i].binding = i;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    b[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    b[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    for (i = 0; i < 3; i++) {
+        sizes[i].type = b[i].descriptorType;
+        sizes[i].descriptorCount = SLOTS;
+    }
+    li.bindingCount = 3;
+    li.pBindings = b;
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &p.pal_set_layout;
+    mi.codeSize = sizeof nv2a_vk_palette_comp_spv;
+    mi.pCode = nv2a_vk_palette_comp_spv;
+    dpi.maxSets = SLOTS;
+    dpi.poolSizeCount = 3;
+    dpi.pPoolSizes = sizes;
+    if (vkCreateDescriptorSetLayout(p.dev, &li, NULL, &p.pal_set_layout) != VK_SUCCESS
+        || vkCreatePipelineLayout(p.dev, &pli, NULL, &p.pal_layout) != VK_SUCCESS
+        || vkCreateDescriptorPool(p.dev, &dpi, NULL, &p.pal_pool) != VK_SUCCESS
+        || vkCreateShaderModule(p.dev, &mi, NULL, &module) != VK_SUCCESS) {
+        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no pipeline\n");
+        return 0;
+    }
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = module;
+    ci.stage.pName = "main";
+    ci.layout = p.pal_layout;
+    r = vkCreateComputePipelines(p.dev, VK_NULL_HANDLE, 1, &ci, NULL, &p.pal_pipe);
+    vkDestroyShaderModule(p.dev, module, NULL);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "[NV2A-VK] the display palette is not applied: no pipeline\n");
+        return 0;
+    }
+    p.pal_made = 1;
+    return 1;
+}
+
+/* The slot's descriptor set and palette buffer, once. */
+static int palette_slot(Slot *s)
+{
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    VkMemoryAllocateInfo mi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    VkMemoryRequirements req;
+
+    if (s->rgb)
+        return 1;
+    ai.descriptorPool = p.pal_pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &p.pal_set_layout;
+    bi.size = 256 * 4;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (vkAllocateDescriptorSets(p.dev, &ai, &s->set) == VK_SUCCESS
+        && vkCreateBuffer(p.dev, &bi, NULL, &s->rgb_buffer) == VK_SUCCESS) {
+        vkGetBufferMemoryRequirements(p.dev, s->rgb_buffer, &req);
+        mi.allocationSize = req.size;
+        mi.memoryTypeIndex = memory_for(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                                                          | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (mi.memoryTypeIndex != UINT32_MAX
+            && vkAllocateMemory(p.dev, &mi, NULL, &s->rgb_mem) == VK_SUCCESS
+            && vkBindBufferMemory(p.dev, s->rgb_buffer, s->rgb_mem, 0) == VK_SUCCESS
+            && vkMapMemory(p.dev, s->rgb_mem, 0, VK_WHOLE_SIZE, 0, (void **)&s->rgb) == VK_SUCCESS)
+            return 1;
+    }
+    s->rgb = NULL;
+    p.pal_made = -1;
+    fprintf(stderr, "[NV2A-VK] the display palette is not applied: no memory\n");
+    return 0;
+}
+
+/* What the pass writes, the picture's size. */
+static int palette_target(uint32_t w, uint32_t h)
+{
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+
+    if (p.pal_view && p.pal_out.w == w && p.pal_out.h == h)
+        return 1;
+    slots_wait();                       /* the old one may still be read */
+    if (p.pal_view)
+        vkDestroyImageView(p.dev, p.pal_view, NULL);
+    p.pal_view = VK_NULL_HANDLE;
+    if (!image_make(&p.pal_out, VK_FORMAT_R8G8B8A8_UNORM, w, h,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+        return 0;
+    vi.image = p.pal_out.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(p.dev, &vi, NULL, &p.pal_view) != VK_SUCCESS) {
+        p.pal_view = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
+}
+
+/* The display palette into the slot, for this picture, when a title has set
+ * one that changes anything. 0: the picture goes out as drawn. After the
+ * slot's fence. */
+static int palette_now(Slot *s, const Picture *pic)
+{
+    uint8_t rgb[256 * 3];
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    VkDescriptorImageInfo in = {0}, out = {0};
+    VkDescriptorBufferInfo buf = {0};
+    VkWriteDescriptorSet w[3];
+    uint32_t i;
+
+    if (s->from)
+        vkDestroyImageView(p.dev, s->from, NULL);
+    s->from = VK_NULL_HANDLE;
+    if (p.pal_made < 0 || !nv2a_hook_palette_snapshot(rgb))
+        return 0;
+    for (i = 0; i < 256 * 3 && rgb[i] == i / 3; i++)
+        ;
+    if (i == 256 * 3 || !can_sample(pic->format) || !palette_make() || !palette_slot(s)
+        || !palette_target(pic->w, pic->h))
+        return 0;
+    for (i = 0; i < 256; i++)
+        s->rgb[i] = rgb[i * 3] | (uint32_t)rgb[i * 3 + 1] << 8 | (uint32_t)rgb[i * 3 + 2] << 16;
+    vi.image = pic->image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = pic->format;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(p.dev, &vi, NULL, &s->from) != VK_SUCCESS) {
+        s->from = VK_NULL_HANDLE;
+        return 0;
+    }
+    in.imageView = s->from;
+    in.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    out.imageView = p.pal_view;
+    out.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    buf.buffer = s->rgb_buffer;
+    buf.range = VK_WHOLE_SIZE;
+    memset(w, 0, sizeof w);
+    for (i = 0; i < 3; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = s->set;
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+    }
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    w[0].pImageInfo = &in;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    w[1].pImageInfo = &out;
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w[2].pBufferInfo = &buf;
+    vkUpdateDescriptorSets(p.dev, 3, w, 0, NULL);
+    if (p.pal_made == 1) {
+        p.pal_made = 2;
+        fprintf(stderr, "[NV2A-VK] the title set a display palette: applied\n");
+    }
+    return 1;
+}
+
+/* The picture through the palette into p.pal_out, left for the blit; the
+ * picture is left as it was found. */
+static void palette_record(Slot *s, const Picture *pic)
+{
+    const VkAccessFlags2 rd = VK_ACCESS_2_TRANSFER_READ_BIT;
+    const VkAccessFlags2 sampled = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    const VkAccessFlags2 stored = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+
+    barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, rd, sampled);
+    barrier(s->cmd, p.pal_out.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, rd,
+            stored);
+    vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pal_pipe);
+    vkCmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pal_layout, 0, 1, &s->set,
+                            0, NULL);
+    vkCmdDispatch(s->cmd, (pic->w + 7) / 8, (pic->h + 7) / 8, 1);
+    barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sampled, rd);
+    barrier(s->cmd, p.pal_out.image, VK_IMAGE_LAYOUT_GENERAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stored, rd);
+}
+
+static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read *read, int pal)
 {
     VkImage to = p.image[image];
     static const VkClearColorValue black = { { 0, 0, 0, 1 } };
@@ -832,6 +1064,8 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
         barrier(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, wrote, VK_ACCESS_2_TRANSFER_READ_BIT);
     }
+    if (pal)
+        palette_record(s, pic);
     barrier(s->cmd, to, VK_IMAGE_LAYOUT_UNDEFINED, now, 0, wrote);
     vkCmdClearColorImage(s->cmd, to, now, &black, 1, &all);
     barrier(s->cmd, to, now, now, wrote, wrote);
@@ -843,7 +1077,8 @@ static void record(Slot *s, const Picture *pic, uint32_t image, int panel, Read 
     b.srcOffsets[1].x = (int32_t)pic->w;
     b.srcOffsets[1].z = 1;
     if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
-        vkCmdBlitImage(s->cmd, pic->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
+        vkCmdBlitImage(s->cmd, pal ? p.pal_out.image : pic->image,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, now, 1, &b,
                        nv2a_vk_present_filter_is() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     if (panel) {
         panel_record(s->cmd, image, now, wrote);
@@ -885,7 +1120,7 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     VkResult r;
     const Picture *from = pic;
     Read read;
-    int reading;
+    int reading, pal;
 
     vkWaitForFences(p.dev, 1, &s->fence, VK_TRUE, UINT64_MAX);
     if (overlay && over_draw(pic))
@@ -916,8 +1151,11 @@ static int show(Picture *pic, int panel, int overlay, int watched)
     }
     note_fill();
     reading = watched && p.can_read && read_make(&read);
+    pal = palette_now(s, from);
+    if (pal)                            /* the pass reads the picture */
+        stages[1] |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     vkResetFences(p.dev, 1, &s->fence);
-    record(s, from, i, panel, reading ? &read : NULL);
+    record(s, from, i, panel, reading ? &read : NULL, pal);
     waits[0] = s->acquired;
     waits[1] = p.timeline;
     ti.waitSemaphoreValueCount = 2;
@@ -1376,7 +1614,27 @@ int nv2a_vk_present_on(void)
     return InterlockedCompareExchange(&s_opening, 2, 2) == 2 && !p.closed;
 }
 
+/* The format can be read by the palette's pass. */
+static int can_sample(VkFormat format)
+{
+    VkFormatProperties fp;
+
+    vkGetPhysicalDeviceFormatProperties(p.phys, format, &fp);
+    return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+}
+
+static int image_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h,
+                      VkImageUsageFlags usage);
+
 static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h)
+{
+    return image_make(pic, format, w, h, VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                      | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                      | (can_sample(format) ? VK_IMAGE_USAGE_SAMPLED_BIT : 0));
+}
+
+static int image_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h,
+                      VkImageUsageFlags usage)
 {
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
@@ -1395,7 +1653,7 @@ static int picture_make(Picture *pic, VkFormat format, uint32_t w, uint32_t h)
     ci.mipLevels = ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.usage = usage;
     if (vkCreateImage(p.dev, &ci, NULL, &pic->image) != VK_SUCCESS) {
         pic->image = VK_NULL_HANDLE;
         return 0;

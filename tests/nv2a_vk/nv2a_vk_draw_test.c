@@ -151,6 +151,14 @@ void xbox_FramebufferOverlay(uint32_t *rgb)
     s_overlaid_seen = s_seen_count;
     s_overlaid++;
 }
+/* The display palette (nv2a_mmio_hook.h): entries written, 0 for none. */
+static uint8_t s_palette[256 * 3];
+static volatile uint32_t s_palette_written;
+uint32_t nv2a_hook_palette_snapshot(uint8_t rgb[256 * 3])
+{
+    memcpy(rgb, s_palette, sizeof s_palette);
+    return s_palette_written;
+}
 static uint64_t s_clock;
 uint64_t xbox_HostNowNs(void) { return s_clock += 1000; }
 uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
@@ -6129,6 +6137,35 @@ static void test_aspect(void)
     s_wide = 0;
 }
 
+/* The display palette: each channel looked up in its own column once a title
+ * writes one, and an identity one changes nothing. */
+static void test_palette(void)
+{
+    unsigned i;
+
+    surface(BIG_AT, 640, 480, 2560, 0x0128);
+    clear(0xFF806040u);
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(80 + 100, 100) == 0x806040);
+    for (i = 0; i < 256; i++) {
+        s_palette[i * 3] = (uint8_t)(255 - i);
+        s_palette[i * 3 + 1] = (uint8_t)(i / 2);
+        s_palette[i * 3 + 2] = 0x11;
+    }
+    s_palette_written = 256;
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(80 + 100, 100) == 0x7F3011 && at(40, 100) == 0);
+    for (i = 0; i < 256 * 3; i++)
+        s_palette[i] = (uint8_t)(i / 3);
+    s_palette_written = 512;
+    flip();
+    nv2a_vk_wait();
+    CHECK(at(80 + 100, 100) == 0x806040);
+    s_palette_written = 0;
+}
+
 /* The video overlay, over the picture, or over nothing. 640x480, so pixels are
  * the picture's. */
 static void test_overlay_first(void)
@@ -6354,6 +6391,7 @@ static void test_present(void)
     CHECK(at(400, 100) == 0x112233 && at(400, 400) == 0x445566);
 
     test_overlay();
+    test_palette();
     test_aspect();
 
     /* The same picture again when the window's size changes. */
