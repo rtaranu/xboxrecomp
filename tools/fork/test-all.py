@@ -41,7 +41,9 @@ NOT_STANDALONE = {"d3d8_smoke"}
 # beside 16 busy processes on 16 cores, none in 10 alone.
 # host_timer_until's wake checks allow 100 ms (400 of them) and more: never
 # seen to fail beside the rest, and here as a test of the same kind.
-TIMED = {"cpu_one", "host_timer_until", "vblank_ack"}
+# kernel_tick_count reads the tick in a spin for 50 ms and wants 25 values:
+# 1 run in 5 failed with every project's tests at once, none in 20 alone.
+TIMED = {"cpu_one", "host_timer_until", "vblank_ack", "kernel_tick_count"}
 # Tests that compile Vulkan pipelines: each is run once with no time limit
 # before its ctest, to fill the driver's shader cache (NVIDIA: GLCache, per
 # exe). A rebuilt test exe or changed SPIR-V starts it cold: test_combiners
