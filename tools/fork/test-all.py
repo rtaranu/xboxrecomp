@@ -35,6 +35,7 @@ afterwards rather than reproduced:
                     above, and its projects' logs, here
 """
 import argparse
+import atexit
 import concurrent.futures
 import contextlib
 import csv
@@ -187,6 +188,23 @@ def tests_of(name):
         return []
 
 
+CTEST_LIMIT = 1800                              # seconds for one project's whole ctest
+
+
+def kill_tree(p):
+    """p and every process it started: its tests hold the output pipe open,
+    so killing ctest alone leaves the reader waiting on them."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        import signal
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def ctest(name, jobs, phase="tests"):
     """A project's ctest, verbose, each line stamped as it comes: a test's
     start and end are when ctest says so."""
@@ -198,8 +216,10 @@ def ctest(name, jobs, phase="tests"):
         p = subprocess.Popen(["ctest", "--test-dir", os.path.join(b, "build"), "-C", "Release",
                               "-V", "--timeout", "60", "-j", str(jobs)],
                              cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             encoding="utf-8", errors="replace", bufsize=1, creationflags=LOW)
-        killer = threading.Timer(1800, p.kill)
+                             encoding="utf-8", errors="replace", bufsize=1, creationflags=LOW,
+                             start_new_session=os.name != "nt")
+        fired = threading.Event()
+        killer = threading.Timer(CTEST_LIMIT, lambda: (fired.set(), kill_tree(p)))
         killer.start()
         for ln in p.stdout:
             now = time.time() - T0
@@ -216,6 +236,9 @@ def ctest(name, jobs, phase="tests"):
                                     "end": now, "phase": phase})
         code = p.wait()
         killer.cancel()
+        if fired.is_set():
+            f.write(f"test-all: ctest and its tests killed after {CTEST_LIMIT} s\n")
+            code = code or 1
     spent[log] = time.time() - t
     if code != 0:
         return [f"{name}: ctest: {first(log, ('tests passed',))} (see {log})"]
@@ -283,6 +306,21 @@ samplers = [s for s in (
              "-lms", "500", "-f", GPU_CSV]),
     sampler(["typeperf", r"\Processor(_Total)\% Processor Time", r"\System\Processor Queue Length",
              "-si", "1", "-o", CPU_CSV, "-y"]) if os.name == "nt" else None) if s]
+
+
+def stop_samplers():
+    """Ended however the run ends: Ctrl+C or an error included."""
+    for s in samplers:
+        if s.poll() is None:
+            s.terminate()
+    for s in samplers:
+        try:
+            s.wait(10)
+        except subprocess.TimeoutExpired:
+            s.kill()
+
+
+atexit.register(stop_samplers)
 with open(os.path.join(args.out, "run.txt"), "w") as f:
     f.write(f"started {datetime.datetime.fromtimestamp(T0).isoformat(timespec='seconds')}\n"
             f"commit {query(['git', '-C', ROOT, 'rev-parse', 'HEAD'])}\n"
@@ -345,13 +383,7 @@ with open(os.path.join(args.out, "times.txt"), "w") as f:
 print(f"building {t_built - t0:.0f} s, testing {t_tested - t_built:.0f} s "
       f"(at most {slots.most} of {slots.n} slots), alone {time.time() - t_tested:.0f} s")
 
-for s in samplers:
-    s.terminate()
-for s in samplers:
-    try:
-        s.wait(10)
-    except subprocess.TimeoutExpired:
-        s.kill()
+stop_samplers()                                 # before their files are read
 
 
 def stamped(path, fmt, col):
