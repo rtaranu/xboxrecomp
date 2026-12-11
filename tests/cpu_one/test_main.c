@@ -563,27 +563,47 @@ static volatile LONG j_ran;
 static void j_wait_body(void) { call_wait(159, j_go); }
 static void j_body(void) { j_ran = 1; }
 
-static void case_stale_handle(void)
+/* Windows usually gives a new handle the value last closed, but does not
+ * promise it (2 runs in 1600 under load: another value, with no other
+ * handle closed in the process). An attempt that gets another value runs
+ * its threads out and the next one tries again. 1: the checks ran. */
+static int stale_try(void)
 {
     Start a, b;
     HANDLE tha, keep = NULL, thb;
     unsigned long n = 99;
+    int reused;
 
+    j_ran = 0;
     j_go = CreateEvent(NULL, TRUE, FALSE, NULL);
     tha = spawn(&a, j_wait_body, 0);
     DuplicateHandle(GetCurrentProcess(), tha, GetCurrentProcess(), &keep, 0,
                     FALSE, DUPLICATE_SAME_ACCESS);
     CloseHandle(tha);
     thb = spawn(&b, j_body, 1);
-    check(thb == tha, "a new thread gets the value of a living thread's closed handle");
-    check(xbox_CpuResume(thb, &n) && n == 1, "its resume reaches the new thread");
+    reused = thb == tha;
+    if (reused)
+        check(xbox_CpuResume(thb, &n) && n == 1, "its resume reaches the new thread");
+    else
+        xbox_CpuResume(thb, &n);
     call_wait(159, thb);
-    check(j_ran, "and it runs");
+    if (reused)
+        check(j_ran, "and it runs");
     call_set(j_go);
     call_wait(159, keep);
     CloseHandle(thb);
     CloseHandle(keep);
     CloseHandle(j_go);
+    return reused;
+}
+
+static void case_stale_handle(void)
+{
+    int tries = 0, done = 0;
+
+    while (!done && tries++ < 20)
+        done = stale_try();
+    check(done, "a new thread got the value of a living thread's closed handle");
 }
 
 /* ── Polls: RAM at strict priority, a slow device register yields ── */
