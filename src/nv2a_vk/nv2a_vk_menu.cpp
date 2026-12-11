@@ -5,6 +5,7 @@
 #include "nv2a_vk_settings.h"
 #include "nv2a_capture.h"
 #include "nv2a_vk_audio.h"
+#include "nv2a_vk_rumble.h"
 #include "imgui.h"
 #include <cmath>
 #include <windows.h>
@@ -367,6 +368,10 @@ void window(void)
                 nv2a_vk_audio_tab();
                 ImGui::EndTabItem();
             }
+            if (ImGui::BeginTabItem("Rumble")) {
+                nv2a_vk_rumble_tab();
+                ImGui::EndTabItem();
+            }
             ImGui::EndTabBar();
         }
         if (ImGui::IsWindowAppearing())
@@ -447,8 +452,10 @@ void nv2a_vk_menu_show(int on)
     if (s_open.exchange(on != 0) == (on != 0))
         return;
     xbox_InputSetOverlay(on);
-    if (!on)
+    if (!on) {
+        nv2a_vk_rumble_closed();
         return;
+    }
     xbox_InputKeysClear();
     AcquireSRWLockExclusive(&s_lock);
     s_count = 0;
