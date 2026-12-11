@@ -87,7 +87,8 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
 | `RECOMP_PB_REPORT_MS=N` | 10000 | Milliseconds between `[GPU]` reports (minimum 100). | `xbox_memory_layout.c` |
 | `RECOMP_PB_EXEC_VERBOSE` | off | Per-batch trace. | `nv2a_pb_exec.c` |
 | `RECOMP_PB_UNHANDLED_ALL` | top 10 | Lists every method the executor does not model, not only the top ten. | `nv2a_pb_exec.c` |
-| `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks on the 60 Hz schedule. `0` or empty is off; any other value is on (the ~50 Hz tick `1` once selected is gone). | `kernel_bridge.c` |
+| `RECOMP_VBLANK[=paced]` | no vblanks | Raises vblanks at the display mode's rate, as measured on a console: 60/1.001 Hz in 480i and 480p, 60 Hz in 720p and 1080i (and, unmeasured, the 50 Hz and VGA modes). `0` or empty is off; any other value is on (the ~50 Hz tick `1` once selected is gone). | `kernel_bridge.c` |
+| `RECOMP_VBLANK_HZ=N` | the mode's | With the above: the vblank rate, 10 to 240 Hz to three decimals, whatever the display mode. For A/B runs. | `vblank_rate.c` |
 | `RECOMP_FLIP_PACING[=edge]` | off | Holds each flip to the vblank count. | `nv2a_pb_exec.c` |
 | `RECOMP_FLIP_INTERVAL=0-3` | 0 | With the above: every flip is held for so many vblanks (1, 2, 3: 60, 30, 20 fps) instead of what the title asks for; `0` as asked. A title that counts frames for its game time then runs fast or slow. Also the Vulkan renderer's F1 menu (Debug, Frame rate), saved in `nv2a.ini` as `flip_interval`. | `nv2a_pb_exec.c` |
 | `RECOMP_PGRAPH_TRAP=1` | off | Traps D3D's software methods (a `NO_OPERATION` with a value) to the title's own graphics interrupt handler, as the GPU does, and holds the pushbuffer until the handler acknowledges (100 ms at most). D3D8 3925 flips this way, so its `Present` never returns without it. Windows only. | `nv2a_pb_exec.c`, `xbox_memory_layout.c`, `kernel_bridge.c` |

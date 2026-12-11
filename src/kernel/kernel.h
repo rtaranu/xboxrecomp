@@ -1327,6 +1327,8 @@ uint32_t xbox_VblankCount(void);
 
 /* The title set a widescreen display mode: its picture is for 16:9. */
 int xbox_DisplayIsWide(void);
+/* AvSetDisplayMode's mode word, 0 before the title sets one. */
+uint32_t xbox_DisplayMode(void);
 /* The dashboard's widescreen setting, as RECOMP_VIDEO=w; before the title asks. */
 void xbox_SetVideoWidescreen(int on);
 
@@ -1334,7 +1336,7 @@ void xbox_SetVideoWidescreen(int on);
  * in templates/runtime/recomp_types.h for generated code. */
 void xbox_Cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
 /* RECOMP_VBLANK's mode (kernel_bridge.c): off when unset, empty or "0",
- * otherwise the 60 Hz schedule with the vblank-ack thread. Pure, for
+ * otherwise the display mode's schedule with the vblank-ack thread. Pure, for
  * tests/vblank_ack. */
 enum { XBOX_VBLANK_OFF, XBOX_VBLANK_PACED };
 int xbox_VblankMode(const char *env);

@@ -30,6 +30,7 @@
 #include "guest_guard.h"
 #include "kernel_missing.h"
 #include "xbox_memory_layout.h"
+#include "vblank_rate.h"
 #include "platform/host_time.h"
 #include "apu/apu_stats.h"
 #include "recomp_icall_feedback.h"
@@ -3100,10 +3101,8 @@ static int kernel_call_isr(uint32_t vector)
  * bit 24 to say the PCRTC block is the source. Without those the handler looks,
  * finds nothing, and correctly declines.
  *
- * ponytail: a fixed 60 Hz off the timer tick rather than anything tied to the
- * display mode, and no field or interlace handling. A title that measures
- * refresh rate from this will read 60; a title that needs the real one wants
- * the mode AvSetDisplayMode was given, which is recorded a few files away.
+ * The rate is the display mode's (vblank_rate.h); there is no field or
+ * interlace handling.
  */
 #define XBOX_NV2A_REG_BASE     0xFD000000u
 #define NV2A_PMC_INTR_0        0x00000100u
@@ -3314,7 +3313,7 @@ static void kernel_vblank_arm(int raised)
 
 /* RECOMP_VBLANK: unset, empty or 0, no vblanks (0 is off as it is for
  * RECOMP_FLIP_PACING, so an A/B run's RECOMP_VBLANK=0 really is off). Any
- * other value ("paced" by convention) is the 60 Hz schedule below. The ~50 Hz
+ * other value ("paced" by convention) is the schedule below. The ~50 Hz
  * tick that RECOMP_VBLANK=1 used to select is gone. */
 int xbox_VblankMode(const char *env)
 {
@@ -3341,7 +3340,7 @@ uint32_t xbox_VblankCount(void)
 }
 
 /* Count one vblank, and once per 600 print a line that
- * should read ~10000 ms. Also the shortest and longest gap between two, by
+ * should read ~10000 ms at 60 Hz and ~10010 at 60/1.001. Also the shortest and longest gap between two, by
  * the performance counter rather than the clock the schedule runs on. */
 static void kernel_vblank_count(long long now)
 {
@@ -3514,38 +3513,43 @@ static void kernel_gpu_trap_tick(void)
     xbox_IrqPost(XBOX_IRQ_PGRAPH);
 }
 
-/* Vblank N is due at t0 + N * 1000 / 60 ms: an absolute schedule, so the
- * rate is 60 Hz however coarse the timer thread's sleep. It used to be
- * "now + 16" checked on a 10 ms tick, which fired every 20 ms -- 50 Hz -- and
- * a title's frame limiter counts these. Kept in nanoseconds: whole
- * milliseconds put each vblank up to a millisecond off its edge, and a title
- * that counts vblanks from the top of each frame takes that error straight
- * into its flip interval. A host that falls more than 100 ms behind (a
- * debugger stop, a stalled timer thread) restarts the schedule instead of
- * firing a burst. Returns 1 when it raised one; *next_due_ns is the next
- * edge, 0 when vblanks are off. */
+/* Vblank N is due N periods after t0: an absolute schedule, so the rate
+ * holds however coarse the timer thread's sleep. It used to be "now + 16"
+ * checked on a 10 ms tick, which fired every 20 ms -- 50 Hz -- and a title's
+ * frame limiter counts these. Kept in nanoseconds: whole milliseconds put
+ * each vblank up to a millisecond off its edge, and a title that counts
+ * vblanks from the top of each frame takes that error straight into its flip
+ * interval. The rate is the display mode's (vblank_rate.h); when the title
+ * changes mode the next vblank keeps the time the old rate gave it and the
+ * new rate's schedule starts there. A host that
+ * falls more than 100 ms behind (a debugger stop, a stalled timer thread)
+ * restarts the schedule instead of firing a burst. Returns 1 when it raised
+ * one; *next_due_ns is the next edge, 0 when vblanks are off. */
 #define VBLANK_RESTART_NS 100000000ull
-
-static uint64_t vblank_due(uint64_t t0_ns, uint64_t n)
-{
-    return t0_ns + n * 1000000000ull / 60u;
-}
 
 static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
 {
     static uint64_t t0_ns, count;
-    static int started;
+    static XboxVblankRate rate;
+    static const char *env;
+    XboxVblankRate r;
     uint64_t due;
 
     *next_due_ns = 0;
     if (kernel_vblank_mode() != XBOX_VBLANK_PACED)
         return 0;
-    if (!started) {
-        started = 1;
-        t0_ns = now_ns;
+    if (!rate.num)
+        env = getenv("RECOMP_VBLANK_HZ");
+    r = xbox_VblankRate(xbox_DisplayMode(), env);
+    if (r.num != rate.num || r.den != rate.den) {
+        t0_ns = rate.num ? xbox_VblankDueNs(t0_ns, count, rate) : now_ns;
         count = 0;
+        rate = r;
+        fprintf(stderr, "  [NV2A] vblanks at %.3f Hz (display mode 0x%08X%s)\n",
+                (double)r.num / r.den, xbox_DisplayMode(),
+                r.den == 1000 ? ", RECOMP_VBLANK_HZ" : "");
     }
-    due = vblank_due(t0_ns, count);
+    due = xbox_VblankDueNs(t0_ns, count, rate);
     if (now_ns < due) {
         *next_due_ns = due;
         return 0;
@@ -3555,7 +3559,7 @@ static int kernel_vblank_tick_ns(uint64_t now_ns, uint64_t *next_due_ns)
         count = 0;
     }
     count++;
-    *next_due_ns = vblank_due(t0_ns, count);
+    *next_due_ns = xbox_VblankDueNs(t0_ns, count, rate);
     kernel_vblank_count(kernel_clock_ms());
     kernel_vblank_raise();
     return 1;

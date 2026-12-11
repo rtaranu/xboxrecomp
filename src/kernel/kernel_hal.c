@@ -1080,6 +1080,8 @@ VOID __stdcall xbox_AvSetDisplayMode(
 
 int xbox_DisplayIsWide(void) { return (g_av_display_mode & AV_MODE_WIDE) != 0; }
 
+uint32_t xbox_DisplayMode(void) { return g_av_display_mode; }
+
 /* ============================================================================
  * SMBus - HalReadSMBusValue / HalWriteSMBusValue
  *
