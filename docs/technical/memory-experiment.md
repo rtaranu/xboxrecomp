@@ -38,9 +38,11 @@ there, as a placement choice for bottom-up filling only.
 
 ## 1. The console's memory
 
-This section describes the console from the toolkit's code and notes and
-general knowledge of its kernel. It has not been checked against a hardware
-reference.
+This section was first written from the toolkit's code and notes and
+general knowledge of the console's kernel. The kernel lab title
+(`ogxbox-kernel-lab`, v8, `mm.*` lines) has since measured it on a console
+(v1.4, kernel 5101, 2026-12-11), and the text below follows that
+measurement; section 10 lists what the toolkit still does differently.
 
 ### Physical RAM
 
@@ -94,21 +96,26 @@ The kernel keeps the **page table** (which virtual page is attached to which
 physical page) and the record of which physical pages are free. It attaches
 memory in two ways.
 
-**The window (upper half).** At boot the whole of RAM is attached in order
-from 2 GB:
+**The window (upper half).** From 2 GB, a physical page is attached at a
+fixed address:
 
 ```
 virtual 0x80000000 + P   --->   physical P
 ```
 
-The rule is fixed. A request for **contiguous memory** finds a run of
-adjacent free physical pages and returns their window address. It exists for
-hardware: a chip is given a start and a length and walks straight along RAM.
+The rule is fixed, but only pages handed out there are attached: the
+kernel's own and contiguous memory. A page under the image, a stack, the
+heap or pool is not reachable through the window (`MmIsAddressValid` is 0
+at 0x80000000 plus its physical number), and nothing from `0x84000000` up
+is. A request for **contiguous memory** finds a run of adjacent free
+physical pages and returns their window address. It exists for hardware: a
+chip is given a start and a length and walks straight along RAM.
 
 **Virtual memory (lower half).** The image, the stacks and the heap are
 attached from whatever physical pages are free, at an address the kernel
-chooses (on 64 KB boundaries). Only the processor uses this memory, through
-the page table, so scattered pages are fine.
+chooses (on 64 KB boundaries, from just above the image) or the title names.
+Only the processor uses this memory, through the page table, so scattered
+pages are fine.
 
 ```
 virtual                                  physical RAM (64 MB)
@@ -117,8 +124,9 @@ virtual                                  physical RAM (64 MB)
            | stacks, heap     |----\---->| pages, scattered   |
            | (mostly empty)   |     \    |                    |
 0x80000000 +------------------+      `-->|                    |
-           | window: all RAM  |=========>| every page, in     |
-0x84000000 +------------------+          | order              |
+           | window: kernel,  |=========>| those pages, at    |
+           | contiguous only  |          | their own numbers  |
+0x84000000 +------------------+          |                    |
            | (empty)          |          +--------------------+
 0xFD000000 | chip registers   |   (not RAM: the chips themselves)
 0xFFFFFFFF +------------------+
@@ -130,9 +138,9 @@ virtual                                  physical RAM (64 MB)
   or under one piece of virtual memory. The kernel never gives a page to two
   requests.
 - **Access:** a page with its one owner can be reached at more than one
-  virtual address. A heap page is at its lower-half address and also in the
-  window at 2 GB plus its physical number. That is one allocation with two
-  doors, not two allocations.
+  virtual address when the title asks for it (`MmMapIoSpace` of a RAM page
+  gives a second mapping of the same page). A heap page is not also in the
+  window: the console leaves it out (measured, above).
 
 ### Physical address of a pointer
 
@@ -421,8 +429,10 @@ mask: a heap buffer at `0x0505A500` reaches the chip unchanged, one at
 
 With the model on, a contiguous request gets the highest run of free pages
 that fits its range and alignment; the classic model takes the lowest. The
-toolkit's own notes say the console's kernel fills from the top (no hardware
-reference has been checked for this), and titles are written against that:
+console's kernel fills from the top (measured: kernel lab v8, `mm.contig`;
+pages in a row step down, a freed hole is refilled first, a range request
+gets the highest free page in its range), and titles are written against
+that:
 
 - A request that must be below 16 MB (D3D's visibility report pages) finds
   low memory free without anything being kept back for it. The megabyte at
@@ -544,6 +554,9 @@ window's high-water mark and `RECOMP_CONTIG_AVOID_IMAGE`. Shape 2 is built
 
 ### Shape 1: the window becomes a view of RAM
 
+(The console's window does not show all of RAM either (section 1), so this
+shape would go further than the console does.)
+
 One 64 MB section. The window shows all of it, a page map owns it and marks
 the image's pages as taken, and a pinned request is refused when a page is
 owned.
@@ -590,15 +603,28 @@ Still open after shape 2:
 
 ## 10. Differences from a console
 
-| Console | Toolkit on this branch |
-|---|---|
-| The window shows all of RAM, including pages under the heap and image | The window shows only contiguous memory |
-| One 64 MB pool; running out is a real limit | Image 64 MB, arena 192 MB, window 64 MB; only contiguous memory is held to 64 MB |
-| Physical numbers are always below 64 MB | Heap and stack numbers are 64 MB to 256 MB |
-| A physical number names one page | A physical number names one kind of memory and one place in it |
-| Heap chunks may sit on scattered physical pages | A heap chunk is one run of host memory |
-| Reserve and commit are separate | Reserving also commits |
-| The kernel tends to hand out low virtual addresses | The heap starts at 72 MB |
+Measured with the kernel lab title, v8 (`ogxbox-kernel-lab`, `mm.*` lines,
+console reference `console-hw-v8.txt`, 2026-12-11), against this model run
+through the toolkit. Each difference is left as it is for the reason given;
+the ten titles in this workspace were checked for the calls behind each
+(their XBEs' call sites, 2026-12-11). Revisit a row when a title needs it.
+
+| Console (measured) | Toolkit | Left because |
+|---|---|---|
+| Contiguous memory fills from the top; a range request gets the highest free page in it | The same | - |
+| The window shows only the kernel's pages and contiguous memory; heap, stack, pool and image pages are not in it, nothing from `0x84000000` up | The window shows contiguous memory, and the image's second view at its own numbers | Matches where it matters; the extra view is harmless |
+| One 64 MB pool: 8 MB held of either kind leaves 8 MB less of the other; an 80 MB commit fails; one 61 MB contiguous block can be had | Image 64 MB, arena 192 MB, window 64 MB; only contiguous memory is held to 64 MB, so commits past 64 MB succeed | More lenient, never fails where the console succeeds |
+| The window has no hole | The megabyte at 15 MB is kept for requests below 16 MB, so the largest contiguous block is 46.7 MB | No title asks for one block that large |
+| Physical numbers are always below 64 MB, virtual pages on scattered physical pages | Heap and stack numbers are 64 MB to 256 MB, a heap chunk is one run of host memory | The design (sections 7, 9) |
+| Reserve and commit are separate: a reservation costs no pages and is not readable; decommit gives the page back | Reserving also commits; decommit is ignored | Costs host memory only; no title relies on a fault there |
+| Virtual memory from just above the image (`0x00170000` for the lab title), 64 KB steps; `MEM_TOP_DOWN` from `0x7FFD0000` | The heap starts at 72 MB; `MEM_TOP_DOWN` is ignored | The design (section 7) |
+| A named address is granted exactly (16 MB, 64 MB, 256 MB, 1 GB; unaligned rounds down to 64 KB) or refused (`0xC0000018` on the image) | Below 256 MB (the arena's top) a named address is ignored and a heap address returned with success; from 256 MB up `RECOMP_EXT_VMA=1` honours it (off by default) | The nine other titles name none; Fable's (a search from 8 MB that takes any result, and 512 MB at `0x10000000` through `RECOMP_EXT_VMA` in its port) work |
+| Every protection is kept and read back (no-access, read-only, guard, no-cache `0x204`, write-combined `0x404`) | Everything is read-write; protection is not kept or enforced | Only MechAssault changes protection (make 4 bytes writable, write, restore), which works |
+| `MmQueryStatistics` fills every field | Only total and available pages; the other fields are 0; available is 119 pages higher at the lab title's start | Read only by the C library's `GlobalMemoryStatus` (total, available, reserved: SC1, MechAssault, Halo, Fable) and as random-seed input (Burnout 2/3/Revenge, OutRun 2) |
+| `MmIsAddressValid` is 0 for unused addresses, address 0, `0x84000000` up | 1 for everything | No title imports it |
+| `MmMapIoSpace` of a RAM page is a second view of that page; of the GPU, `0xFD000000` itself | A separate copy; a heap address | No title imports it |
+| Pool at `0xD0000000`, 8-byte block header, small blocks share a page; `MmAllocateSystemMemory` there too and its free returns the page count | Pool and system memory come from the heap; the free returns 0 | Seen only by the XDK libraries, which do not use those values |
+| Sizes come back rounded to pages; bad arguments fail with their own status (`mm.edge`) | Sizes as asked; most bad arguments succeed | A working title passes good arguments |
 
 The trade against the old layout:
 
@@ -633,7 +659,7 @@ The trade against the old layout:
 |---|---|---|
 | A title assumes its heap is below 64 MB (pointer packing, a 26-bit mask) | Crash, or wrong bytes with no crash | Levels on the four titles |
 | A title checks a physical number, or indexes a per-page table with it | Assertion or out-of-range access | The fault names it; a title that needs numbers below 64 MB needs option A |
-| A title turns a heap physical number into a window address itself | Fault at `0x84000000` or above | Show the arena in the window too (it fits: the window region is 256 MB) |
+| A title turns a heap physical number into a window address itself | Fault at `0x84000000` or above | None needed: the console's window does not show heap pages either (section 1) |
 | A title uses the mirrors in a level | Fault between 256 MB and 2 GB, naming the address | `RECOMP_MIRRORS=1` |
 | Phase 3, shape 1: Burnout 3's contiguous blocks move | Its old race crash returns | Race sessions before anything is merged; shape 2 avoids it |
 | POSIX hosts | Untested | Needs a POSIX run |
@@ -643,8 +669,6 @@ The trade against the old layout:
 
 - **A port's `RECOMP_CONTIG_AVOID_IMAGE=1`** can go now that the model is
   the default on Windows: top-down filling ignores it (section 7).
-- **A hardware reference for top-down filling.** It rests on the toolkit's
-  own notes and on five titles played.
 - **Other weak points, untouched:** the 65,536-entry block table stops
   recording when full; heap size rounding wraps for requests near 4 GB.
 - **Upstream.** Phase 2 moves every heap address in every title, which
