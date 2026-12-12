@@ -68,7 +68,7 @@ static void check(int ok, const char *what, const char *detail)
 
 /* Guest layout. */
 enum {
-    THUNK_VA = 0x10000,   /* NtOpenFile, NtReadFile, NtWaitForSingleObjectEx */
+    THUNK_VA = 0x10000,   /* NtOpenFile, NtReadFile, NtWaitForSingleObjectEx, NtCreateFile */
     STACK_VA = 0x20000,
     NAME_VA  = 0x30000,   /* path characters */
     ANSI_VA  = 0x30100,   /* ANSI_STRING */
@@ -128,6 +128,7 @@ int main(void)
     uint32_t h;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    _putenv("RECOMP_ASYNC_IO=1");           /* as the games run; read once */
 
     mem = VirtualAlloc(NULL, 16 * 1024 * 1024, MEM_RESERVE | MEM_COMMIT,
                        PAGE_READWRITE);
@@ -158,7 +159,8 @@ int main(void)
     *(uint32_t *)(mem + THUNK_VA)     = 0x80000000u | 202u;  /* NtOpenFile */
     *(uint32_t *)(mem + THUNK_VA + 4) = 0x80000000u | 219u;  /* NtReadFile */
     *(uint32_t *)(mem + THUNK_VA + 8) = 0x80000000u | 234u;  /* NtWaitForSingleObjectEx */
-    xbox_kernel_set_thunk_address(THUNK_VA, 3);
+    *(uint32_t *)(mem + THUNK_VA + 12) = 0x80000000u | 190u; /* NtCreateFile */
+    xbox_kernel_set_thunk_address(THUNK_VA, 4);
     xbox_kernel_init();
     xbox_path_init(dir, dir);
     xbox_kernel_bridge_init();
@@ -220,6 +222,33 @@ int main(void)
              apc_runs, *(uint32_t *)(mem + IOSB_VA));
     check(g_eax == 0xC0000011u && apc_runs == 0 && *(uint32_t *)(mem + IOSB_VA) == 0xCCCCCCCCu,
           "end of file: END_OF_FILE at once, no APC, status block untouched", detail);
+
+    /* An asynchronous handle (NtCreateFile without FILE_SYNCHRONOUS_IO_*). */
+    {
+        uint32_t cargs[9] = { HANDLE_VA, 0x80100000u, OA_VA, IOSB_VA, 0, 0,
+                              1 /* FILE_SHARE_READ */, 1 /* FILE_OPEN */,
+                              0x40 /* FILE_NON_DIRECTORY_FILE */ };
+        uint32_t rargs[8] = { 0, 0, APC_VA, APC_CONTEXT, IOSB_VA, BUF_VA, 4, 0 };
+        call(3, cargs, 9);
+        rargs[0] = g_eax == 0 ? *(uint32_t *)(mem + HANDLE_VA) : 0;
+        check(rargs[0] != 0, "async: NtCreateFile opens the file", NULL);
+
+        apc_runs = 0;
+        memset(mem + IOSB_VA, 0xCC, 8);
+        call(1, rargs, 8);
+        snprintf(detail, sizeof detail, "status 0x%08X, runs %d, iosb 0x%08X", g_eax,
+                 apc_runs, *(uint32_t *)(mem + IOSB_VA));
+        check(g_eax == 0xC000000Du && apc_runs == 0
+              && *(uint32_t *)(mem + IOSB_VA) == 0xCCCCCCCCu,
+              "async: no offset fails at once with INVALID_PARAMETER", detail);
+
+        rargs[7] = OFFSET_VA;
+        memset(mem + OFFSET_VA, 0, 8);
+        call(1, rargs, 8);
+        snprintf(detail, sizeof detail, "status 0x%08X, runs %d", g_eax, apc_runs);
+        check(g_eax == 0x103u && apc_runs == 1 && memcmp(mem + BUF_VA, "APC!", 4) == 0,
+              "async: a read at an offset pends and completes", detail);
+    }
 
 done:
     DeleteFileA(file);

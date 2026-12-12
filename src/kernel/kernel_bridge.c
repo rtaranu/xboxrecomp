@@ -5041,6 +5041,15 @@ static void bridge_NtReadFile(void)
         off.HighPart = (LONG)BRIDGE_MEM32(offset_va + 4);
         poff = &off;
     }
+    /* An asynchronous handle has no file position to read from: with no
+     * offset, or FILE_USE_FILE_POINTER_POSITION (-2), the console fails the
+     * read at once with INVALID_PARAMETER (kernel lab v9), no status block,
+     * event or APC. Here it read from the host pointer and moved it. */
+    if (bridge_async_io_enabled() && bridge_handle_is_async(STACK_ARG(0))
+            && (!poff || (off.HighPart == -1 && off.LowPart == 0xFFFFFFFEu))) {
+        g_eax = (uint32_t)STATUS_INVALID_PARAMETER;
+        return;
+    }
     /* The kernel keeps a file's current byte offset only for a synchronous
      * file object; a read on an asynchronous one leaves it where it was. The
      * host read below moves it to the end of the read, so a title that keeps
