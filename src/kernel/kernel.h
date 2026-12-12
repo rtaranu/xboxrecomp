@@ -1044,7 +1044,9 @@ BOOLEAN __stdcall xbox_KeConnectInterrupt(PXBOX_KINTERRUPT Interrupt);
 /* KeTickCount - exported as a data pointer, not a function */
 extern volatile ULONG xbox_KeTickCount;
 ULONG xbox_TickCountNow(void);  /* its value now, in 1 ms steps */
-void xbox_KernelTimesPublish(void);  /* KeInterruptTime and KeSystemTime, now */
+void xbox_KernelClocksNow(ULONG *tick_count, ULONGLONG *interrupt_time,
+                          ULONGLONG *system_time);  /* from one clock reading */
+void xbox_KernelTimesPublish(void);  /* the three clock variables, now */
 
 /* ============================================================================
  * Xbox Identity & Stubs (kernel_xbox.c)

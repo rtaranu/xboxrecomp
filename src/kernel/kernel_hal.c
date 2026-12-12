@@ -560,25 +560,63 @@ KIRQL __stdcall xbox_KeRaiseIrqlToDpcLevel(void)
 
 volatile ULONG xbox_KeTickCount = 0;
 
-/* What KeTickCount reads now: whole milliseconds on the performance counter,
- * since the host booted as GetTickCount counts. GetTickCount itself moves in
- * 15.6 ms steps on Windows, whatever timeBeginPeriod asks. */
+/* The kernel's start for this title. The console's kernel starts again at
+ * each launch, so KeTickCount and KeInterruptTime read a few hundred ms in
+ * the title's main (kernel lab, kernel 5101: 361 ms). Here the clocks start
+ * at their first read, which kernel bridge init makes before the title
+ * runs; a title that launches another XBE gets a new process and a new
+ * start. */
+static uint64_t s_boot_ns;
+static LONGLONG s_boot_counts;          /* the host counter at that start */
+static INIT_ONCE s_boot_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK take_boot_time(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    LARGE_INTEGER c;
+    (void)once; (void)param; (void)ctx;
+    QueryPerformanceCounter(&c);
+    s_boot_counts = c.QuadPart;
+    s_boot_ns = xbox_HostNowNs();
+    return TRUE;
+}
+
+/* Whole milliseconds since that start at host time now_ns, as the console's
+ * clock interrupt counts them: KeTickCount, and KeInterruptTime in 100 ns
+ * units. now_ns must be read after the start is taken. */
+static uint64_t ms_since_boot_at(uint64_t now_ns)
+{
+    return (now_ns - s_boot_ns) / 1000000ull;
+}
+
+static uint64_t ms_since_boot(void)
+{
+    InitOnceExecuteOnce(&s_boot_once, take_boot_time, NULL, NULL);
+    return ms_since_boot_at(xbox_HostNowNs());
+}
+
+/* What KeTickCount reads now: whole milliseconds on the performance counter
+ * (GetTickCount moves in 15.6 ms steps on Windows). */
 ULONG xbox_TickCountNow(void)
 {
-    return (ULONG)(xbox_HostNowNs() / 1000000ull);
+    return (ULONG)ms_since_boot();
 }
 
 /* ============================================================================
  * Performance Counters
  *
- * Direct 1:1 mapping to Win32 QueryPerformanceCounter/Frequency.
- * Both Xbox and Windows return LARGE_INTEGER.
+ * The host's counter, counted from the kernel's start rather than the
+ * host's boot (the console's counts from power-on, also well before the
+ * title). It runs at the host's rate, which KeQueryPerformanceFrequency
+ * reports: the console's is the 3.375 MHz ACPI timer (kernel lab v6), so a
+ * title that hard-codes 3,375,000 Hz sees the wrong speed here.
  * ============================================================================ */
 
 LARGE_INTEGER __stdcall xbox_KeQueryPerformanceCounter(void)
 {
     LARGE_INTEGER counter;
+    InitOnceExecuteOnce(&s_boot_once, take_boot_time, NULL, NULL);
     QueryPerformanceCounter(&counter);
+    counter.QuadPart -= s_boot_counts;
     return counter;
 }
 
@@ -597,22 +635,23 @@ LARGE_INTEGER __stdcall xbox_KeQueryPerformanceFrequency(void)
  * ============================================================================ */
 
 static LONGLONG s_time_anchor_100ns;
-static LONGLONG s_time_anchor_counts;
-static LONGLONG s_time_freq_counts;
+static uint64_t s_time_anchor_ns;
 static INIT_ONCE s_time_once = INIT_ONCE_STATIC_INIT;
 
 static BOOL CALLBACK anchor_system_time(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     FILETIME ft;
-    LARGE_INTEGER f, now;
     (void)once; (void)param; (void)ctx;
-    QueryPerformanceFrequency(&f);
     GetSystemTimeAsFileTime(&ft);
-    QueryPerformanceCounter(&now);
-    s_time_freq_counts = f.QuadPart ? f.QuadPart : 1;
+    s_time_anchor_ns = xbox_HostNowNs();
     s_time_anchor_100ns = ((LONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    s_time_anchor_counts = now.QuadPart;
     return TRUE;
+}
+
+/* The system time at host time now_ns, read after the anchor is taken. */
+static LONGLONG system_time_at(uint64_t now_ns)
+{
+    return s_time_anchor_100ns + (LONGLONG)((now_ns - s_time_anchor_ns) / 100u);
 }
 
 VOID __stdcall xbox_KeQuerySystemTime(PLARGE_INTEGER CurrentTime)
@@ -630,22 +669,28 @@ VOID __stdcall xbox_KeQuerySystemTime(PLARGE_INTEGER CurrentTime)
      * state where it no longer polled the gamepad.
      *
      * The anchor keeps the absolute value right; the counter supplies the
-     * resolution between ticks.
-     *
-     * Whole seconds and the remainder are scaled separately: scaling the
-     * whole count by 10^7 overflows after about a day at 10 MHz. */
-    LARGE_INTEGER now;
-    LONGLONG delta;
-
+     * resolution between ticks. */
     if (!CurrentTime)
         return;
 
     InitOnceExecuteOnce(&s_time_once, anchor_system_time, NULL, NULL);
-    QueryPerformanceCounter(&now);
-    delta = now.QuadPart - s_time_anchor_counts;
-    CurrentTime->QuadPart = s_time_anchor_100ns
-        + (delta / s_time_freq_counts) * 10000000LL
-        + (delta % s_time_freq_counts) * 10000000LL / s_time_freq_counts;
+    CurrentTime->QuadPart = system_time_at(xbox_HostNowNs());
+}
+
+/* KeTickCount, KeInterruptTime and KeSystemTime from one host clock
+ * reading, so they agree as the console's clock interrupt leaves them. */
+void xbox_KernelClocksNow(ULONG *tick_count, ULONGLONG *interrupt_time,
+                          ULONGLONG *system_time)
+{
+    uint64_t now_ns, ms;
+
+    InitOnceExecuteOnce(&s_boot_once, take_boot_time, NULL, NULL);
+    InitOnceExecuteOnce(&s_time_once, anchor_system_time, NULL, NULL);
+    now_ns = xbox_HostNowNs();
+    ms = ms_since_boot_at(now_ns);
+    *tick_count = (ULONG)ms;
+    *interrupt_time = ms * 10000ull;
+    *system_time = (ULONGLONG)system_time_at(now_ns);
 }
 
 /* ============================================================================
@@ -1285,12 +1330,9 @@ VOID __stdcall xbox_DbgBreakPoint(void)
 
 ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
 {
-    /*
-     * Time since boot in NT 100ns units. GetTickCount64 is milliseconds, so
-     * scale by 10,000. Resolution is coarser than the real kernel's, but it is
-     * monotonic, which is the property callers actually depend on.
-     */
-    return (ULONGLONG)GetTickCount64() * 10000ULL;
+    /* 100 ns units since the kernel's start, in the clock interrupt's 1 ms
+     * steps, on the same count as KeTickCount. */
+    return (ULONGLONG)ms_since_boot() * 10000ULL;
 }
 
 /* ============================================================================

@@ -214,17 +214,24 @@ static void ksystem_time_store(uint32_t va, uint64_t t)
     BRIDGE_MEM32(va + 4) = (uint32_t)(t >> 32);
 }
 
-/* KeInterruptTime and KeSystemTime are data exports: titles read them
- * through the thunk rather than call KeQueryInterruptTime/KeQuerySystemTime.
- * They hold what those two functions return. */
+/* KeTickCount, KeInterruptTime and KeSystemTime are data exports: titles
+ * read them through the thunk. All three come from one clock reading.
+ *
+ * They move only when this runs (once per NV2A ack pass), while
+ * KeQueryInterruptTime and KeQuerySystemTime read the clock at the call: a
+ * title that mixes a call with a read of the variable can find the
+ * variable up to one pass behind. The console's functions read these
+ * variables, so there the two always agree. */
 void xbox_KernelTimesPublish(void)
 {
-    LARGE_INTEGER now;
-    xbox_KeQuerySystemTime(&now);
+    ULONG tick;
+    ULONGLONG interrupt_time, system_time;
+
+    xbox_KernelClocksNow(&tick, &interrupt_time, &system_time);
+    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT) = tick;
     ksystem_time_store(XBOX_KERNEL_DATA_BASE + KDATA_INTERRUPT_TIME,
-                       xbox_KeQueryInterruptTime());
-    ksystem_time_store(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME,
-                       (uint64_t)now.QuadPart);
+                       interrupt_time);
+    ksystem_time_store(XBOX_KERNEL_DATA_BASE + KDATA_SYSTEM_TIME, system_time);
 }
 
 /**
@@ -253,11 +260,8 @@ static void kernel_data_init(void)
     BRIDGE_MEM16(XBOX_KERNEL_DATA_BASE + KDATA_KRNL_VERSION + 4) = 5849;
     BRIDGE_MEM16(XBOX_KERNEL_DATA_BASE + KDATA_KRNL_VERSION + 6) = 0;
 
-    /* KeTickCount (ordinal 156): the NV2A ack thread keeps it current. */
-    BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT) = xbox_TickCountNow();
-
-    /* KeInterruptTime (120) and KeSystemTime (154): the same thread keeps
-     * them current too. */
+    /* KeTickCount (156), KeInterruptTime (120) and KeSystemTime (154): the
+     * NV2A ack thread keeps them current. */
     xbox_KernelTimesPublish();
 
     /* LaunchDataPage (ordinal 164).
