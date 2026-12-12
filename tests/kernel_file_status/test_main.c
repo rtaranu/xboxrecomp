@@ -133,6 +133,37 @@ static void create_information(void)
     st = nt_open("D:\\info-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, &info);
     check(st == 0 && info == 1, "folder FILE_OPEN_IF, existing: FILE_OPENED", info);
 }
+
+static void error_codes(void)
+{
+    HANDLE h, h2;
+    NTSTATUS st;
+    XBOX_IO_STATUS_BLOCK ios;
+    char buf[4] = "abc";
+    printf("error codes\n");
+    make("D:\\err.txt", "abc");
+    st = nt_open("D:\\err.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_CREATE, OPT_FILE, NULL, NULL);
+    check(st == (NTSTATUS)0xC0000035, "FILE_CREATE, existing: OBJECT_NAME_COLLISION", (unsigned)st);
+    st = nt_open("D:\\err-missing.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OVERWRITE, OPT_FILE, NULL, NULL);
+    check(st == (NTSTATUS)0xC0000034, "FILE_OVERWRITE, missing: OBJECT_NAME_NOT_FOUND", (unsigned)st);
+
+    st = nt_open("D:\\err.txt", 0x80100000u, 0, XBOX_FILE_OPEN, OPT_FILE, &h, NULL);
+    check(st == 0, "open, share none", (unsigned)st);
+    st = nt_open("D:\\err.txt", 0x80100000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_FILE, NULL, NULL);
+    check(st == (NTSTATUS)0xC0000043, "second open: SHARING_VIOLATION", (unsigned)st);
+    st = xbox_NtWriteFile(h, NULL, NULL, NULL, &ios, buf, 3, NULL);
+    check(st == (NTSTATUS)0xC0000022, "write on a read handle: ACCESS_DENIED", (unsigned)st);
+    xbox_NtClose(h);
+
+    st = nt_open("D:\\err.txt", 0x40100000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_FILE, &h2, NULL);
+    check(st == 0, "open, write only", (unsigned)st);
+    st = xbox_NtReadFile(h2, NULL, NULL, NULL, &ios, buf, 3, NULL);
+    check(st == (NTSTATUS)0xC0000022, "read on a write handle: ACCESS_DENIED", (unsigned)st);
+    xbox_NtClose(h2);
+
+    st = xbox_NtReadFile((HANDLE)(uintptr_t)0x00BADBADu, NULL, NULL, NULL, &ios, buf, 3, NULL);
+    check(st == (NTSTATUS)0xC0000008, "read on a bad handle: INVALID_HANDLE", (unsigned)st);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -183,6 +214,7 @@ int main(int argc, char **argv)
 
 #if defined(_WIN32)
     create_information();
+    error_codes();
 #endif
 
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");

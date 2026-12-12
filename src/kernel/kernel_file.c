@@ -154,7 +154,10 @@ static DWORD xbox_disposition_to_win32(ULONG Disposition)
         case XBOX_FILE_OPEN:         return OPEN_EXISTING;
         case XBOX_FILE_CREATE:       return CREATE_NEW;
         case XBOX_FILE_OPEN_IF:      return OPEN_ALWAYS;
-        case XBOX_FILE_OVERWRITE:    return TRUNCATE_EXISTING;
+        /* Not TRUNCATE_EXISTING: it needs GENERIC_WRITE, which a title's
+         * FILE_WRITE_DATA access is not, and fails with ERROR_INVALID_PARAMETER
+         * even on a missing file. NtCreateFile truncates after the open. */
+        case XBOX_FILE_OVERWRITE:    return OPEN_EXISTING;
         case XBOX_FILE_OVERWRITE_IF: return CREATE_ALWAYS;
         default:                     return OPEN_EXISTING;
     }
@@ -187,6 +190,27 @@ static DWORD xbox_share_to_win32(ULONG Share)
     if (Share & 0x02) result |= FILE_SHARE_WRITE;
     if (Share & 0x04) result |= FILE_SHARE_DELETE;
     return result;
+}
+
+/* The status the console's kernel gives for what a host call failed with
+ * (kernel lab v9, fs.status). A title branches on these, XAPI turns them
+ * into GetLastError codes, and STATUS_UNSUCCESSFUL matches none of them. */
+static NTSTATUS win32_file_status(DWORD err)
+{
+    switch (err) {
+        case ERROR_FILE_NOT_FOUND:      return STATUS_OBJECT_NAME_NOT_FOUND;
+        case ERROR_PATH_NOT_FOUND:      return STATUS_OBJECT_PATH_NOT_FOUND;
+        case ERROR_ACCESS_DENIED:       return STATUS_ACCESS_DENIED;
+        case ERROR_ALREADY_EXISTS:
+        case ERROR_FILE_EXISTS:         return STATUS_OBJECT_NAME_COLLISION;
+        case ERROR_SHARING_VIOLATION:   return STATUS_SHARING_VIOLATION;
+        case ERROR_INVALID_HANDLE:      return STATUS_INVALID_HANDLE;
+        case ERROR_TOO_MANY_OPEN_FILES: return STATUS_TOO_MANY_OPENED_FILES;
+        case ERROR_DIR_NOT_EMPTY:       return STATUS_DIRECTORY_NOT_EMPTY;
+        case ERROR_HANDLE_EOF:          return STATUS_END_OF_FILE;
+        case ERROR_DISK_FULL:           return STATUS_DISK_FULL;
+        default:                        return STATUS_UNSUCCESSFUL;
+    }
 }
 
 /* FATX overwrite semantics (Win32 side; the POSIX backend below has the
@@ -453,6 +477,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
                 case XBOX_FILE_SUPERSEDE:    info = existed ? 3 : 2; break;
                 default:                     info = 1; break;
             }
+            if (h != INVALID_HANDLE_VALUE && CreateDisposition == XBOX_FILE_OVERWRITE)
+                truncate_to_zero(h);
             /* A HANDLE value is reused once closed, and a pending handle
              * closed by DuplicateHandle(DUPLICATE_CLOSE_SOURCE) never went
              * through xbox_NtClose, so its mark may still be in the table.
@@ -475,15 +501,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
          * build that decision was invisible. */
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
                  "NtCreateFile FAILED: %S (err=%u)", win_path, err);
-        NTSTATUS st;
-        switch (err) {
-            case ERROR_FILE_NOT_FOUND: st = STATUS_OBJECT_NAME_NOT_FOUND; break;
-            case ERROR_PATH_NOT_FOUND: st = STATUS_OBJECT_PATH_NOT_FOUND; break;
-            case ERROR_ACCESS_DENIED:  st = STATUS_ACCESS_DENIED; break;
-            case ERROR_ALREADY_EXISTS: st = STATUS_OBJECT_NAME_COLLISION; break;
-            case ERROR_TOO_MANY_OPEN_FILES: st = STATUS_TOO_MANY_OPENED_FILES; break;
-            default:                   st = STATUS_UNSUCCESSFUL; break;
-        }
+        NTSTATUS st = win32_file_status(err);
         if (IoStatusBlock) {
             IoStatusBlock->Status = st;
             IoStatusBlock->Information = 0;
@@ -535,11 +553,15 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_SUCCESS;
     }
 
-    XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p, len=%u) failed err=%u",
-               FileHandle, Length, GetLastError());
-    IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
-    IoStatusBlock->Information = 0;
-    return STATUS_UNSUCCESSFUL;
+    {
+        DWORD err = GetLastError();
+        NTSTATUS st = win32_file_status(err);
+        XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p, len=%u) failed err=%u",
+                   FileHandle, Length, err);
+        IoStatusBlock->Status = st;
+        IoStatusBlock->Information = 0;
+        return st;
+    }
 }
 
 NTSTATUS __stdcall xbox_NtWriteFile(
@@ -573,11 +595,15 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_SUCCESS;
     }
 
-    XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p, len=%u) failed err=%u",
-               FileHandle, Length, GetLastError());
-    IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
-    IoStatusBlock->Information = 0;
-    return STATUS_UNSUCCESSFUL;
+    {
+        DWORD err = GetLastError();
+        NTSTATUS st = win32_file_status(err);
+        XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p, len=%u) failed err=%u",
+                   FileHandle, Length, err);
+        IoStatusBlock->Status = st;
+        IoStatusBlock->Information = 0;
+        return st;
+    }
 }
 
 NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
@@ -1101,13 +1127,8 @@ NTSTATUS __stdcall xbox_RenameFileByHandle(
         if (!ok)
             ok = MoveFileExW(src, dst,
                              ReplaceIfExists ? MOVEFILE_REPLACE_EXISTING : 0);
-        if (!ok) {
-            DWORD e = GetLastError();
-            return e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS
-                 ? STATUS_OBJECT_NAME_COLLISION
-                 : e == ERROR_ACCESS_DENIED ? STATUS_ACCESS_DENIED
-                 : STATUS_UNSUCCESSFUL;
-        }
+        if (!ok)
+            return win32_file_status(GetLastError());
     }
     fprintf(stderr, "  [FILE] rename %S -> %S\n", src, dst);
     fflush(stderr);
