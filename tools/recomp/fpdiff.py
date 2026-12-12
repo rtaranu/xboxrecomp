@@ -459,6 +459,20 @@ def cases():
         "mov ecx, dword ptr [esp+164]", "mov dword ptr [eax+36], ecx",
         "mov ecx, dword ptr [esp+188]", "mov dword ptr [eax+40], ecx",
         "mov dword ptr [esp+24], 0x1f80", "fxrstor [esp]", "mov esp, edx"], "sse")
+    # Flush-to-zero (MXCSR bit 15) set by LDMXCSR or FXRSTOR: a product below
+    # the normal range (1e-20 squared) is 0, not a denormal.
+    tiny = ["mov dword ptr [eax], 0x1e3ce508", "mov dword ptr [eax+4], 0x1e3ce508",
+            "mov dword ptr [eax+8], 0x3f800000", "mov dword ptr [eax+12], 0x1e3ce508",
+            "movups xmm0, xmmword ptr [eax]", "movaps xmm1, xmm0"]
+    ftz_on = ["mov dword ptr [eax+32], 0x9f80", "ldmxcsr dword ptr [eax+32]"]
+    ftz_off = ["mov dword ptr [eax+32], 0x1f80", "ldmxcsr dword ptr [eax+32]"]
+    add("sse_ldmxcsr_ftz_mulss", tiny + ftz_on + ["mulss xmm0, xmm1"] + ftz_off, "sse")
+    add("sse_ldmxcsr_ftz_mulps", tiny + ftz_on + ["mulps xmm0, xmm1"] + ftz_off, "sse")
+    add("sse_fxrstor_ftz_mulps", tiny + fx + [
+        "fxsave [esp]", "mov dword ptr [esp+24], 0x9f80", "fxrstor [esp]",
+        "movups xmm0, xmmword ptr [eax]", "mulps xmm0, xmm1",
+        "movups xmmword ptr [eax+16], xmm0",        # the last fxrstor reloads xmm0
+        "mov dword ptr [esp+24], 0x1f80", "fxrstor [esp]", "mov esp, edx"], "sse")
 
     # Joins: two paths set the flags differently and one jcc reads them.
     joins = {

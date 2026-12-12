@@ -364,11 +364,22 @@ extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS uint16_t g_fp_cc;
 /* SSE control and status (MXCSR), reset value 0x1F80: every exception
  * masked, rounding to nearest. Like the x87 control word it is guest state
- * that STMXCSR stores and LDMXCSR loads; the host's MXCSR is never changed.
- * The rounding-control bits (13-14) steer CVTSS2SI/CVTSD2SI. The exception
- * flags (bits 0-5) are not modelled and read as clear, as the x87 status
- * word's exception byte is not. */
+ * that STMXCSR stores and LDMXCSR loads (recomp_ldmxcsr). The rounding-control
+ * bits (13-14) steer CVTSS2SI/CVTSD2SI. The exception flags (bits 0-5) are
+ * not modelled and read as clear, as the x87 status word's exception byte
+ * is not. */
 extern RECOMP_TLS uint32_t g_mxcsr;
+/* LDMXCSR and FXRSTOR. Flush-to-zero (bit 15) also goes to the host thread's
+ * MXCSR, since the lifted SSE ops run on the host's: titles set it, and a
+ * result below the normal range must be 0 as on the console. Rounding
+ * control stays guest-only (it would also steer the runtime's own float code
+ * on that thread); DAZ (bit 6) too, which the console's CPU does not have. */
+static inline void recomp_ldmxcsr(uint32_t value) {
+    g_mxcsr = value;
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+    _mm_setcsr((_mm_getcsr() & ~0x8000u) | (value & 0x8000u));
+#endif
+}
 /* x87 precision control (control word bits 8-9). The stack is double-backed,
  * which matches PC=53 and is close enough for PC=64, but PC=24 -- what the
  * Xbox runs with -- rounds every arithmetic result to float. A title that
@@ -930,7 +941,7 @@ static inline void recomp_fxrstor(uint32_t address) {
     unsigned i, k;
     g_fp_control_word = MEM16(address);
     recomp_fp_status_load(MEM16(address + 2));
-    g_mxcsr = MEM32(address + 24);
+    recomp_ldmxcsr(MEM32(address + 24));
     for (i = 0; i < 8; ++i) {
         g_fp_stack[(g_fp_top + i) & 7u] = recomp_fp_reg_load(address + 32u + 16u * i);
         for (k = 0; k < 4; ++k)

@@ -200,7 +200,7 @@ static int g_total, g_fail;
    recompiler's own generated code assumes. Setting that up here is the point:
    it exercises the real calling path rather than a special one. */
 static void enter(void) {
-    g_fp_top = 0; g_fp_cmp = 0; g_fp_cc = 0x4000; g_fp_control_word = 0x027Fu; g_mxcsr = 0x1F80u;
+    g_fp_top = 0; g_fp_cmp = 0; g_fp_cc = 0x4000; g_fp_control_word = 0x027Fu; recomp_ldmxcsr(0x1F80u);
     memset(g_fp_stack, 0, sizeof g_fp_stack);
     g_eax = g_ecx = g_edx = g_ebx = g_esi = g_edi = 0;
     g_seh_ebp = g_ebp = 0;

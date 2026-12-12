@@ -202,7 +202,7 @@ static unsigned char l_xmm[128];
 
 _LIFTED_PROLOGUE = {
     "gpr": """    g_eax = g_in_a; g_ecx = g_in_b; g_edx = 0;""",
-    "fpu": """    g_fp_top = 0; g_fp_control_word = 0x027Fu; g_mxcsr = 0x1F80u; g_fp_cmp = 0; g_fp_cc = 0x4000;
+    "fpu": """    g_fp_top = 0; g_fp_control_word = 0x027Fu; recomp_ldmxcsr(0x1F80u); g_fp_cmp = 0; g_fp_cc = 0x4000;
 @FPMACROS@
     memset(g_fp_stack, 0, sizeof(g_fp_stack));
     g_eax = (uint32_t)(uintptr_t)g_scratch; g_ecx = 0; g_edx = 0;""",

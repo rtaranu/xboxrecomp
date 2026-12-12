@@ -587,7 +587,7 @@ static void run_one(uint32_t va, const uint32_t *raw, int vec, int *shown) {
 
     reset_memory();
 
-    g_fp_cmp = 0; g_fp_cc = 0x4000; g_fp_control_word = 0x027Fu; g_mxcsr = 0x1F80u;
+    g_fp_cmp = 0; g_fp_cc = 0x4000; g_fp_control_word = 0x027Fu; recomp_ldmxcsr(0x1F80u);
     memset(g_fp_stack, 0, sizeof g_fp_stack);
     /* one value on the x87 stack, matching the native side's fld */
     g_fp_top = 7; g_fp_stack[7] = g_fp_arg;

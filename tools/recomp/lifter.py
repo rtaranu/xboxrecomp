@@ -1877,7 +1877,7 @@ class Lifter:
                 return self._unimplemented(insn, m)
             if m == "stmxcsr":
                 return [f"MEM32({_fmt_mem(ops[0])}) = g_mxcsr; /* stmxcsr {insn.op_str} */"]
-            return [f"g_mxcsr = MEM32({_fmt_mem(ops[0])}); /* ldmxcsr {insn.op_str} */"]
+            return [f"recomp_ldmxcsr(MEM32({_fmt_mem(ops[0])})); /* ldmxcsr {insn.op_str} */"]
 
         # ── FPU ──
         if m.startswith("f"):
