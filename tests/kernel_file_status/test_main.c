@@ -248,6 +248,56 @@ static void directory_scans(void)
     check(st == (NTSTATUS)0xC000000D, "a file handle: INVALID_PARAMETER", (unsigned)st);
     xbox_NtClose(f);
 }
+
+static NTSTATUS delete_path(const char *path)
+{
+    XBOX_ANSI_STRING name;
+    XBOX_OBJECT_ATTRIBUTES oa;
+    ansi(&name, &oa, path);
+    return xbox_NtDeleteFile(&oa);
+}
+
+static int exists(const char *path)
+{
+    return NT_SUCCESS(nt_open(path, 0x00100080u /* SYNCHRONIZE|READ_ATTRIBUTES */,
+                              SHARE_ALL, XBOX_FILE_OPEN, 0x20, NULL, NULL));
+}
+
+static void deleting(void)
+{
+    HANDLE h;
+    NTSTATUS st;
+    XBOX_IO_STATUS_BLOCK ios;
+    XBOX_FILE_DISPOSITION_INFORMATION disp;
+    printf("deleting\n");
+    nt_open("D:\\del-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, NULL);
+    make("D:\\del-dir\\in.txt", "x");
+    nt_open("D:\\del-empty", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, NULL);
+    st = delete_path("D:\\del-dir");
+    check(st == 0 && exists("D:\\del-dir"), "NtDeleteFile, folder with a file: success, kept", (unsigned)st);
+    st = delete_path("D:\\del-empty");
+    check(st == 0 && exists("D:\\del-empty"), "NtDeleteFile, empty folder: success, kept", (unsigned)st);
+
+    nt_open("D:\\del-dir", DIR_ACCESS | 0x10000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, &h, NULL);
+    disp.DeleteFile = TRUE;
+    st = xbox_NtSetInformationFile(h, &ios, &disp, sizeof disp, XboxFileDispositionInformation);
+    xbox_NtClose(h);
+    check(st == (NTSTATUS)0xC0000101 && exists("D:\\del-dir"),
+          "disposition, folder with a file: DIRECTORY_NOT_EMPTY", (unsigned)st);
+    nt_open("D:\\del-empty", DIR_ACCESS | 0x10000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, &h, NULL);
+    st = xbox_NtSetInformationFile(h, &ios, &disp, sizeof disp, XboxFileDispositionInformation);
+    xbox_NtClose(h);
+    check(st == 0 && !exists("D:\\del-empty"), "disposition, empty folder: deleted", (unsigned)st);
+
+    make("D:\\del.txt", "x");
+    nt_open("D:\\del.txt", 0x80100000u, 1 /* share read */, XBOX_FILE_OPEN, OPT_FILE, &h, NULL);
+    st = delete_path("D:\\del.txt");
+    check(st == (NTSTATUS)0xC0000043, "NtDeleteFile, file open without delete sharing: SHARING_VIOLATION",
+          (unsigned)st);
+    xbox_NtClose(h);
+    st = delete_path("D:\\del.txt");
+    check(st == 0 && !exists("D:\\del.txt"), "... once closed: deleted", (unsigned)st);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -301,6 +351,7 @@ int main(int argc, char **argv)
     error_codes();
     files_and_folders();
     directory_scans();
+    deleting();
 #endif
 
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");

@@ -213,6 +213,36 @@ static NTSTATUS win32_file_status(DWORD err)
     }
 }
 
+/* FALSE for a folder handle with anything in it; TRUE for an empty folder,
+ * a file, or a handle whose path cannot be read. */
+static BOOL host_folder_is_empty(HANDLE h)
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    WCHAR path[MAX_PATH + 4];
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+    BOOL empty = TRUE;
+    DWORD n;
+
+    if (!GetFileInformationByHandle(h, &fi) || !(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return TRUE;
+    n = GetFinalPathNameByHandleW(h, path, MAX_PATH, FILE_NAME_NORMALIZED);
+    if (!n || n >= MAX_PATH)
+        return TRUE;
+    wcscat_s(path, MAX_PATH + 4, L"\\*");
+    find = FindFirstFileW(path, &fd);
+    if (find == INVALID_HANDLE_VALUE)
+        return TRUE;
+    do {
+        if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) {
+            empty = FALSE;
+            break;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return empty;
+}
+
 /* FATX overwrite semantics (Win32 side; the POSIX backend below has the
  * same rule and the long story, at s_overwrite_pending).
  *
@@ -669,10 +699,20 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
         return STATUS_OBJECT_PATH_NOT_FOUND;
     /* Deletes are rare, and the ones that matter remove saves: always in the
      * log (XBOX_TRACE is compiled out of release builds). */
+    {
+        /* The console answers success for a folder and leaves it there
+         * (kernel lab v9); a folder is deleted through its handle. */
+        DWORD attrs = GetFileAttributesW(win_path);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            xbox_log(XBOX_LOG_INFO, XBOX_LOG_FILE,
+                     "NtDeleteFile on folder %S: success, left in place", win_path);
+            return STATUS_SUCCESS;
+        }
+    }
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_FILE, "delete %S", win_path);
-    if (DeleteFileW(win_path))    return STATUS_SUCCESS;
-    if (RemoveDirectoryW(win_path)) return STATUS_SUCCESS;
-    return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (DeleteFileW(win_path))
+        return STATUS_SUCCESS;
+    return win32_file_status(GetLastError());   /* a file open unshared: 0xC0000043 */
 }
 
 NTSTATUS __stdcall xbox_NtQueryInformationFile(
@@ -847,6 +887,12 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
                 WCHAR p[MAX_PATH];
                 if (!GetFinalPathNameByHandleW(FileHandle, p, MAX_PATH, 0))
                     wcscpy_s(p, MAX_PATH, L"(handle)");
+                /* Windows takes a non-empty folder's disposition and fails
+                 * the delete at close, unseen; the console refuses it here. */
+                if (!host_folder_is_empty(FileHandle)) {
+                    IoStatusBlock->Status = STATUS_DIRECTORY_NOT_EMPTY;
+                    return STATUS_DIRECTORY_NOT_EMPTY;
+                }
                 xbox_log(XBOX_LOG_INFO, XBOX_LOG_FILE, "delete %S", p);
             }
             if (!SetFileInformationByHandle(FileHandle, FileDispositionInfo, &fdi, sizeof(fdi)))
