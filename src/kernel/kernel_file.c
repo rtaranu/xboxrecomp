@@ -361,6 +361,26 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
     return xbox_translate_path(xbox_path, win_path, buf_size);
 }
 
+/* "PartitionN.img": a partition device's backing image (kernel_path.c). */
+static int host_is_partition_image(const WCHAR *leaf)
+{
+    const WCHAR *p = leaf + 9;
+    if (_wcsnicmp(leaf, L"Partition", 9) || *p < L'0' || *p > L'9')
+        return 0;
+    while (*p >= L'0' && *p <= L'9')
+        p++;
+    return !_wcsicmp(p, L".img");
+}
+
+/* An open refused before the host is asked, reported like a failed one. */
+static NTSTATUS create_refused(const WCHAR *win_path, NTSTATUS st, DWORD err)
+{
+    g_xbox_last_file_error = (uint32_t)err;
+    xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
+             "NtCreateFile FAILED: %S (0x%08X)", win_path, (unsigned)st);
+    return st;
+}
+
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
@@ -397,7 +417,14 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         GetFileAttributesW(win_path) != INVALID_FILE_ATTRIBUTES &&
         !(GetFileAttributesW(win_path) & FILE_ATTRIBUTE_DIRECTORY)) {
         WCHAR *slash = wcsrchr(win_path, L'\\');
-        if (slash && slash != win_path) {
+        if (!slash || slash == win_path || !host_is_partition_image(slash + 1)) {
+            /* Any other file opened as a folder: the console refuses it. */
+            return create_refused(win_path,
+                CreateDisposition == XBOX_FILE_CREATE ? STATUS_OBJECT_NAME_COLLISION
+                                                      : STATUS_NOT_A_DIRECTORY,
+                CreateDisposition == XBOX_FILE_CREATE ? ERROR_FILE_EXISTS
+                                                      : ERROR_DIRECTORY);
+        } else {
             /* Partition3-5.img: the utility drive, whose cluster size the
              * title chose (see xbox_utility_sectors_per_cluster). */
             char leaf[16];
@@ -419,14 +446,30 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             CreateOptions |= XBOX_FILE_DIRECTORY_FILE;
     }
 
+    /* A folder opened as a file. Win32 answers ERROR_ACCESS_DENIED. */
+    if (CreateOptions & XBOX_FILE_NON_DIRECTORY_FILE) {
+        DWORD existing = GetFileAttributesW(win_path);
+        if (existing != INVALID_FILE_ATTRIBUTES && (existing & FILE_ATTRIBUTE_DIRECTORY))
+            return create_refused(win_path,
+                CreateDisposition == XBOX_FILE_CREATE ? STATUS_OBJECT_NAME_COLLISION
+                                                      : STATUS_FILE_IS_A_DIRECTORY,
+                CreateDisposition == XBOX_FILE_CREATE ? ERROR_FILE_EXISTS
+                                                      : ERROR_ACCESS_DENIED);
+    }
+
     /* IoStatus.Information: FILE_OPENED (1), FILE_CREATED (2) or
      * FILE_OVERWRITTEN (3). The console answers 3 for a supersede of an
      * existing file too, not FILE_SUPERSEDED (0). */
     ULONG info = 1;
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
-        if ((CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
-                && CreateDirectoryW(win_path, NULL))
-            info = 2;
+        if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF) {
+            if (CreateDirectoryW(win_path, NULL))
+                info = 2;
+            else if (CreateDisposition == XBOX_FILE_CREATE
+                     && GetLastError() == ERROR_ALREADY_EXISTS)
+                return create_refused(win_path, STATUS_OBJECT_NAME_COLLISION,
+                                      ERROR_ALREADY_EXISTS);
+        }
         h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);

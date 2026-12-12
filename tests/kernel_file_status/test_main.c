@@ -164,6 +164,23 @@ static void error_codes(void)
     st = xbox_NtReadFile((HANDLE)(uintptr_t)0x00BADBADu, NULL, NULL, NULL, &ios, buf, 3, NULL);
     check(st == (NTSTATUS)0xC0000008, "read on a bad handle: INVALID_HANDLE", (unsigned)st);
 }
+
+static void files_and_folders(void)
+{
+    ULONG info;
+    NTSTATUS st;
+    printf("files and folders\n");
+    make("D:\\ff.txt", "abc");
+    nt_open("D:\\ff-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, NULL);
+    st = nt_open("D:\\ff-dir", 0x80100000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_FILE, NULL, NULL);
+    check(st == (NTSTATUS)0xC00000BA, "folder opened as a file: FILE_IS_A_DIRECTORY", (unsigned)st);
+    st = nt_open("D:\\ff.txt", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, NULL, NULL);
+    check(st == (NTSTATUS)0xC0000103, "file opened as a folder: NOT_A_DIRECTORY", (unsigned)st);
+    st = nt_open("D:\\ff-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_CREATE, OPT_DIR, NULL, NULL);
+    check(st == (NTSTATUS)0xC0000035, "FILE_CREATE, existing folder: OBJECT_NAME_COLLISION", (unsigned)st);
+    st = nt_open("D:\\ff-dir", 0x80100000u, SHARE_ALL, XBOX_FILE_OPEN, 0x20, NULL, &info);
+    check(st == 0 && info == 1, "folder opened with neither option: opens", (unsigned)st);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -215,6 +232,7 @@ int main(int argc, char **argv)
 #if defined(_WIN32)
     create_information();
     error_codes();
+    files_and_folders();
 #endif
 
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
