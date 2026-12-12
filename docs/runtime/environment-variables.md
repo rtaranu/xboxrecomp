@@ -68,7 +68,7 @@ Opt-ins that change how the kernel layer behaves. Each fixes a class of titles; 
 | `RECOMP_CPU_DUMP=1` | off | Every 5 s, prints each guest thread's state on the guest CPU. | `kernel_cpu.c` |
 | `RECOMP_CS_MODE` | gone | Every critical section is a host lock of its own; `single` (one lock for all) and `guest` (the guest's own bytes, #260) are gone with the one guest CPU. Set, it does nothing. | `kernel_rtl.c` |
 | `RECOMP_WORKERS` | gone | `inline` ran a title's worker threads on their caller, to tell a concurrency bug from the rest; threads take turns on the one guest CPU now. Set, it does nothing. | `kernel_bridge.c` |
-| `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight. The data is read synchronously either way. | `kernel_bridge.c` |
+| `RECOMP_ASYNC_IO` | off | Reports a read on an asynchronous handle as still in flight, and fails one with no offset at once, as the console does (`docs/technical/file-calls.md`). The data is read synchronously either way. | `kernel_bridge.c` |
 | `RECOMP_CPUID_NO_SIMD` | off | Hides SIMD from `cpuid`. | `kernel_hal.c` |
 | `RECOMP_AC97_READY=1` | off | Reports the AC'97 codec ready and routes the APU aperture to the emulated APU. | `xbox_memory_layout.c`, `templates/new-game/src/main.c` |
 | `RECOMP_DSP_ACK=va[,...]` | off | Guest addresses to acknowledge as the DSP's doorbell. | `xbox_memory_layout.c` |
