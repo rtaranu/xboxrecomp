@@ -71,6 +71,70 @@ static NTSTATUS query(const char *path)
     return xbox_NtQueryFullAttributesFile(&oa, &info);
 }
 
+#if defined(_WIN32)
+/* The console's answers (kernel lab v9, fs.status). Win32 backend only: the
+ * POSIX backend does not follow them yet. */
+#define RW_ACCESS  0xC0110000u  /* GENERIC_READ|GENERIC_WRITE|SYNCHRONIZE|DELETE */
+#define DIR_ACCESS 0x00100001u  /* FILE_LIST_DIRECTORY|SYNCHRONIZE */
+#define SHARE_ALL  7u
+#define OPT_FILE   0x60u        /* FILE_SYNCHRONOUS_IO_NONALERT|FILE_NON_DIRECTORY_FILE */
+#define OPT_DIR    0x21u        /* FILE_SYNCHRONOUS_IO_NONALERT|FILE_DIRECTORY_FILE */
+
+static NTSTATUS nt_open(const char *path, ULONG access, ULONG share, ULONG disp,
+                        ULONG opts, HANDLE *out, ULONG *info)
+{
+    XBOX_ANSI_STRING name;
+    XBOX_OBJECT_ATTRIBUTES oa;
+    XBOX_IO_STATUS_BLOCK ios;
+    HANDLE h = NULL;
+    NTSTATUS st;
+    ansi(&name, &oa, path);
+    ios.Status = (NTSTATUS)0xDEADBEEF;
+    ios.Information = 0xDEADBEEF;
+    st = xbox_NtCreateFile(&h, access, &oa, &ios, NULL, 0, share, disp, opts);
+    if (info) *info = (ULONG)ios.Information;
+    if (out) *out = NT_SUCCESS(st) ? h : NULL;
+    else if (NT_SUCCESS(st)) xbox_NtClose(h);
+    return st;
+}
+
+static void make(const char *path, const char *text)
+{
+    HANDLE h;
+    XBOX_IO_STATUS_BLOCK ios;
+    if (NT_SUCCESS(nt_open(path, RW_ACCESS, SHARE_ALL, XBOX_FILE_OVERWRITE_IF, OPT_FILE, &h, NULL))) {
+        xbox_NtWriteFile(h, NULL, NULL, NULL, &ios, (PVOID)text, (ULONG)strlen(text), NULL);
+        xbox_NtClose(h);
+    }
+}
+
+static void create_information(void)
+{
+    ULONG info;
+    NTSTATUS st;
+    printf("create Information\n");
+    make("D:\\info.txt", "abc");
+    st = nt_open("D:\\info.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 1, "FILE_OPEN_IF, existing: FILE_OPENED", info);
+    st = nt_open("D:\\info-new1.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 2, "FILE_OPEN_IF, new: FILE_CREATED", info);
+    st = nt_open("D:\\info.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OVERWRITE, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 3, "FILE_OVERWRITE, existing: FILE_OVERWRITTEN", info);
+    st = nt_open("D:\\info.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OVERWRITE_IF, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 3, "FILE_OVERWRITE_IF, existing (now empty): 3", info);
+    st = nt_open("D:\\info-new2.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_OVERWRITE_IF, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 2, "FILE_OVERWRITE_IF, new: FILE_CREATED", info);
+    st = nt_open("D:\\info.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_SUPERSEDE, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 3, "FILE_SUPERSEDE, existing: 3, as on the console", info);
+    st = nt_open("D:\\info-new3.txt", RW_ACCESS, SHARE_ALL, XBOX_FILE_SUPERSEDE, OPT_FILE, NULL, &info);
+    check(st == 0 && info == 2, "FILE_SUPERSEDE, new: FILE_CREATED", info);
+    st = nt_open("D:\\info-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, &info);
+    check(st == 0 && info == 2, "folder FILE_OPEN_IF, new: FILE_CREATED", info);
+    st = nt_open("D:\\info-dir", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, &info);
+    check(st == 0 && info == 1, "folder FILE_OPEN_IF, existing: FILE_OPENED", info);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     char root[512], adx[600];
@@ -116,6 +180,10 @@ int main(int argc, char **argv)
     check((uint32_t)st == 0xC0000034u, "missing file: NAME_NOT_FOUND", (unsigned)st);
     st = query("D:\\media\\event\\CLIP0001.BIN");
     check((uint32_t)st == 0xC0000034u, "missing directory: NAME_NOT_FOUND too", (unsigned)st);
+
+#if defined(_WIN32)
+    create_information();
+#endif
 
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

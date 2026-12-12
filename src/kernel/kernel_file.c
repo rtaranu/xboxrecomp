@@ -395,9 +395,14 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             CreateOptions |= XBOX_FILE_DIRECTORY_FILE;
     }
 
+    /* IoStatus.Information: FILE_OPENED (1), FILE_CREATED (2) or
+     * FILE_OVERWRITTEN (3). The console answers 3 for a supersede of an
+     * existing file too, not FILE_SUPERSEDED (0). */
+    ULONG info = 1;
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
-        if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
-            CreateDirectoryW(win_path, NULL);
+        if ((CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
+                && CreateDirectoryW(win_path, NULL))
+            info = 2;
         h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
@@ -432,11 +437,22 @@ NTSTATUS __stdcall xbox_NtCreateFile(
                 truncate_to_zero(h);        /* no slot to defer in */
             else if (h != INVALID_HANDLE_VALUE)
                 XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile: overwrite of %S deferred", win_path);
+            info = 3;
         }
         if (h == INVALID_HANDLE_VALUE) {    /* not deferred, or it vanished */
             h = CreateFileW(win_path, access,
                 xbox_share_to_win32(ShareAccess), NULL,
                 xbox_disposition_to_win32(CreateDisposition), flags_and_attrs, NULL);
+            /* OPEN_ALWAYS and CREATE_ALWAYS say whether the file was there. */
+            int existed = h != INVALID_HANDLE_VALUE && GetLastError() == ERROR_ALREADY_EXISTS;
+            switch (CreateDisposition) {
+                case XBOX_FILE_CREATE:       info = 2; break;
+                case XBOX_FILE_OPEN_IF:      info = existed ? 1 : 2; break;
+                case XBOX_FILE_OVERWRITE:    info = 3; break;
+                case XBOX_FILE_OVERWRITE_IF:
+                case XBOX_FILE_SUPERSEDE:    info = existed ? 3 : 2; break;
+                default:                     info = 1; break;
+            }
             /* A HANDLE value is reused once closed, and a pending handle
              * closed by DuplicateHandle(DUPLICATE_CLOSE_SOURCE) never went
              * through xbox_NtClose, so its mark may still be in the table.
@@ -478,7 +494,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     *FileHandle = h;
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
-        IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
+        IoStatusBlock->Information = info;
     }
     XBOX_TRACE(XBOX_LOG_FILE, "NtCreateFile: %S -> handle=%p", win_path, h);
     return STATUS_SUCCESS;
