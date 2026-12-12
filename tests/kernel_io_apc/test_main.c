@@ -77,6 +77,7 @@ enum {
     HANDLE_VA = 0x30400,
     BUF_VA   = 0x31000,
     TIMEOUT_VA = 0x32000,
+    OFFSET_VA  = 0x32100,
 };
 
 static void call(int slot, const uint32_t *args, int n)
@@ -112,8 +113,11 @@ static uint32_t open_file(void)
 
 static void read_with_apc(uint32_t handle)
 {
+    /* From offset 0 each time: a read at the end of the file fails at once
+     * and queues no APC, as on the console. */
     uint32_t args[8] = { handle, 0, APC_VA, APC_CONTEXT, IOSB_VA,
-                         BUF_VA, 4, 0 };
+                         BUF_VA, 4, OFFSET_VA };
+    memset(mem + OFFSET_VA, 0, 8);
     call(1, args, 8);
 }
 
@@ -201,6 +205,21 @@ int main(void)
              g_esp, STACK_VA + 4 + 16);
     check(g_esp == STACK_VA + 4 + 16,
           "deferred: esp is exactly past the wait's arguments", detail);
+
+    /* At the end of the file: fails at once, no APC, status block as it was. */
+    xbox_SetDeferredIoApc(0);
+    apc_runs = 0;
+    memset(mem + IOSB_VA, 0xCC, 8);
+    {
+        uint32_t args[8] = { h, 0, APC_VA, APC_CONTEXT, IOSB_VA, BUF_VA, 4, OFFSET_VA };
+        memset(mem + OFFSET_VA, 0, 8);
+        *(uint32_t *)(mem + OFFSET_VA) = 4;
+        call(1, args, 8);
+    }
+    snprintf(detail, sizeof detail, "status 0x%08X, runs %d, iosb 0x%08X", g_eax,
+             apc_runs, *(uint32_t *)(mem + IOSB_VA));
+    check(g_eax == 0xC0000011u && apc_runs == 0 && *(uint32_t *)(mem + IOSB_VA) == 0xCCCCCCCCu,
+          "end of file: END_OF_FILE at once, no APC, status block untouched", detail);
 
 done:
     DeleteFileA(file);

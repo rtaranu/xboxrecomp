@@ -77,7 +77,8 @@ static int invoke(HANDLE h, const char *pattern, unsigned restart, unsigned klas
     query=recomp_lookup_kernel(*(uint32_t *)(mem+0x10000));
     query();
     if(g_esp!=0x2002C) { fprintf(stderr,"FAIL directory query stack: %08X expected 0002002C\n",g_esp); return 0; }
-    if(*(uint32_t *)(mem+0x30000)!=g_eax) { puts("FAIL I/O status differs"); return 0; }
+    /* An error leaves the status block as it was, as on the console. */
+    if(*(uint32_t *)(mem+0x30000)!=((g_eax>>30)==3u ? 0xCCCCCCCCu : g_eax)) { puts("FAIL I/O status differs"); return 0; }
     return 1;
 }
 int main(void) {

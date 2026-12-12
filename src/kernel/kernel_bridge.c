@@ -4278,6 +4278,17 @@ static void bridge_write_iostatus(uint32_t ios_va, NTSTATUS status, uint32_t inf
     }
 }
 
+/* A file call that fails at once leaves the caller's IO_STATUS_BLOCK as it
+ * was, as on the console (kernel lab v9): only success and warning statuses
+ * (NO_MORE_FILES, BUFFER_OVERFLOW) are written. ret is what the call
+ * returns. */
+static void bridge_write_io_result(uint32_t ios_va, uint32_t ret,
+                                   NTSTATUS status, uint32_t info)
+{
+    if ((ret >> 30) != 3u)
+        bridge_write_iostatus(ios_va, status, info);
+}
+
 /*
  * Handle table.
  *
@@ -4464,10 +4475,8 @@ static NTSTATUS bridge_create_file_open(
 
     bridge_build_oa(obj_attrs_va, &oa, &name);
     *name_out = name;
-    if (!name.Buffer) {
-        bridge_write_iostatus(iostatus_va, STATUS_OBJECT_PATH_NOT_FOUND, 0);
+    if (!name.Buffer)
         return STATUS_OBJECT_PATH_NOT_FOUND;
-    }
 
     if (bridge_is_cdrom_device(name.Buffer)) {
         fprintf(stderr, "  [FILE] %s -> synthetic DVD device handle\n",
@@ -4486,8 +4495,6 @@ static NTSTATUS bridge_create_file_open(
     if (NT_SUCCESS(st)) {
         bridge_write_handle(handle_va, h);
         bridge_write_iostatus(iostatus_va, ios.Status, (uint32_t)ios.Information);
-    } else {
-        bridge_write_iostatus(iostatus_va, st, 0);
     }
     return st;
 }
@@ -5095,6 +5102,11 @@ static void bridge_NtReadFile(void)
                     got > 2 ? p[2] : 0, got > 3 ? p[3] : 0);
         fflush(stderr);
     }
+    /* A read that fails at once (the end of the file, a bad handle) sets
+     * no status block, event or APC on the console, and an asynchronous
+     * one does not pend. */
+    if ((g_eax >> 30) == 3u)
+        return;
     bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
     bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3),
                             iostatus);
@@ -5143,6 +5155,8 @@ static void bridge_NtWriteFile(void)
     }
     g_eax = (uint32_t)xbox_NtWriteFile(handle, NULL, NULL, NULL, &ios,
                 XBOX_TO_NATIVE(buffer_va), length, poff);
+    if ((g_eax >> 30) == 3u)                 /* as for a read */
+        return;
     bridge_write_iostatus(iostatus, ios.Status, (uint32_t)ios.Information);
     bridge_complete_file_io(STACK_ARG(1), STACK_ARG(2), STACK_ARG(3),
                             iostatus);
@@ -5167,7 +5181,7 @@ static void bridge_NtQueryInformationFile(void)
     g_eax = (uint32_t)xbox_NtQueryInformationFile(handle, &ios,
                 XBOX_TO_NATIVE(info_va), length,
                 (XBOX_FILE_INFORMATION_CLASS)infoclass);
-    bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
+    bridge_write_io_result(ios_va, g_eax, ios.Status, (uint32_t)ios.Information);
 }
 
 /* ── NtSetInformationFile (ordinal 226, 5 args = 20 bytes) ─ */
@@ -5203,7 +5217,7 @@ static void bridge_NtSetInformationFile(void)
 
         if (length < 16u) {
             g_eax = 0xC0000004u;             /* STATUS_INFO_LENGTH_MISMATCH */
-            bridge_write_iostatus(ios_va, (NTSTATUS)g_eax, 0);
+            bridge_write_io_result(ios_va, g_eax, (NTSTATUS)g_eax, 0);
             return;
         }
         root = BRIDGE_MEM32(info_va + 4);
@@ -5211,7 +5225,7 @@ static void bridge_NtSetInformationFile(void)
         buf  = BRIDGE_MEM32(info_va + 12);
         if (!len || len >= sizeof path || !bridge_va_mapped(buf, len)) {
             g_eax = (uint32_t)STATUS_OBJECT_NAME_INVALID;
-            bridge_write_iostatus(ios_va, (NTSTATUS)g_eax, 0);
+            bridge_write_io_result(ios_va, g_eax, (NTSTATUS)g_eax, 0);
             return;
         }
         memcpy(path, XBOX_TO_NATIVE(buf), len);
@@ -5229,14 +5243,14 @@ static void bridge_NtSetInformationFile(void)
         if (g_eax)
             fprintf(stderr, "  [FILE] rename to %s -> 0x%08X FAILED\n",
                     path, g_eax);
-        bridge_write_iostatus(ios_va, (NTSTATUS)g_eax, 0);
+        bridge_write_io_result(ios_va, g_eax, (NTSTATUS)g_eax, 0);
         return;
     }
 
     g_eax = (uint32_t)xbox_NtSetInformationFile(handle, &ios,
                 XBOX_TO_NATIVE(info_va), length,
                 (XBOX_FILE_INFORMATION_CLASS)infoclass);
-    bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
+    bridge_write_io_result(ios_va, g_eax, ios.Status, (uint32_t)ios.Information);
 }
 
 /* ── NtQueryVolumeInformationFile (ordinal 218, 5 args = 20 bytes) */
@@ -5258,7 +5272,7 @@ static void bridge_NtQueryVolumeInformationFile(void)
     g_eax = (uint32_t)xbox_NtQueryVolumeInformationFile(handle, &ios,
                 XBOX_TO_NATIVE(info_va), length,
                 (XBOX_FS_INFORMATION_CLASS)infoclass);
-    bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
+    bridge_write_io_result(ios_va, g_eax, ios.Status, (uint32_t)ios.Information);
 }
 
 /* ── NtQueryFullAttributesFile (ordinal 210, 2 args = 8 bytes) */
@@ -5288,7 +5302,7 @@ static void bridge_NtFlushBuffersFile(void)
 
     memset(&ios, 0, sizeof(ios));
     g_eax = (uint32_t)xbox_NtFlushBuffersFile(handle, &ios);
-    bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
+    bridge_write_io_result(ios_va, g_eax, ios.Status, (uint32_t)ios.Information);
 }
 
 /* ── NtDeleteFile (ordinal 195, 1 arg = 4 bytes) ─────── */
@@ -5328,7 +5342,7 @@ static void bridge_NtQueryDirectoryFile(void)
     g_eax = (uint32_t)xbox_NtQueryDirectoryFile(handle, NULL, NULL, NULL, &ios,
                 XBOX_TO_NATIVE(info_va), length, (XBOX_FILE_INFORMATION_CLASS)info_class,
                 pfn, (BOOLEAN)restart);
-    bridge_write_iostatus(ios_va, ios.Status, (uint32_t)ios.Information);
+    bridge_write_io_result(ios_va, g_eax, ios.Status, (uint32_t)ios.Information);
 }
 
 /* ── NtOpenSymbolicLinkObject (ordinal 203, 2 args = 8 bytes) */
