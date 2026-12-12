@@ -13,6 +13,7 @@
  */
 #include "kernel.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,6 +182,72 @@ static void files_and_folders(void)
     st = nt_open("D:\\ff-dir", 0x80100000u, SHARE_ALL, XBOX_FILE_OPEN, 0x20, NULL, &info);
     check(st == 0 && info == 1, "folder opened with neither option: opens", (unsigned)st);
 }
+
+static NTSTATUS scan(HANDLE d, const char *mask, ULONG len, BOOLEAN restart, ULONG *info)
+{
+    static unsigned char buf[0x200];
+    XBOX_IO_STATUS_BLOCK ios;
+    XBOX_ANSI_STRING m;
+    NTSTATUS st;
+    if (mask) {
+        m.Length = (USHORT)strlen(mask);
+        m.MaximumLength = (USHORT)(m.Length + 1);
+        m.Buffer = (PCHAR)mask;
+    }
+    ios.Information = 0xDEADBEEF;
+    st = xbox_NtQueryDirectoryFile(d, NULL, NULL, NULL, &ios, buf, len,
+                                   XboxFileDirectoryInformation, mask ? &m : NULL, restart);
+    if (info) *info = (ULONG)ios.Information;
+    return st;
+}
+
+static void directory_scans(void)
+{
+    HANDLE d, f;
+    ULONG info, header = (ULONG)offsetof(XBOX_FILE_DIRECTORY_INFORMATION, FileName);
+    NTSTATUS st;
+    int n;
+    printf("directory scans\n");
+    nt_open("D:\\scan-empty", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, &d, NULL);
+    st = scan(d, "*", 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0xC000000F, "empty folder, first call: NO_SUCH_FILE", (unsigned)st);
+    st = scan(d, NULL, 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0x80000006, "... second call: NO_MORE_FILES", (unsigned)st);
+    st = scan(d, NULL, 0x200, TRUE, NULL);
+    check(st == (NTSTATUS)0x80000006, "... restart: NO_MORE_FILES", (unsigned)st);
+    xbox_NtClose(d);
+
+    nt_open("D:\\scan", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN_IF, OPT_DIR, NULL, NULL);
+    make("D:\\scan\\one.txt", "1");
+    make("D:\\scan\\two.txt", "2");
+    nt_open("D:\\scan", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, &d, NULL);
+    for (n = 0; scan(d, NULL, 0x200, FALSE, NULL) == 0 && n < 10; n++)
+        ;
+    check(n == 2, "listing: two entries", (unsigned)n);
+    st = scan(d, NULL, 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0x80000006, "after the end: NO_MORE_FILES, not a new listing", (unsigned)st);
+    st = scan(d, NULL, 0x200, TRUE, NULL);
+    check(st == 0, "restart: lists again", (unsigned)st);
+    xbox_NtClose(d);
+
+    nt_open("D:\\scan", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, &d, NULL);
+    st = scan(d, "none*", 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0xC000000F, "pattern matching nothing: NO_SUCH_FILE", (unsigned)st);
+    st = scan(d, NULL, 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0x80000006, "... next call keeps the pattern: NO_MORE_FILES", (unsigned)st);
+    xbox_NtClose(d);
+
+    nt_open("D:\\scan", DIR_ACCESS, SHARE_ALL, XBOX_FILE_OPEN, OPT_DIR, &d, NULL);
+    st = scan(d, "one.txt", header + 2, FALSE, &info);
+    check(st == (NTSTATUS)0x80000005 && info == header,
+          "name does not fit: BUFFER_OVERFLOW, header only", (unsigned)st);
+    xbox_NtClose(d);
+
+    nt_open("D:\\scan\\one.txt", 0x80100000u, SHARE_ALL, XBOX_FILE_OPEN, OPT_FILE, &f, NULL);
+    st = scan(f, "*", 0x200, FALSE, NULL);
+    check(st == (NTSTATUS)0xC000000D, "a file handle: INVALID_PARAMETER", (unsigned)st);
+    xbox_NtClose(f);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -233,6 +300,7 @@ int main(int argc, char **argv)
     create_information();
     error_codes();
     files_and_folders();
+    directory_scans();
 #endif
 
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "OK", failures, failures == 1 ? "" : "s");
